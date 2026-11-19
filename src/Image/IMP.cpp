@@ -204,16 +204,21 @@ const ImageRotationCalibration* IMP::prepareRotationCalibration(_shared_imp imag
 				double mass = 0.0, sumX = 0.0, sumY = 0.0, sumXX = 0.0, sumXY = 0.0, sumYY = 0.0;
 				for (int y = 0; y < height; ++y)
 				{
+					double rowMass = 0.0, rowX = 0.0, rowXX = 0.0;
+					const auto* row = pixels + static_cast<std::size_t>(y) * pitch;
 					for (int x = 0; x < width; ++x)
 					{
-						const double alpha = pixels[static_cast<std::size_t>(y) * pitch + static_cast<std::size_t>(x) * 4 + 3];
-						mass += alpha;
-						sumX += alpha * x;
-						sumY += alpha * y;
-						sumXX += alpha * x * x;
-						sumXY += alpha * x * y;
-						sumYY += alpha * y * y;
+						const double alpha = row[static_cast<std::size_t>(x) * 4 + 3];
+						rowMass += alpha;
+						rowX += alpha * x;
+						rowXX += alpha * x * x;
 					}
+					mass += rowMass;
+					sumX += rowX;
+					sumY += rowMass * y;
+					sumXX += rowXX;
+					sumXY += rowX * y;
+					sumYY += rowMass * y * y;
 				}
 				if (mass <= 0.0)
 				{
@@ -227,11 +232,9 @@ const ImageRotationCalibration* IMP::prepareRotationCalibration(_shared_imp imag
 				const double yy = std::max(0.0, sumYY / mass - centerY * centerY);
 				const double difference = std::hypot(xx - yy, 2.0 * xy);
 				const double trace = xx + yy;
-				const double angle = std::atan2(2.0 * xy, xx - yy);
-				const auto axis = std::polar(1.0, angle);
 				if (trace + difference >= 4.0 * std::max(trace - difference, 1e-9))
 				{
-					group.axis += axis;
+					group.axis += std::complex<double>(xx - yy, 2.0 * xy) / difference;
 				}
 			}
 			if (group.frameCount > 0)

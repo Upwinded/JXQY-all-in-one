@@ -3,6 +3,8 @@
 #include "ControllerFocusParticipant.h"
 #include "ControllerPromptPresenter.h"
 
+#include <array>
+
 class MapThumbnailMenuTestAccess;
 class GamepadWorldRuntimeTestAccess;
 
@@ -49,7 +51,15 @@ private:
 	Point getControllerCursorPixel() const;
 	void drawControllerCursor();
 	void drawEntityMarkers();
-	void drawMarker(int pixelX, int pixelY, int radius, float r, float g, float b, float a);
+	enum class MarkerKind
+	{
+		Player,
+		Friendly,
+		Hostile,
+		Neutral,
+		Other
+	};
+	void drawMarker(int pixelX, int pixelY, int radius, float alpha, MarkerKind kind);
 	float getMarkerEdgeAlpha(int pixelX, int pixelY) const;
 	Point tileToThumbnailPixel(Point tile, PointEx offset);
 	bool thumbnailPixelToTile(int x, int y, Point& tile);
@@ -60,6 +70,8 @@ private:
 	std::shared_ptr<ImageContainer> thumbnailContainer = nullptr;
 	std::shared_ptr<Label> mapNameLabel = nullptr;
 	std::shared_ptr<Button> closeButton = nullptr;
+	std::array<_shared_imp, 5> markerImages;
+	bool markerImagesLoaded = false;
 	float controllerCursorNormalizedX = 0.5f;
 	float controllerCursorNormalizedY = 0.5f;
 	bool controllerCursorActive = false;

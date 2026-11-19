@@ -312,6 +312,7 @@ class EngineBase
 	friend class GameplayAutomationSession;
 #endif
 	friend class CoreLifecycleTestAccess;
+	friend class SpatialCoverageTestAccess;
 	friend class FontSelectionTestAccess;
 	friend bool runMediaRuntimeTests();
 	friend class GamepadWorldRuntimeTestAccess;

@@ -145,6 +145,7 @@ public:
 	bool moveBackActive = false;
 	bool meteorMoveActive = false;
 	bool meteorArrivalPending = false;
+	bool flightExpirationPending = false;
 	std::weak_ptr<NPC> carriedUser;
 	bool carryUserActive = false;
 	std::weak_ptr<NPC> parasiticTarget;
@@ -174,6 +175,7 @@ public:
 		Point pos,
 		std::optional<PointEx> collisionOffset = std::nullopt);
 	void beginFly();
+	static MagicFlightClock makeFlightClock(const Magic& magic, int level);
 	void updateEffectPosition(UTime frameTime, float flySpeed);
 	void beginDrop();
 	void initFromMagic(
@@ -232,9 +234,13 @@ public:
 	bool isEnteringWithMeteor() const { return meteorMoveActive; }
 	bool consumeMeteorArrivalPending();
 	void finishMeteorArrivalWithoutCollision();
+	void finishFlightExpiration();
 	void initRoundMove(int index);
 	bool skipsCharacterCollision() const;
 	bool hasAttachedNPC(std::shared_ptr<NPC> npc) const;
+	bool controlsDisplacementOf(const NPC& npc) const;
+	void detachDisplacementFrom(NPC& npc);
+	void releaseDisplacementLink(const std::shared_ptr<NPC>& npc);
 	bool handleBallAfterHit(std::shared_ptr<NPC> hitTarget, Point hitPosition);
 	bool handleBallWallCollision(Point hitPosition, Point fallbackPosition);
 	bool handleStickyAfterHit(std::shared_ptr<NPC> hitTarget);

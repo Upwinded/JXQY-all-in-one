@@ -332,7 +332,6 @@ void Object::initSound(const std::string & fileName)
 	if (kind == okSound)
 	{
 		sound = engine->loadCircleSound(s, len);
-		channel = engine->playSound(sound, SOUND_FAREST, SOUND_FAREST);
 	}
 	else if (kind == okRndSound)
 	{
@@ -671,46 +670,11 @@ void Object::onUpdate()
 			rect.y = -rect.h - 100;
 		}
 
-		if (( kind == okSound) && (channel != nullptr))
-		{
-			if (engine->getSoundVolume() != soundVolume)
-			{
-				soundVolume = engine->getSoundVolume();
-				engine->setMusicVolume(channel, soundVolume);
-			}
-
-			engine->setMusicPosition(channel,
-				SOUND_FACTOR * (float)(pos.x - cenScreen.x) / (float)TILE_WIDTH,
-				SOUND_FACTOR * (float)(pos.y - cenScreen.y) / (float)TILE_HEIGHT);
-		}
-		else if (kind == okRndSound)
-		{
-			float soundX = SOUND_FACTOR * (float)(pos.x - cenScreen.x) / (float)TILE_WIDTH;
-			float soundY = SOUND_FACTOR * (float)(pos.y - cenScreen.y) / (float)TILE_HEIGHT;
-			if (channel != nullptr && engine->getMusicPlaying(channel))
-			{
-				if (engine->getSoundVolume() != soundVolume)
-				{
-					soundVolume = engine->getSoundVolume();
-					engine->setMusicVolume(channel, soundVolume);
-				}
-				engine->setMusicPosition(channel, soundX, soundY);
-			}
-			else if (getTime() - randSoundTime > SOUND_RAND_INTERVAL)
-			{
-				randSoundTime = getTime();
-				channel = engine->playSound(sound, soundX, soundY);
-			}
-		}
 	}
 	else
 	{
 		rect.x = -rect.w - 100;
 		rect.y = -rect.h - 100;
-		if (kind == okSound && channel != nullptr)
-		{
-			engine->setMusicPosition(channel, SOUND_FAREST, SOUND_FAREST);
-		}	
 	}
 
 	if (kind == okTrap && damageInterval > 0)
@@ -786,7 +750,7 @@ void Object::onMouseLeftDown(int x, int y)
 	{
 		gm->controller->cancelControllerWorldInteraction();
 	}
-	player->addNextAction(act);
+	player->addTouchNextAction(act);
 }
 
 void Object::onMouseLeftUp(int x, int y)
@@ -811,7 +775,7 @@ void Object::onMouseLeftUp(int x, int y)
 
 	Point delta = getTouchingDownMoveDelta(x, y);
 	bool useRightScript = shouldUseMobileRightScript(getTouchingDownElapsedTime(), delta.x, delta.y);
-	gm->queueObjectInteraction(self, useRightScript);
+	gm->queueObjectInteraction(self, useRightScript, false, true);
 }
 
 void Object::onEvent()
@@ -833,14 +797,8 @@ void Object::onMouseMoveOut()
 
 void Object::setPosition(Point newPos)
 {
-	if (position == newPos)
-	{
-		return;
-	}
-	
-	gm->map->deleteObjectFromDataMap(position, std::dynamic_pointer_cast<Object>(getMySharedPtr()));
+	if (gm && gm->map) gm->map->spatialIndex.synchronizeObject(*this, newPos);
 	position = newPos;
-	gm->map->addObjectToDataMap(position, std::dynamic_pointer_cast<Object>(getMySharedPtr()));
 }
 
 void Object::setOffset(PointEx newOffset)
@@ -861,7 +819,7 @@ void Object::removeFromDataMap()
 		return;
 	}
 	
-	gm->map->deleteObjectFromDataMap(position, self);
+	gm->map->spatialIndex.unregisterObject(*this);
 }
 
 void Object::removeSelf()

@@ -106,7 +106,6 @@ void NPCActionMagic::update(UTime frameTime)
 
     if (elapsedTime >= _npc->actionLastTime)
     {
-        _npc->fightState.set(true);
         _npc->lastBattleScanTime = _npc->getTime();
         _npc->actionManager->forceChangeAction(NPCActionType::acStand);
     }

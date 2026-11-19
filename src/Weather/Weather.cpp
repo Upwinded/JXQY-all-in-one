@@ -132,12 +132,12 @@ void Weather::collectLightSources(std::vector<LightSource>& lights, Point cenTil
 				continue;
 			}
 
-			for (auto iter = gm->map->dataMap.tile[i][j].objList.begin(); iter != gm->map->dataMap.tile[i][j].objList.end(); iter++)
+            gm->map->spatialIndex.visitObjectsAt({ j, i }, [&](const auto& object)
 			{
-				int objectLum = (*iter)->lum;
+				int objectLum = object->lum;
 				if (objectLum <= 0)
 				{
-					continue;
+					return SpatialVisitControl::Continue;
 				}
 
 				if (gm->global.feature.lumAsBrightness)
@@ -147,7 +147,7 @@ void Weather::collectLightSources(std::vector<LightSource>& lights, Point cenTil
 						float strength = std::clamp((float)(objectLum + 10 - mainLum) / 31.0f, 0.0f, 1.0f);
 						LightSource light;
 						light.position = { j, i };
-						light.offset = (*iter)->offset;
+						light.offset = object->offset;
 						light.intensity = strength;
 						lights.push_back(light);
 					}
@@ -164,7 +164,7 @@ void Weather::collectLightSources(std::vector<LightSource>& lights, Point cenTil
 						{
 							LightSource light;
 							light.position = { j, i };
-							light.offset = (*iter)->offset;
+							light.offset = object->offset;
 							light.red = red;
 							light.green = green;
 							light.blue = blue;
@@ -173,7 +173,8 @@ void Weather::collectLightSources(std::vector<LightSource>& lights, Point cenTil
 						}
 					}
 				}
-			}
+                return SpatialVisitControl::Continue;
+            });
 
 			int emapRow = i - (cenTile.y - yscal);
 			int emapCol = j - (cenTile.x - xscal);

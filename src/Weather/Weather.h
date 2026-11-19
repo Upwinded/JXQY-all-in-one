@@ -36,6 +36,7 @@ struct LightSource
 class Weather :
 	public Element
 {
+	friend class SpatialCoverageTestAccess;
 public:
 	Weather();
 	virtual ~Weather();

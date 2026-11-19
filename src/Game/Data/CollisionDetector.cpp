@@ -142,6 +142,10 @@ namespace
 			effect->consumeMeteorArrivalPending();
 		}
 
+		if (effect)
+		{
+			effect->finishFlightExpiration();
+		}
 		if (effect && effect->doing != ekHiding)
 		{
 			effect->handleCarryUser4NeighborCollisions();
@@ -338,8 +342,8 @@ namespace
 		int bestPriority = INT_MAX;
 		collisionFraction = 1.0f;
 		if (effect->skipsCharacterCollision()) return bestTarget;
-		const auto& tiles = gm->map->dataMap.tile;
-		if (tiles.empty() || tiles.front().empty()) return bestTarget;
+        const auto& index = gm->map->spatialIndex;
+        if (index.width() <= 0 || index.height() <= 0) return bestTarget;
 		const Point startTile = effect->collisionSweepInitialized
 			? effect->collisionSweepStartPosition : effect->position;
 		const PointEx startOffset = effect->collisionSweepInitialized
@@ -349,40 +353,30 @@ namespace
 		const float radius = std::max(0.0f, effect->width * 0.5f) * TILE_HEIGHT / std::sqrt(2.0f);
 		characterReach.x += radius * MapXRatio;
 		characterReach.y += radius;
-		auto index = [](double value, size_t size)
+		auto clampIndex = [](double value, int size)
 		{
 			return static_cast<int>(std::clamp(value, 0.0, static_cast<double>(size - 1)));
 		};
 		// The extra column covers the half-tile horizontal shift of odd rows.
-		const int left = index(std::floor((std::min(start.x, end.x) - characterReach.x) / TILE_WIDTH) - 1, tiles.front().size());
-		const int right = index(std::ceil((std::max(start.x, end.x) + characterReach.x) / TILE_WIDTH) + 1, tiles.front().size());
-		const int top = index(std::floor((std::min(start.y, end.y) - characterReach.y) / (TILE_HEIGHT / 2)) - 1, tiles.size());
-		const int bottom = index(std::ceil((std::max(start.y, end.y) + characterReach.y) / (TILE_HEIGHT / 2)) + 1, tiles.size());
+		const int left = clampIndex(std::floor((std::min(start.x, end.x) - characterReach.x) / TILE_WIDTH) - 1, index.width());
+		const int right = clampIndex(std::ceil((std::max(start.x, end.x) + characterReach.x) / TILE_WIDTH) + 1, index.width());
+		const int top = clampIndex(std::floor((std::min(start.y, end.y) - characterReach.y) / (TILE_HEIGHT / 2)) - 1, index.height());
+		const int bottom = clampIndex(std::ceil((std::max(start.y, end.y) + characterReach.y) / (TILE_HEIGHT / 2)) + 1, index.height());
 		std::unordered_set<NPC*> visited;
-		auto consider = [&](const std::list<std::shared_ptr<NPC>>& candidates)
-		{
-			for (const auto& npc : candidates)
-			{
-				if (!npc || !visited.insert(npc.get()).second || !checkNPCAtPosition(npc, effect) || !canCollide(npc, effect)) continue;
-				float fraction = 1.0f;
-				if (!getNPCCollisionFraction(npc, effect, fraction)) continue;
-				const int priority = getCollisionPriority(npc, effect);
-				if (!bestTarget || fraction < collisionFraction || (fraction == collisionFraction && priority < bestPriority))
-				{
-					bestTarget = npc;
-					bestPriority = priority;
-					collisionFraction = fraction;
-				}
-			}
-		};
-		for (int y = top; y <= bottom; ++y)
-		{
-			for (int x = left; x <= right; ++x)
-			{
-				consider(tiles[y][x].npcList);
-				consider(tiles[y][x].stepNPCList);
-			}
-		}
+        index.visitNPCsInRegion({ left, top, right, bottom }, true, [&](const auto& npc)
+        {
+            if (!visited.insert(npc.get()).second || !checkNPCAtPosition(npc, effect) || !canCollide(npc, effect)) return SpatialVisitControl::Continue;
+            float fraction = 1.0f;
+            if (!getNPCCollisionFraction(npc, effect, fraction)) return SpatialVisitControl::Continue;
+            const int priority = getCollisionPriority(npc, effect);
+            if (!bestTarget || fraction < collisionFraction || (fraction == collisionFraction && priority < bestPriority))
+            {
+                bestTarget = npc;
+                bestPriority = priority;
+                collisionFraction = fraction;
+            }
+            return SpatialVisitControl::Continue;
+        });
 		return bestTarget;
 	}
 

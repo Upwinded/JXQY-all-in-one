@@ -27,6 +27,7 @@ class GameController :
 	friend class GameplayAutomationSession;
 #endif
 	friend class GamepadWorldRuntimeTestAccess;
+	friend class SpatialCoverageTestAccess;
 	friend class MobileExternalInputRuntimeTestAccess;
 public:
 	static constexpr int KeyboardAutoInteractionTileDistance = 13;
@@ -97,6 +98,7 @@ private:
 		std::weak_ptr<GameElement> target;
 		int destinationKind = 0;
 		bool useRightScript = false;
+		bool touchMovement = false;
 		bool active = false;
 	};
 	std::array<FastInteractionPressBinding, 4>
@@ -116,7 +118,7 @@ private:
 	void useQuickItem(int slotIndex);
 	void prepareLegacyWorldAction();
 	bool tryToggleLegacySit();
-	bool submitLegacyWorldAction(NextAction& action);
+	bool submitLegacyWorldAction(NextAction& action, bool touchMovement = false);
 	void handleLegacyHeldMouseMovement(
 		bool leftMousePressed,
 		bool pointerInputOwnedByUI);

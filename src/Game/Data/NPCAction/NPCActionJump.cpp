@@ -17,6 +17,8 @@ void NPCActionJump::enter()
     _npc->offset = { 0, 0 };
     _npc->actionBeginTime = _npc->getTime();
     _stepAdded = false;
+    _origin = _landing = _npc->position;
+    _departed = false;
     
     _lockedJumpAction = isFightActionAvailable(acJump, acAJump)
         ? acAJump
@@ -38,8 +40,9 @@ void NPCActionJump::enter()
         _npc->flyingDirection = Map::getTilePosition(step, _npc->position, { 0, 0 }, { 0, 0 });
         if (canJumpToDest())
         {
-            gm->map->addStepToDataMap(step, std::dynamic_pointer_cast<NPC>(_npc->getMySharedPtr()));
+            _landing = step;
             _stepAdded = true;
+            _npc->synchronizeSpatialFootprint();
         }
         else
         {
@@ -52,7 +55,9 @@ void NPCActionJump::enter()
     }
     
     PointEx jumpVector = { (float)_npc->flyingDirection.x, (float)_npc->flyingDirection.y };
-    _jumpSpeed = getProjectedMovementSpeedForDuration(jumpVector, (float)(_npc->actionLastTime / 3), Config::getGameSpeed());
+    // Keep the travel calculation paired with this jump's fixed animation duration.
+    _jumpGameSpeed = Config::getGameSpeed();
+    _jumpSpeed = getProjectedMovementSpeedForDuration(jumpVector, (float)(_npc->actionLastTime / 3), _jumpGameSpeed);
     _npc->jumpSpeed = _jumpSpeed;
     _npc->jumpState = jsUp;
 
@@ -71,7 +76,7 @@ bool NPCActionJump::canJumpToDest() const
         return false;
     }
     Point dest = _npc->stepList[0];
-    return gm->map->canJump(dest);
+    return gm->map->canWalkForActor(dest, std::dynamic_pointer_cast<NPC>(_npc->getMySharedPtr()));
 }
 
 void NPCActionJump::clearJumpDest()
@@ -82,39 +87,40 @@ void NPCActionJump::clearJumpDest()
 
 void NPCActionJump::updateJumpDownPhase()
 {
-    if (_npc->jumpState != jsDown)
-    {
-        _npc->jumpState = jsDown;
-        
-        std::vector<Point> stepPositions = getStepPositions();
-        for (const Point& pos : stepPositions)
-        {
-            gm->map->deleteStepFromDataMap(pos, std::dynamic_pointer_cast<NPC>(_npc->getMySharedPtr()));
-        }
-        
-        if (_stepAdded && _npc->stepList.size() > 0)
-        {
-            _npc->setPosition(_npc->stepList[0], false);
-        }
-        _npc->offset = { 0.0, 0.0 };
-        _npc->stepList.resize(0);
-        _stepAdded = false;
-    }
+    finalizePlacement(true);
+}
+
+void NPCActionJump::finalizePlacement(bool naturalLanding)
+{
+    if (_npc->jumpState == jsDown) return;
+    const Point destination = _stepAdded && (naturalLanding || _departed) ? _landing : _origin;
+    _npc->jumpState = jsDown;
+    _stepAdded = false;
+    _npc->stepList.clear();
+    _npc->commitDisplacement({ destination, { 0.0f, 0.0f }, std::nullopt }, DisplacementContinuity::Discontinuous);
+}
+
+Point NPCActionJump::positionForWorldSave() const
+{
+    return _stepAdded && _departed ? _landing : _npc->jumpState == jsDown ? _npc->getPosition() : _origin;
 }
 
 void NPCActionJump::updateJumpMiddlePhase(UTime frameTime)
 {
-    gm->map->deleteNPCFromDataMap(_npc->position, std::dynamic_pointer_cast<NPC>(_npc->getMySharedPtr()));
-    if (_npc->jumpState != jsJumping)
+    _departed = _stepAdded;
+    const UTime elapsed = _npc->jumpState != jsJumping
+        ? getElapsedTime() - _npc->actionLastTime / 3 : frameTime;
+    const PointEx vector = { static_cast<float>(_npc->flyingDirection.x), static_cast<float>(_npc->flyingDirection.y) };
+    Point nextPosition = _npc->getPosition();
+    PointEx nextOffset = _npc->getOffset();
+    if (_jumpSpeed > 0.0f && elapsed > 0 && getProjectedMovementLength(vector) > 0.0f)
     {
-        _npc->updateJumpingPosition(getElapsedTime() - _npc->actionLastTime / 3, _jumpSpeed);
-        _npc->jumpState = jsJumping;
+        const float distance = getProjectedFrameDistance(_jumpSpeed, static_cast<float>(elapsed), _jumpGameSpeed);
+        nextOffset = advanceProjectedMovement(nextOffset, vector, distance);
+        _npc->getNewPosition(nextPosition, nextOffset, &nextPosition, &nextOffset);
     }
-    else
-    {
-        _npc->updateJumpingPosition(frameTime, _jumpSpeed);
-    }
-    gm->map->addNPCToDataMap(_npc->position, std::dynamic_pointer_cast<NPC>(_npc->getMySharedPtr()));
+    _npc->jumpState = jsJumping;
+    _npc->commitDisplacement({ nextPosition, nextOffset, getReservedPosition() }, DisplacementContinuity::Continuous);
 }
 
 void NPCActionJump::updateJumpUpPhase()
@@ -182,14 +188,7 @@ void NPCActionJump::update(UTime frameTime)
 
 void NPCActionJump::exit()
 {
-    _npc->offset = { 0, 0 };
-    
-    std::vector<Point> stepPositions = getStepPositions();
-    for (const Point& pos : stepPositions)
-    {
-        gm->map->deleteStepFromDataMap(pos, std::dynamic_pointer_cast<NPC>(_npc->getMySharedPtr()));
-    }
-    _stepAdded = false;
+    finalizePlacement(false);
 }
 
 bool NPCActionJump::canTransitionTo(NPCActionType type) const
@@ -244,13 +243,7 @@ void NPCActionJump::playSound()
     }
 }
 
-std::vector<Point> NPCActionJump::getStepPositions() const
+std::optional<Point> NPCActionJump::getReservedPosition() const
 {
-    std::vector<Point> result;
-    if (!_stepAdded || _npc->stepList.empty())
-    {
-        return result;
-    }
-    result.push_back(_npc->stepList[0]);
-    return result;
+    return _stepAdded ? std::optional<Point>(_landing) : std::nullopt;
 }

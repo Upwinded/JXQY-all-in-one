@@ -62,6 +62,12 @@ void NPCActionHurt::exit()
  
 }
 
+void NPCActionHurt::cancelSavedMovement()
+{
+    wasMoving = false;
+    previousMoveType = acStand;
+}
+
 bool NPCActionHurt::canTransitionTo(NPCActionType type) const
 {
     return type == acDeath || type == acHide;

@@ -1230,7 +1230,7 @@ bool MenuController::openPartnerEquipment(
 	bool returnToPartnerList)
 {
 	(void)returnToPartnerList;
-	if (!partner || !partner->canViewPartnerDetails() || !equipMenu || !goodsMenu
+	if (!partner || !partner->canSelectPartnerEquipment() || !equipMenu || !goodsMenu
 		|| !equipMenu->selectPartner(partner)) return false;
 	if (!equipMenu->visible) toggleEquipView();
 	if (!goodsMenu->visible) toggleGoodsView();
@@ -3429,6 +3429,14 @@ void MenuController::onWindowResize(int width, int height)
 {
 	(void)width;
 	(void)height;
+	if (equipMenu != nullptr && magicMenu != nullptr)
+	{
+		const auto partner = equipMenu->getSelectedPartner();
+		if (partner != nullptr)
+		{
+			magicMenu->showPartnerMagic(partner);
+		}
+	}
 	refreshResourceBackedMenuData();
 }
 

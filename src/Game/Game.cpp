@@ -176,6 +176,12 @@ bool showApplicationCloseConfirmation(Element& sceneRoot)
 		return false;
 	}
 
+	const auto* resourceList = dynamic_cast<const ResourceSelectScene*>(&sceneRoot);
+	if (resourceList && resourceList->canExitFromMainList())
+	{
+		return true;
+	}
+
 	confirmationActive = true;
 	CloseConfirmationScope confirmationScope(
 		confirmationActive,
@@ -383,6 +389,7 @@ int Game::run()
 			fontData != nullptr && fontLength > 0)
 		{
 			Engine::getInstance()->setFontFromMem(fontData, fontLength);
+			bundledFontInstalled = false;
 			GameLog::write("Game: loaded active resource font\n");
 			return true;
 		}
@@ -493,8 +500,6 @@ int Game::run()
 		}
 	}
 
-	GameLog::write("Init Game Font\n");
-	installGameFont(resourceManager.hasActiveResourceRoot());
 	// Editor-controlled termination must not block on the ordinary interactive
 	// "exit game" modal. The editor already owns the stop decision and escalates
 	// to a forced kill only when graceful shutdown does not complete.
@@ -534,33 +539,31 @@ int Game::run()
 			return 0;
 		}
 	}
-	else if (selectionWasRequired)
+	const auto installActiveResourcePresentation = [&]()
 	{
-		// Selection can change the active package after the startup font was
-		// installed. A package-owned font takes precedence for the game itself;
-		// the engine font remains the fallback.
-		installGameFont(true);
-	}
-
-	if (Config::fontId != ResourceFonts::DefaultFontId &&
-		!File::activeResourceFileExist(GameFontPath))
-	{
-		auto selectedFont = ResourceFonts::loadGameFont(Config::fontId);
-		if (selectedFont.data && selectedFont.length > 0)
+		GameLog::write("Init Game Font\n");
+		installGameFont(resourceManager.hasActiveResourceRoot());
+		if (Config::fontId != ResourceFonts::DefaultFontId &&
+			!File::activeResourceFileExist(GameFontPath))
 		{
-			Engine::getInstance()->setFontFromMem(selectedFont.data, selectedFont.length,
-				std::move(selectedFont.fallback), selectedFont.fallbackLength);
+			auto selectedFont = ResourceFonts::loadGameFont(Config::fontId);
+			if (selectedFont.data && selectedFont.length > 0)
+			{
+				Engine::getInstance()->setFontFromMem(selectedFont.data, selectedFont.length,
+					std::move(selectedFont.fallback), selectedFont.fallbackLength);
+				bundledFontInstalled = false;
+			}
 		}
-	}
 
-	GameLog::write("Init Cursor\n");
-	//设置鼠标样式
-	auto cursorImage = IMP::createIMPImage("asf\\ui\\common\\mouse.asf", false);
-	if (cursorImage == nullptr)
-	{
-		cursorImage = IMP::createIMPImage("mpc\\ui\\common\\mouse.mpc", false);
-	}
-	Engine::getInstance()->setMouseFromImpImage(cursorImage);
+		GameLog::write("Init Cursor\n");
+		auto cursorImage = IMP::createIMPImage("asf\\ui\\common\\mouse.asf", false);
+		if (cursorImage == nullptr)
+		{
+			cursorImage = IMP::createIMPImage("mpc\\ui\\common\\mouse.mpc", false);
+		}
+		Engine::getInstance()->setMouseFromImpImage(cursorImage);
+	};
+	installActiveResourcePresentation();
 
 	if (editorRunMode)
 	{
@@ -613,12 +616,44 @@ int Game::run()
 		return ret == erOK ? 0 : ret;
 	}
 
-	GameLog::write("Begin Game Title\n");
-	PElement title = std::make_shared<Title>(skipStartupVideos);
-	int ret = title->run();
+	for (;;)
+	{
+		GameLog::write("Begin Game Title\n");
+		unsigned int titleResult = erNone;
+		{
+			auto title = std::make_shared<Title>(skipStartupVideos);
+			titleResult = title->run();
+		}
+		if ((titleResult & erExit) != 0 ||
+			Engine::getInstance()->isApplicationQuitRequested())
+		{
+			return erExit;
+		}
+		if ((titleResult & erReturnToResourceSelect) == 0)
+		{
+			GameLog::write("Game End!\n");
+			return titleResult;
+		}
 
-	//GameLog::write("Release Engine!\n");
-	//Engine::getInstance()->destroyEngine();
-	GameLog::write("Game End!\n");
-	return ret;
+		Engine::getInstance()->stopBGM();
+		Engine::getInstance()->setMouseFromImpImage(nullptr);
+		installGameFont(false);
+		{
+			// A deliberate return always opens the list, including single-pack
+			// collections and launches that restored a recent selection.
+			auto selectScene = std::make_shared<ResourceSelectScene>(
+				resourceManager.getActiveManifest().id);
+			const unsigned int selectResult = selectScene->run();
+			if ((selectResult & erExit) != 0 ||
+				Engine::getInstance()->isApplicationQuitRequested())
+			{
+				return erExit;
+			}
+		}
+		if (!resourceManager.hasActiveResourceRoot())
+		{
+			return 0;
+		}
+		installActiveResourcePresentation();
+	}
 }

@@ -52,6 +52,13 @@ private:
 	std::weak_ptr<NPC> selectedPartner;
 	bool showingPartnerMagic = false;
 	std::shared_ptr<NPC> getDisplayedPartner() const;
+	std::shared_ptr<NPC> getCombatPartner() const;
+	Rect combatListRect() const;
+	int combatPageSize() const;
+	void updateCombatScroll(const NPC& partner);
+	void onDrawEnd() override;
+	CachedTextTexture combatHeading;
+	std::vector<CachedTextTexture> combatRows;
 	const MagicInfo* displayedMagicInfo(int index) const;
 	std::shared_ptr<FlatTextButton> skillTreeEntry;
 	bool skillTreeEntryFocused = false;

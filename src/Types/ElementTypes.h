@@ -135,4 +135,5 @@ enum ElementResult
 	erExplode			= 0b1000'0000'0000'0000'0000,
 	erRunDeathScript	= 0b1'0000'0000'0000'0000'0000,
 	erReturnToTitle		= 0b10'0000'0000'0000'0000'0000,
+	erReturnToResourceSelect = 0b100'0000'0000'0000'0000'0000,
 };

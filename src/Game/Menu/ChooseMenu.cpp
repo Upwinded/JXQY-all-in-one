@@ -711,7 +711,8 @@ void ChooseMenu::updateChoiceButtons()
 	const bool useYycsDialogAlignment = dialogAlignedPresentation
 		&& gameManager != nullptr
 		&& gameManager->global.feature.menuResourceProfile == mrpYycs;
-	layoutInput.anchorPanelToPreferredTop = useYycsDialogAlignment;
+	layoutInput.anchorPanelToPreferredTop = useYycsDialogAlignment
+		&& !gameManager->global.feature.qingyuUi;
 	layoutInput.compactDialogAlignedTwoChoice = useYycsDialogAlignment;
 	layoutInput.multipleFooter = multipleSelectionMode;
 	layoutInput.showSpeaker = choosePlusPresentation

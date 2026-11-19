@@ -1,4 +1,5 @@
 #include "ArtifactChecksum.h"
+#include "NativeFileSystemPath.h"
 
 extern "C"
 {
@@ -33,7 +34,7 @@ bool calculateFileCrc32(const std::filesystem::path& path,
 	fileSize = 0;
 	try
 	{
-		std::ifstream input(path, std::ios::binary);
+		std::ifstream input(fileSystemPathForIo(path), std::ios::binary);
 		if (!input)
 		{
 			return false;

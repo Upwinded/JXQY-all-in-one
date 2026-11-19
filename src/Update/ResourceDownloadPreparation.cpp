@@ -1,4 +1,5 @@
 #include "ResourceDownloadPreparation.h"
+#include "NativeFileSystemPath.h"
 
 #include "ArtifactChecksum.h"
 
@@ -9,6 +10,7 @@
 
 namespace
 {
+using OnlineUpdate::fileSystemPathForIo;
 std::string downloadUrlOrigin(std::string url)
 {
 	const auto path = url.find('/', sizeof("https://") - 1);
@@ -35,12 +37,12 @@ std::filesystem::path partialArtifactPath(const std::filesystem::path& directory
 bool removeOwnedWorkspace(const std::filesystem::path& workspacePath)
 {
 	std::error_code error;
-	std::filesystem::remove_all(workspacePath, error);
+	std::filesystem::remove_all(fileSystemPathForIo(workspacePath), error);
 	if (error)
 	{
 		return false;
 	}
-	return !std::filesystem::exists(workspacePath, error) && !error;
+	return !std::filesystem::exists(fileSystemPathForIo(workspacePath), error) && !error;
 }
 
 OnlineUpdate::ResourceDownloadPreparationResult cleanupFailure(
@@ -135,9 +137,9 @@ OnlineUpdate::ResourceDownloadPreparationStatus downloadArtifactFromMirrors(
 			return PreparationStatus::InvalidInput;
 		}
 		std::error_code error;
-		std::filesystem::create_directory(partialDownloadDirectory, error);
+		std::filesystem::create_directory(fileSystemPathForIo(partialDownloadDirectory), error);
 		if (error || !std::filesystem::is_directory(
-			std::filesystem::symlink_status(partialDownloadDirectory, error)) || error)
+			std::filesystem::symlink_status(fileSystemPathForIo(partialDownloadDirectory), error)) || error)
 		{
 			downloadResult.status = error == std::errc::no_space_on_device
 				? DownloadStatus::InsufficientDiskSpace : DownloadStatus::DestinationUnavailable;
@@ -225,18 +227,18 @@ OnlineUpdate::ResourceDownloadPreparationStatus downloadArtifactFromMirrors(
 				if (transferPath != destinationPath)
 				{
 					std::error_code error;
-					if (std::filesystem::exists(destinationPath, error) || error)
+					if (std::filesystem::exists(fileSystemPathForIo(destinationPath), error) || error)
 					{
 						downloadResult.status = DownloadStatus::DestinationAlreadyExists;
 						return PreparationStatus::DownloadFailed;
 					}
-					std::filesystem::rename(transferPath, destinationPath, error);
+					std::filesystem::rename(fileSystemPathForIo(transferPath), fileSystemPathForIo(destinationPath), error);
 					if (error)
 					{
 						downloadResult.status = DownloadStatus::WriteFailed;
 						return PreparationStatus::DownloadFailed;
 					}
-					std::filesystem::remove(partialDownloadDirectory, error); // Only if empty.
+					std::filesystem::remove(fileSystemPathForIo(partialDownloadDirectory), error); // Only if empty.
 				}
 				return PreparationStatus::Success;
 			}
@@ -253,7 +255,7 @@ OnlineUpdate::ResourceDownloadPreparationStatus downloadArtifactFromMirrors(
 				(downloadResult.httpStatus == 200 || downloadResult.httpStatus == 206 || downloadResult.httpStatus == 416))
 			{
 				std::error_code error;
-				const auto size = std::filesystem::file_size(transferPath, error);
+				const auto size = std::filesystem::file_size(fileSystemPathForIo(transferPath), error);
 				rangeRejected = rangeRejected || (!error && size > 0);
 			}
 		}
@@ -262,7 +264,7 @@ OnlineUpdate::ResourceDownloadPreparationStatus downloadArtifactFromMirrors(
 			downloadResult.status == DownloadStatus::SizeLimitExceeded)
 		{
 			std::error_code removeError;
-			std::filesystem::remove(transferPath, removeError);
+			std::filesystem::remove(fileSystemPathForIo(transferPath), removeError);
 			if (removeError)
 			{
 				return PreparationStatus::CleanupFailed;
@@ -272,7 +274,7 @@ OnlineUpdate::ResourceDownloadPreparationStatus downloadArtifactFromMirrors(
 	if (rangeRejected && allowFullRestart)
 	{
 		std::error_code error;
-		std::filesystem::remove(transferPath, error);
+		std::filesystem::remove(fileSystemPathForIo(transferPath), error);
 		if (error)
 		{
 			return PreparationStatus::CleanupFailed;
@@ -328,11 +330,11 @@ std::uint64_t remainingResourceDownloadBytes(const ResourceDownloadPlan& plan,
 	for (const auto& file : resourceDownloadPartialFiles(plan, common, partialDownloadDirectory))
 	{
 		std::error_code error;
-		if (std::filesystem::is_directory(std::filesystem::symlink_status(partialDownloadDirectory, error)) && !error &&
-			std::filesystem::is_regular_file(std::filesystem::symlink_status(file.first, error)) && !error &&
+		if (std::filesystem::is_directory(std::filesystem::symlink_status(fileSystemPathForIo(partialDownloadDirectory), error)) && !error &&
+			std::filesystem::is_regular_file(std::filesystem::symlink_status(fileSystemPathForIo(file.first), error)) && !error &&
 			std::filesystem::hard_link_count(file.first, error) == 1 && !error)
 		{
-			const auto size = std::filesystem::file_size(file.first, error);
+			const auto size = std::filesystem::file_size(fileSystemPathForIo(file.first), error);
 			if (!error && size <= file.second && size <= bytes) bytes -= size;
 		}
 	}
@@ -475,13 +477,13 @@ ResourceDownloadPreparationResult prepareResourceDownload(
 	}
 
 	std::error_code error;
-	if (std::filesystem::exists(workspacePath, error))
+	if (std::filesystem::exists(fileSystemPathForIo(workspacePath), error))
 	{
 		result.status =
 			ResourceDownloadPreparationStatus::WorkspaceAlreadyExists;
 		return result;
 	}
-	if (error || !std::filesystem::create_directory(workspacePath, error) || error)
+	if (error || !std::filesystem::create_directory(fileSystemPathForIo(workspacePath), error) || error)
 	{
 		result.status =
 			ResourceDownloadPreparationStatus::WorkspaceUnavailable;
@@ -489,8 +491,8 @@ ResourceDownloadPreparationResult prepareResourceDownload(
 	}
 	const std::filesystem::path archivesPath = workspacePath / "archives";
 	const std::filesystem::path preparedPath = workspacePath / "prepared";
-	if (!std::filesystem::create_directory(archivesPath, error) || error ||
-		!std::filesystem::create_directory(preparedPath, error) || error)
+	if (!std::filesystem::create_directory(fileSystemPathForIo(archivesPath), error) || error ||
+		!std::filesystem::create_directory(fileSystemPathForIo(preparedPath), error) || error)
 	{
 		result.status =
 			ResourceDownloadPreparationStatus::WorkspaceUnavailable;
@@ -776,7 +778,7 @@ ResourceDownloadPreparationResult prepareResourceDownload(
 					ResourceDownloadPlan::ArtifactKind::Incremental)
 				{
 					std::filesystem::remove_all(
-						fullPreparedPath, cleanupError);
+						fileSystemPathForIo(fullPreparedPath), cleanupError);
 				}
 				for (const std::filesystem::path& overlayPath :
 					chainOverlayPaths)
@@ -785,7 +787,7 @@ ResourceDownloadPreparationResult prepareResourceDownload(
 					{
 						break;
 					}
-					std::filesystem::remove_all(overlayPath, cleanupError);
+					std::filesystem::remove_all(fileSystemPathForIo(overlayPath), cleanupError);
 				}
 				if (cleanupError)
 				{
@@ -821,7 +823,7 @@ ResourceDownloadPreparationResult prepareResourceDownload(
 			{
 				std::error_code cleanupError;
 				std::filesystem::remove_all(
-					incrementalOverlayPath, cleanupError);
+					fileSystemPathForIo(incrementalOverlayPath), cleanupError);
 				if (cleanupError)
 				{
 					result.status =
@@ -852,11 +854,11 @@ ResourceDownloadPreparationResult prepareResourceDownload(
 			if (result.packageResult.succeeded())
 			{
 				std::error_code cleanupError;
-				std::filesystem::remove_all(fullPreparedPath, cleanupError);
+				std::filesystem::remove_all(fileSystemPathForIo(fullPreparedPath), cleanupError);
 				if (!cleanupError)
 				{
 					std::filesystem::remove_all(
-						incrementalOverlayPath, cleanupError);
+						fileSystemPathForIo(incrementalOverlayPath), cleanupError);
 				}
 				if (cleanupError)
 				{
@@ -916,13 +918,13 @@ CommonDownloadPreparationResult prepareCommonDownload(
 	}
 	result.package = *catalog.commonPackage;
 	std::error_code error;
-	if (std::filesystem::exists(workspacePath, error))
+	if (std::filesystem::exists(fileSystemPathForIo(workspacePath), error))
 	{
 		result.status =
 			ResourceDownloadPreparationStatus::WorkspaceAlreadyExists;
 		return result;
 	}
-	if (error || !std::filesystem::create_directory(workspacePath, error) ||
+	if (error || !std::filesystem::create_directory(fileSystemPathForIo(workspacePath), error) ||
 		error)
 	{
 		result.status =
@@ -931,8 +933,8 @@ CommonDownloadPreparationResult prepareCommonDownload(
 	}
 	const std::filesystem::path archivesPath = workspacePath / "archives";
 	const std::filesystem::path preparedPath = workspacePath / "prepared";
-	if (!std::filesystem::create_directory(archivesPath, error) || error ||
-		!std::filesystem::create_directory(preparedPath, error) || error)
+	if (!std::filesystem::create_directory(fileSystemPathForIo(archivesPath), error) || error ||
+		!std::filesystem::create_directory(fileSystemPathForIo(preparedPath), error) || error)
 	{
 		result.status =
 			ResourceDownloadPreparationStatus::WorkspaceUnavailable;
@@ -1076,13 +1078,13 @@ ProgramDownloadPreparationResult prepareProgramDownload(
 	result.package = *update.package;
 
 	std::error_code error;
-	if (std::filesystem::exists(workspacePath, error))
+	if (std::filesystem::exists(fileSystemPathForIo(workspacePath), error))
 	{
 		result.status =
 			ResourceDownloadPreparationStatus::WorkspaceAlreadyExists;
 		return result;
 	}
-	if (error || !std::filesystem::create_directory(workspacePath, error) ||
+	if (error || !std::filesystem::create_directory(fileSystemPathForIo(workspacePath), error) ||
 		error)
 	{
 		result.status =

@@ -204,7 +204,6 @@ bool canUseCompactDialogAlignedTwoChoice(
 	int viewportHeight)
 {
 	if (!input.compactDialogAlignedTwoChoice
-		|| !input.anchorPanelToPreferredTop
 		|| input.multipleFooter
 		|| input.showSpeaker
 		|| input.showPortrait

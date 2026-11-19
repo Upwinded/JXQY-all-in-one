@@ -1,4 +1,5 @@
 #include "ResourcePackageArchive.h"
+#include "NativeFileSystemPath.h"
 
 #include "ArtifactChecksum.h"
 #include "../File/StrictRelativeResourcePath.h"
@@ -30,6 +31,7 @@ extern "C"
 
 namespace
 {
+using OnlineUpdate::fileSystemPathForIo;
 struct ArchiveEntry
 {
 	mz_uint index = 0;
@@ -190,7 +192,7 @@ size_t writeExtractedFile(
 bool isReparsePoint(const std::filesystem::path& path) noexcept
 {
 #if defined(_WIN32)
-	const DWORD attributes = GetFileAttributesW(path.c_str());
+	const DWORD attributes = GetFileAttributesW(fileSystemPathForIo(path).c_str());
 	return attributes != INVALID_FILE_ATTRIBUTES &&
 		(attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 #else
@@ -203,7 +205,7 @@ bool isSafeExistingDirectory(const std::filesystem::path& path)
 {
 	std::error_code error;
 	const std::filesystem::file_status status =
-		std::filesystem::symlink_status(path, error);
+		std::filesystem::symlink_status(fileSystemPathForIo(path), error);
 	return !error && std::filesystem::is_directory(status) &&
 		!std::filesystem::is_symlink(status) && !isReparsePoint(path);
 }
@@ -212,7 +214,7 @@ bool isRegularArchiveFile(const std::filesystem::path& path)
 {
 	std::error_code error;
 	const std::filesystem::file_status status =
-		std::filesystem::symlink_status(path, error);
+		std::filesystem::symlink_status(fileSystemPathForIo(path), error);
 	return !error && std::filesystem::is_regular_file(status) &&
 		!std::filesystem::is_symlink(status) && !isReparsePoint(path);
 }
@@ -252,7 +254,7 @@ bool ensureDirectoryTree(
 		current /= component;
 		std::error_code statusError;
 		const std::filesystem::file_status status =
-			std::filesystem::symlink_status(current, statusError);
+			std::filesystem::symlink_status(fileSystemPathForIo(current), statusError);
 		if (!statusError && std::filesystem::exists(status))
 		{
 			if (!std::filesystem::is_directory(status) ||
@@ -270,7 +272,7 @@ bool ensureDirectoryTree(
 			return false;
 		}
 		std::error_code createError;
-		if (!std::filesystem::create_directory(current, createError) ||
+		if (!std::filesystem::create_directory(fileSystemPathForIo(current), createError) ||
 			createError || !isSafeExistingDirectory(current))
 		{
 			failure = createError;
@@ -287,14 +289,14 @@ bool readManifest(
 {
 	bytes.clear();
 	std::error_code error;
-	const std::uintmax_t size = std::filesystem::file_size(path, error);
+	const std::uintmax_t size = std::filesystem::file_size(fileSystemPathForIo(path), error);
 	if (error || size == 0 || size > maximumBytes ||
 		size > static_cast<std::uintmax_t>(
 			std::numeric_limits<int>::max()))
 	{
 		return false;
 	}
-	std::ifstream input(path, std::ios::binary);
+	std::ifstream input(fileSystemPathForIo(path), std::ios::binary);
 	if (!input)
 	{
 		return false;
@@ -594,7 +596,7 @@ bool writeIniText(
 		return false;
 	}
 	std::ofstream output(
-		path, std::ios::binary | std::ios::out | std::ios::trunc);
+		fileSystemPathForIo(path), std::ios::binary | std::ios::out | std::ios::trunc);
 	if (!output)
 	{
 		return false;
@@ -645,13 +647,13 @@ bool copyFileContents(
 		return false;
 	};
 	errno = 0;
-	std::ifstream input(sourcePath, std::ios::binary);
+	std::ifstream input(fileSystemPathForIo(sourcePath), std::ios::binary);
 	if (!input)
 	{
 		return fail();
 	}
 	errno = 0;
-	std::ofstream output(destinationPath, std::ios::binary | std::ios::trunc);
+	std::ofstream output(fileSystemPathForIo(destinationPath), std::ios::binary | std::ios::trunc);
 	if (!output)
 	{
 		return fail();
@@ -702,24 +704,25 @@ bool copyPlainTree(
 			? sourceRoot : destinationRoot;
 		return false;
 	}
+	const std::filesystem::path sourceIoRoot = fileSystemPathForIo(sourceRoot);
 	std::error_code iteratorError;
 	for (std::filesystem::recursive_directory_iterator iterator(
-			sourceRoot,
+			sourceIoRoot,
 			std::filesystem::directory_options::none,
 			iteratorError), end;
 		!iteratorError && iterator != end;
 		iterator.increment(iteratorError))
 	{
-		const std::filesystem::path sourcePath = iterator->path();
 		const std::filesystem::path relativePath =
-			sourcePath.lexically_relative(sourceRoot);
+			iterator->path().lexically_relative(sourceIoRoot);
+		const std::filesystem::path sourcePath = sourceRoot / relativePath;
 		const std::string relativeText = relativePath.generic_u8string();
 		const ResourcePathSafety::StrictRelativePathResult normalized =
 			ResourcePathSafety::normalizeStrictRelativeResourcePath(
 				relativeText);
 		std::error_code statusError;
 		const std::filesystem::file_status sourceStatus =
-			std::filesystem::symlink_status(sourcePath, statusError);
+			std::filesystem::symlink_status(fileSystemPathForIo(sourcePath), statusError);
 		if (statusError || !normalized.succeeded() ||
 			normalized.normalizedPath != relativeText ||
 			std::filesystem::is_symlink(sourceStatus) ||
@@ -747,7 +750,7 @@ bool copyPlainTree(
 			return false;
 		}
 		const std::filesystem::file_status destinationStatus =
-			std::filesystem::symlink_status(destinationPath, statusError);
+			std::filesystem::symlink_status(fileSystemPathForIo(destinationPath), statusError);
 		const bool destinationExists =
 			!statusError && std::filesystem::exists(destinationStatus);
 		if ((statusError &&
@@ -764,8 +767,8 @@ bool copyPlainTree(
 		}
 		statusError.clear();
 		std::filesystem::copy_file(
-			sourcePath,
-			destinationPath,
+			fileSystemPathForIo(sourcePath),
+			fileSystemPathForIo(destinationPath),
 			destinationExists
 				? std::filesystem::copy_options::overwrite_existing
 				: std::filesystem::copy_options::none,
@@ -802,9 +805,9 @@ OnlineUpdate::ResourcePackageArchiveResult cleanupFailure(
 		return result;
 	}
 	std::error_code cleanupError;
-	std::filesystem::remove_all(destinationPath, cleanupError);
+	std::filesystem::remove_all(fileSystemPathForIo(destinationPath), cleanupError);
 	std::error_code statusError;
-	const bool remains = std::filesystem::exists(destinationPath, statusError);
+	const bool remains = std::filesystem::exists(fileSystemPathForIo(destinationPath), statusError);
 	if (cleanupError || statusError || remains)
 	{
 		// Keep the original failure so a cleanup error cannot hide its cause.
@@ -890,7 +893,7 @@ static ResourcePackageArchiveResult preparePackageArchive(
 	std::error_code destinationStatusError;
 	const std::filesystem::file_status destinationStatus =
 		std::filesystem::symlink_status(
-			destinationPath, destinationStatusError);
+			fileSystemPathForIo(destinationPath), destinationStatusError);
 	if (!destinationStatusError && std::filesystem::exists(destinationStatus))
 	{
 		result.status =
@@ -935,7 +938,7 @@ static ResourcePackageArchiveResult preparePackageArchive(
 
 	ArchiveInput archiveInput;
 	errno = 0;
-	archiveInput.stream.open(archivePath, std::ios::binary);
+	archiveInput.stream.open(fileSystemPathForIo(archivePath), std::ios::binary);
 	if (!archiveInput.stream)
 	{
 		result.filesystemError = std::error_code(errno, std::generic_category());
@@ -1211,7 +1214,7 @@ static ResourcePackageArchiveResult preparePackageArchive(
 	}
 	std::error_code spaceError;
 	const std::filesystem::space_info space =
-		std::filesystem::space(destinationParent, spaceError);
+		std::filesystem::space(fileSystemPathForIo(destinationParent), spaceError);
 	if (spaceError)
 	{
 		result.status = ResourcePackageArchiveStatus::DestinationCreateFailed;
@@ -1232,7 +1235,7 @@ static ResourcePackageArchiveResult preparePackageArchive(
 	std::error_code createRootError;
 	result.stage = ResourcePackageArchiveStage::Extraction;
 	const bool rootCreated = std::filesystem::create_directory(
-		destinationPath, createRootError);
+		fileSystemPathForIo(destinationPath), createRootError);
 	if (!rootCreated || createRootError ||
 		!isSafeExistingDirectory(destinationPath))
 	{
@@ -1269,7 +1272,7 @@ static ResourcePackageArchiveResult preparePackageArchive(
 		}
 		std::error_code outputStatusError;
 		const std::filesystem::file_status outputStatus =
-			std::filesystem::symlink_status(outputPath, outputStatusError);
+			std::filesystem::symlink_status(fileSystemPathForIo(outputPath), outputStatusError);
 		if ((!outputStatusError && std::filesystem::exists(outputStatus)) ||
 			(outputStatusError &&
 				outputStatusError != std::errc::no_such_file_or_directory))
@@ -1285,7 +1288,7 @@ static ResourcePackageArchiveResult preparePackageArchive(
 		output.expectedSize = entry.uncompressedSize;
 		errno = 0;
 		output.stream.open(
-			outputPath, std::ios::binary | std::ios::out | std::ios::trunc);
+			fileSystemPathForIo(outputPath), std::ios::binary | std::ios::out | std::ios::trunc);
 		if (!output.stream || !mz_zip_reader_extract_to_callback(
 				&reader.archive,
 				entry.index,
@@ -1336,7 +1339,7 @@ static ResourcePackageArchiveResult preparePackageArchive(
 		if (commonVersionCount == 0)
 		{
 			std::ofstream versionOutput(
-				versionPath,
+				fileSystemPathForIo(versionPath),
 				std::ios::binary | std::ios::out | std::ios::trunc);
 			versionOutput.write(
 				expectedVersionFile.data(),
@@ -1422,7 +1425,7 @@ static ResourcePackageArchiveResult preparePackageArchive(
 		std::error_code executableError;
 		const std::filesystem::file_status executableStatus =
 			std::filesystem::symlink_status(
-				executablePath, executableError);
+				fileSystemPathForIo(executablePath), executableError);
 		if (executableError ||
 			!std::filesystem::is_regular_file(executableStatus) ||
 			std::filesystem::is_symlink(executableStatus))
@@ -1438,7 +1441,7 @@ static ResourcePackageArchiveResult preparePackageArchive(
 			std::filesystem::u8path(requiredProgramUpdaterPath);
 		std::error_code updaterError;
 		const std::filesystem::file_status updaterStatus =
-			std::filesystem::symlink_status(updaterPath, updaterError);
+			std::filesystem::symlink_status(fileSystemPathForIo(updaterPath), updaterError);
 		if (updaterError ||
 			!std::filesystem::is_regular_file(updaterStatus) ||
 			std::filesystem::is_symlink(updaterStatus))
@@ -1454,7 +1457,7 @@ static ResourcePackageArchiveResult preparePackageArchive(
 		std::error_code engineFontError;
 		const std::filesystem::file_status engineFontStatus =
 			std::filesystem::symlink_status(
-				engineFontPath, engineFontError);
+				fileSystemPathForIo(engineFontPath), engineFontError);
 		if (engineFontError ||
 			!std::filesystem::is_regular_file(engineFontStatus) ||
 			std::filesystem::is_symlink(engineFontStatus))
@@ -1470,7 +1473,7 @@ static ResourcePackageArchiveResult preparePackageArchive(
 		std::error_code commonVersionError;
 		const std::filesystem::file_status commonVersionStatus =
 			std::filesystem::symlink_status(
-				commonVersionPath, commonVersionError);
+				fileSystemPathForIo(commonVersionPath), commonVersionError);
 		if (commonVersionError ||
 			!std::filesystem::is_regular_file(commonVersionStatus) ||
 			std::filesystem::is_symlink(commonVersionStatus))
@@ -1484,7 +1487,7 @@ static ResourcePackageArchiveResult preparePackageArchive(
 		if (requiredProgramExecutable == "jxqy-all-in-one")
 		{
 			std::filesystem::permissions(
-				executablePath,
+				fileSystemPathForIo(executablePath),
 				std::filesystem::perms::owner_all |
 					std::filesystem::perms::group_read |
 					std::filesystem::perms::group_exec |
@@ -1501,7 +1504,7 @@ static ResourcePackageArchiveResult preparePackageArchive(
 					result, destinationPath, destinationCreated);
 			}
 			std::filesystem::permissions(
-				updaterPath,
+				fileSystemPathForIo(updaterPath),
 				std::filesystem::perms::owner_all |
 					std::filesystem::perms::group_read |
 					std::filesystem::perms::group_exec |
@@ -2070,7 +2073,7 @@ static ResourcePackageArchiveResult materializeIncrementalOverlays(
 
 	std::error_code statusError;
 	const std::filesystem::file_status destinationStatus =
-		std::filesystem::symlink_status(destinationPath, statusError);
+		std::filesystem::symlink_status(fileSystemPathForIo(destinationPath), statusError);
 	if ((!statusError && std::filesystem::exists(destinationStatus)) ||
 		(statusError &&
 			statusError != std::errc::no_such_file_or_directory))
@@ -2088,7 +2091,7 @@ static ResourcePackageArchiveResult materializeIncrementalOverlays(
 		return result;
 	}
 	statusError.clear();
-	if (!std::filesystem::create_directory(destinationPath, statusError) ||
+	if (!std::filesystem::create_directory(fileSystemPathForIo(destinationPath), statusError) ||
 		statusError || !isSafeExistingDirectory(destinationPath))
 	{
 		result.status = ResourcePackageArchiveStatus::DestinationCreateFailed;

@@ -20,9 +20,9 @@ void NPCActionWalk::enter()
         _npc->stepState = _npc->savedStepState;
         _npc->stepBeginTime += _npc->getTime() - _npc->hurtBeginStepTime;
 
-        if (_npc->savedStepState == ssIn && _npc->savedStepPositions.size() > 0)
+        if (_npc->savedStepState == ssIn && _npc->savedReservedPosition.has_value())
         {
-            _previousPosition = _npc->savedStepPositions[0];
+            _previousPosition = *_npc->savedReservedPosition;
         }
         else
         {
@@ -71,13 +71,14 @@ void NPCActionWalk::enter()
     }
     
     calStepLastTime(_npc->getAdjustedWalkSpeed());
-    gm->map->addStepToDataMap(_npc->stepList[0], std::dynamic_pointer_cast<NPC>(_npc->getMySharedPtr()));
+    _npc->synchronizeSpatialFootprint();
     playSound();
 }
 
 // 更新行走状态，处理体力恢复、步进状态机和动画循环
 void NPCActionWalk::update(UTime frameTime)
 {
+    const auto revision = _npc->actionManager->getActionRevision();
     Player* player = dynamic_cast<Player*>(_npc);
 
     // 体力恢复逻辑（仅玩家角色）
@@ -138,6 +139,7 @@ void NPCActionWalk::update(UTime frameTime)
         }
 
         // 如果动作已被切换为非行走类型，则退出更新
+        if (_npc->actionManager->getActionRevision() != revision) return;
         auto currentType = _npc->actionManager->getCurrentActionType();
         if (currentType != acWalk && currentType != acAWalk)
         {
@@ -151,18 +153,7 @@ void NPCActionWalk::update(UTime frameTime)
 // 退出行走状态，清理地图数据
 void NPCActionWalk::exit()
 {
-    // 如果是中断恢复中，不清理地图数据
-    if (_npc->resumingMove)
-    {
-        return;
-    }
-    
-    // 从地图数据中移除当前占用的格子
-    std::vector<Point> stepPositions = getStepPositions();
-    for (const Point& pos : stepPositions)
-    {
-        gm->map->deleteStepFromDataMap(pos, std::dynamic_pointer_cast<NPC>(_npc->getMySharedPtr()));
-    }
+    if (!_npc->resumingMove) _npc->clearStep();
 }
 
 // 行走不能转换到另一个行走（允许其他所有状态转换）
@@ -174,7 +165,7 @@ bool NPCActionWalk::canTransitionTo(NPCActionType type) const
 // 获取行走动作图像
 _shared_image NPCActionWalk::getActionImage(int* offsetx, int* offsety)
 {
-    if (isFightActionAvailable(acWalk, acAWalk))
+    if (shouldDisplayFightAction(acWalk, acAWalk))
     {
         return IMP::loadImageForDirection(_npc->res.awalk.imagePackage, _npc->direction,
             _npc->getTime() - _npc->actionBeginTime, offsetx, offsety);
@@ -186,7 +177,7 @@ _shared_image NPCActionWalk::getActionImage(int* offsetx, int* offsety)
 // 获取行走动作阴影图像
 _shared_image NPCActionWalk::getActionShadow(int* offsetx, int* offsety)
 {
-    if (isFightActionAvailable(acWalk, acAWalk))
+    if (shouldDisplayFightAction(acWalk, acAWalk))
     {
         return IMP::loadImageForDirection(_npc->res.awalk.shadowPackage, _npc->direction,
             _npc->getTime() - _npc->actionBeginTime, offsetx, offsety);
@@ -232,7 +223,7 @@ void NPCActionWalk::retarget()
     _previousPosition = _npc->position;
     _npc->direction = _npc->getDirection(_npc->stepList[0]);
     calStepLastTime(_npc->getAdjustedWalkSpeed());
-    gm->map->addStepToDataMap(_npc->stepList[0], std::dynamic_pointer_cast<NPC>(_npc->getMySharedPtr()));
+    _npc->synchronizeSpatialFootprint();
     if (isFightActionAvailable(acWalk, acAWalk))
     {
         _npc->nowAction = acAWalk;
@@ -249,6 +240,7 @@ void NPCActionWalk::retarget()
 // 到达目标格子后的处理，依次检查玩家逻辑、战斗AI、跟随逻辑，然后提交下一步
 void NPCActionWalk::processStepIn()
 {
+    const auto revision = _npc->actionManager->getActionRevision();
     struct StepInProcessingGuard
     {
         NPC* npc;
@@ -257,7 +249,7 @@ void NPCActionWalk::processStepIn()
     } stepInGuard(_npc);
 
     // 从地图数据中移除上一步位置
-    gm->map->deleteStepFromDataMap(_previousPosition, std::dynamic_pointer_cast<NPC>(_npc->getMySharedPtr()));
+    _npc->clearStep();
 
     bool canWalkNextStep = false;
     // 弹出已完成的步进
@@ -270,7 +262,7 @@ void NPCActionWalk::processStepIn()
 
     // 依次检查：玩家踏入逻辑 -> 战斗AI -> 跟随逻辑
     StepResult result = handlePlayerStepIn(player);
-    if (result == StepResult::Terminated)
+    if (result == StepResult::Terminated || _npc->actionManager->getActionRevision() != revision)
     {
         return;
     }
@@ -281,13 +273,13 @@ void NPCActionWalk::processStepIn()
     }
 
     result = handleBattleStepIn(player);
-    if (result == StepResult::Terminated)
+    if (result == StepResult::Terminated || _npc->actionManager->getActionRevision() != revision)
     {
         return;
     }
 
     result = handleFollowerStepIn(canWalkNextStep);
-    if (result == StepResult::Terminated)
+    if (result == StepResult::Terminated || _npc->actionManager->getActionRevision() != revision)
     {
         return;
     }
@@ -539,7 +531,7 @@ void NPCActionWalk::commitNextStep(Player* player, bool canWalkNextStep)
                     gm->map->canPass(gm->map->getSubPoint(_npc->position, dir2))))
             {
                 _npc->stepState = ssOut;
-                gm->map->addStepToDataMap(_npc->stepList[0], std::dynamic_pointer_cast<NPC>(_npc->getMySharedPtr()));
+                _npc->synchronizeSpatialFootprint();
                 _npc->direction = _npc->getDirection(_npc->stepList[0]);
                 _npc->stepBeginTime += _npc->stepLastTime;
                 calStepLastTime(_npc->getAdjustedWalkSpeed());
@@ -554,7 +546,7 @@ void NPCActionWalk::commitNextStep(Player* player, bool canWalkNextStep)
         {
             _npc->stepState = ssOut;
             _npc->stepBeginTime += _npc->stepLastTime;
-            gm->map->addStepToDataMap(_npc->stepList[0], std::dynamic_pointer_cast<NPC>(_npc->getMySharedPtr()));
+            _npc->synchronizeSpatialFootprint();
             _npc->direction = _npc->getDirection(_npc->stepList[0]);
             calStepLastTime(_npc->getAdjustedWalkSpeed());
         }
@@ -580,42 +572,21 @@ void NPCActionWalk::commitNextStep(Player* player, bool canWalkNextStep)
 void NPCActionWalk::processStepOut()
 {
     _previousPosition = _npc->position;
-    
-    // 从地图数据中移除目标格子的步进占位
-    gm->map->deleteStepFromDataMap(_npc->stepList[0], std::dynamic_pointer_cast<NPC>(_npc->getMySharedPtr()));
-    
-    // 更新NPC位置到目标格子
-    _npc->setPosition(_npc->stepList[0], false, true);
+    const Point destination = _npc->stepList.front();
     _npc->stepState = ssIn;
     _npc->stepBeginTime += _npc->stepLastTime;
-
-    // 在地图数据中添加原位置的占位（步进期间同时占用两个格子）
-    gm->map->addStepToDataMap(_previousPosition, std::dynamic_pointer_cast<NPC>(_npc->getMySharedPtr()));
+    _npc->commitDisplacement({ destination, _npc->offset, _previousPosition }, DisplacementContinuity::Continuous);
 }
 
 // 获取当前占用的格子位置（用于地图数据管理）
-std::vector<Point> NPCActionWalk::getStepPositions() const
+std::optional<Point> NPCActionWalk::getReservedPosition() const
 {
-    std::vector<Point> result;
-    
     if (_npc->stepState == ssOut)
     {
-        // 步出状态：占用目标格子
-        if (!_npc->stepList.empty())
-        {
-            result.push_back(_npc->stepList[0]);
-        }
+        if (!_npc->stepList.empty()) return _npc->stepList.front();
     }
-    else
-    {
-        // 步入状态：占用上一步位置
-        if (_previousPosition.x >= 0 && _previousPosition.y >= 0)
-        {
-            result.push_back(_previousPosition);
-        }
-    }
-    
-    return result;
+    else if (!_npc->processingStepIn && _previousPosition.x >= 0 && _previousPosition.y >= 0) return _previousPosition;
+    return std::nullopt;
 }
 
 // 计算当前步进的像素偏移量实现平滑移动

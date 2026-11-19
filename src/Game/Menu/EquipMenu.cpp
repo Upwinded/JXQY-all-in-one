@@ -55,6 +55,8 @@ void EquipMenu::showAttributes(bool value)
 			entry.second->visible = entry.second->activated = !value;
 		}
 	}
+	if (showingPartner && !getSelectedPartner()) selectPartner(nullptr);
+	updatePlayerNameDisplay();
 	updateAttributes();
 }
 
@@ -377,7 +379,7 @@ void EquipMenu::updatePlayerNameDisplay()
 	if (!gm || !gm->player) return;
 	if (characterSelector)
 	{
-		updateCharacterSelector(*characterSelector);
+		updateCharacterSelector(*characterSelector, !showingAttributes);
 	}
 	if (auto playerName = getComponentByName<Label>("playerName"))
 	{
@@ -404,7 +406,7 @@ void EquipMenu::updatePlayerNameDisplay()
 	auto partners = gm->partnerManager.findPartnersFromNPCManager();
 	for (auto& partner : partners)
 	{
-		if (partner == nullptr || !partner->canViewPartnerDetails())
+		if (partner == nullptr || !(showingAttributes ? partner->canSelectPartnerDetails() : partner->canSelectPartnerEquipment()))
 		{
 			continue;
 		}
@@ -431,7 +433,8 @@ void EquipMenu::updatePlayerNameDisplay()
 		}
 		if (index < static_cast<int>(playerNameButtons.size()) && playerNameButtons[index])
 		{
-			playerNameButtons[index]->activated = available[index];
+			playerNameButtons[index]->visible = gm->global.feature.partnerCharacterSystem;
+			playerNameButtons[index]->activated = gm->global.feature.partnerCharacterSystem && available[index];
 		}
 	}
 	if (focusedPlayerName >= 0 && !playerNameButtons[focusedPlayerName]->activated)
@@ -444,29 +447,42 @@ std::shared_ptr<NPC> EquipMenu::getSelectedPartner() const
 {
 	const auto partner = selectedPartner.lock();
 	return gm && partner && gm->partnerManager.isActivePartner(partner)
-		&& partner->canViewPartnerDetails() ? partner : nullptr;
+		&& partner->canSelectPartnerDetails()
+		&& (!visible || showingAttributes || partner->canSelectPartnerEquipment()) ? partner : nullptr;
 }
 
-void EquipMenu::updateCharacterSelector(TextButton& button) const
+bool EquipMenu::canSelectCharacter(const std::shared_ptr<NPC>& partner, bool equipmentOnly) const
+{
+	if (!partner) return false;
+	if (equipmentOnly) return partner->canSelectPartnerEquipment();
+	return gm && gm->menu && partner->canSelectPartnerDetails() && (gm->menu->isStateEquipIntegrated() ||
+		(gm->menu->stateMenu && gm->menu->stateMenu->canDisplayPartner(*partner)));
+}
+
+void EquipMenu::updateCharacterSelector(TextButton& button, bool equipmentOnly) const
 {
 	if (!gm || !gm->player) return;
 	const auto partners = gm->partnerManager.findPartnersFromNPCManager();
 	button.activated = std::any_of(partners.begin(), partners.end(),
-		[](const auto& partner) { return partner && partner->canViewPartnerDetails(); });
-	button.visible = button.activated || gm->global.feature.qingyuUi;
+		[this, equipmentOnly](const auto& partner)
+		{
+			return canSelectCharacter(partner, equipmentOnly);
+		});
+	button.visible = gm->global.feature.partnerCharacterSystem
+		&& (button.activated || gm->global.feature.qingyuUi);
 	const auto partner = getSelectedPartner();
 	button.setStr((partner ? partner->npcName : gm->player->npcName) + (button.activated ? "  >" : ""));
 }
 
-bool EquipMenu::cycleCharacter()
+bool EquipMenu::cycleCharacter(bool equipmentOnly)
 {
-	if (!gm) return false;
+	if (!gm || !gm->global.feature.partnerCharacterSystem) return false;
 	const auto current = getSelectedPartner();
 	bool found = !current;
 	for (const auto& partner : gm->partnerManager.findPartnersFromNPCManager())
 	{
-		if (!partner || !partner->canViewPartnerDetails()) continue;
-		if (found) return selectPartner(partner);
+		if (!canSelectCharacter(partner, equipmentOnly)) continue;
+		if (found) return selectPartner(partner, equipmentOnly);
 		if (partner == current) found = true;
 	}
 	return selectPartner(nullptr);
@@ -474,13 +490,14 @@ bool EquipMenu::cycleCharacter()
 
 bool EquipMenu::openPartnerByCharacterIndex(int index)
 {
-	if (!gm || !gm->menu) return false;
+	if (!gm || !gm->menu || !gm->global.feature.partnerCharacterSystem) return false;
 	std::shared_ptr<NPC> partner;
 	if (index != gm->global.data.characterIndex)
 	{
 		for (const auto& candidate : gm->partnerManager.findPartnersFromNPCManager())
 		{
-			if (candidate && candidate->canViewPartnerDetails() && getNewSwordPartnerIndex(candidate->npcName) == index)
+			if (candidate && (showingAttributes ? candidate->canSelectPartnerDetails() : candidate->canSelectPartnerEquipment())
+				&& getNewSwordPartnerIndex(candidate->npcName) == index)
 			{
 				partner = candidate;
 				break;
@@ -488,14 +505,14 @@ bool EquipMenu::openPartnerByCharacterIndex(int index)
 		}
 		if (!partner) return false;
 	}
-	if (!selectPartner(partner)) return false;
+	if (!selectPartner(partner, !showingAttributes)) return false;
 	return focusControllerEquipment();
 }
 
-bool EquipMenu::selectPartner(const std::shared_ptr<NPC>& partner)
+bool EquipMenu::selectPartner(const std::shared_ptr<NPC>& partner, bool equipmentOnly)
 {
 	if (!gm || !gm->menu || (partner && (!gm->partnerManager.isActivePartner(partner)
-		|| !partner->canViewPartnerDetails()))) return false;
+		|| !canSelectCharacter(partner, equipmentOnly)))) return false;
 	gm->menu->cancelControllerInteraction();
 	cancelPointerInteraction();
 	if (gm->menu->goodsMenu) gm->menu->goodsMenu->cancelPointerInteraction();
@@ -573,23 +590,24 @@ void EquipMenu::updatePanelImage()
 		return;
 	}
 
-	int panelIndex = getSelectedPartner() ? getNewSwordPartnerIndex(getSelectedPartner()->npcName) : gm->global.data.characterIndex;
-	if (panelIndex < 0)
-	{
-		panelIndex = 0;
-	}
+	const auto partner = getSelectedPartner();
+	const int panelIndex = partner ? partner->getPartnerCharacterIndex() : std::max(0, gm->global.data.characterIndex);
 	if (loadedPanelIndex == panelIndex)
 	{
 		return;
 	}
-
-	std::string fileName = "panel7.asf";
-	if (panelIndex > 0)
-	{
-		fileName = convert::formatString("panel7%c.asf", (char)('a' + panelIndex));
-	}
-	impImage = IMP::createIMPImage(std::string("asf\\ui\\common\\") + fileName);
 	loadedPanelIndex = panelIndex;
+
+	auto& displayedImage = image ? image->impImage : impImage;
+	displayedImage = defaultPanelImage;
+	if (panelIndex >= 0 && panelIndex < 26)
+	{
+		const std::string fileName = panelIndex == 0 ? "panel7.asf" : convert::formatString("panel7%c.asf", 'a' + panelIndex);
+		if (auto characterImage = loadRes("asf/ui/common/" + fileName))
+		{
+			displayedImage = std::move(characterImage);
+		}
+	}
 }
 
 void EquipMenu::onUpdate()
@@ -614,7 +632,7 @@ void EquipMenu::onEvent()
 	updatePlayerNameDisplay();
 	if (characterSelector && characterSelector->getResult(erClick))
 	{
-		cycleCharacter();
+		cycleCharacter(!showingAttributes);
 		return;
 	}
 	if (attributePointEntry && attributePointEntry->visible && attributePointEntry->getResult(erClick))
@@ -822,9 +840,9 @@ void EquipMenu::init()
 {
 	freeResource();
 	loadMenuDefinition("ini\\ui\\equip\\equip.menu.ini");
-	updatePanelImage();
-
 	image = getComponentByName<ImageContainer>("image");
+	defaultPanelImage = image ? image->impImage : impImage;
+	updatePanelImage();
 	title = getComponentByName<ImageContainer>("title");
 	equipmentTab = getComponentByName<CheckBox>("equipmentTab");
 	attributesTab = getComponentByName<CheckBox>("attributesTab");
@@ -940,7 +958,8 @@ void EquipMenu::freeResource()
 	magicDisplayItem.clear();
 	magicDisplayIniFile.clear();
 	newSwordPartnerNames.clear();
-	loadedPanelIndex = -1;
+	defaultPanelImage.reset();
+	loadedPanelIndex = -2;
 	ConfigDrivenPanel::freeResource();
 }
 
@@ -1127,6 +1146,7 @@ bool EquipMenu::activateControllerFocus(ControllerFocusTarget target)
 
 bool EquipMenu::focusControllerEquipment()
 {
+	if (showingPartner && !getSelectedPartner()) selectPartner(nullptr);
 	updateAttributePointEntry();
 	if (attributePointEntryFocused || characterSelectorFocused || focusedPlayerName >= 0) deactivateControllerFocus();
 	if (showingAttributes) return focusControllerElement(attributePointEntry && attributePointEntry->visible
@@ -1366,8 +1386,8 @@ bool EquipMenu::onHandleUIAction(UIAction action)
 	{
 		if (action == UIAction::Confirm)
 		{
-			cycleCharacter();
-			return focusControllerElement(characterSelector);
+			cycleCharacter(!showingAttributes);
+			return focusControllerElement(characterSelector) || focusControllerEquipment();
 		}
 		const bool selectorAboveEquipment = characterSelector && item[0]
 			&& characterSelector->rect.y < item[0]->rect.y;

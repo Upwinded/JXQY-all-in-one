@@ -331,6 +331,7 @@ void Element::addChild(PElement child)
 		child->parent = this;
 		children.push_back(child);
 		child->timer.setParent(&timer);
+		child->timer.set(child->unifiedTime);
 		if (child->pointerEventPreviewObserverCount > 0)
 		{
 			adjustPointerEventPreviewObserverCount(
@@ -358,6 +359,7 @@ void Element::removeChild(PElement child)
 						iter->get()->pointerEventPreviewObserverCount));
 			}
 			iter->get()->timer.setParent(nullptr);
+			iter->get()->timer.set(iter->get()->unifiedTime);
 			iter->get()->parent = nullptr;
 			iter = children.erase(iter);
 		}
@@ -376,6 +378,7 @@ void Element::removeAllChild()
 		removedPreviewObservers += child->pointerEventPreviewObserverCount;
 		child->parent = nullptr;
 		child->timer.setParent(nullptr);
+		child->timer.set(child->unifiedTime);
 	}
 	children.clear();
 	if (removedPreviewObservers > 0)
@@ -450,14 +453,25 @@ bool Element::getResult(unsigned int ret)
 
 void Element::updateFrameTime()
 {
-	auto lastTime = unifiedTime;
-	unifiedTime = getTimerTime();
-	if (unifiedTime - lastTime > MAX_FRAME_TIME)
+	if (parent != nullptr)
 	{
-		unifiedTime = lastTime + MAX_FRAME_TIME;
-		timer.set(unifiedTime);
+		// Only the root samples elapsed time. Reading each child's Timer would
+		// resample the frame and could observe an ancestor's later clock rebase.
+		frameTime = timer.getPaused() ? 0 : parent->frameTimeForChildren;
+		unifiedTime += frameTime;
 	}
-	frameTime = unifiedTime - lastTime;
+	else
+	{
+		const UTime sampledTime = getTimerTime();
+		const UTime elapsed = sampledTime >= unifiedTime ? sampledTime - unifiedTime : 0;
+		frameTime = std::min<UTime>(elapsed, MAX_FRAME_TIME);
+		unifiedTime += frameTime;
+		if (sampledTime != unifiedTime)
+		{
+			timer.set(unifiedTime);
+		}
+	}
+	frameTimeForChildren = frameTime;
 }
 
 void Element::initAllTime()
@@ -473,6 +487,8 @@ void Element::initTime()
 {
 	timer.reInit();
 	unifiedTime = getTimerTime();
+	frameTime = 0;
+	frameTimeForChildren = 0;
 }
 
 void Element::setTime(UTime t)
@@ -894,6 +910,9 @@ void Element::preTreatment()
 	{
 		return;
 	}
+	// Establish the frame step before visiting descendants. Callbacks retain
+	// their existing child-first order, but every clock sees the same sample.
+	updateFrameTime();
 	reArrangeChildren();
 	auto childrenCopy = children;
 	for (auto& child : childrenCopy)
@@ -907,7 +926,6 @@ void Element::preTreatment()
 			}
 		}
 	}
-	updateFrameTime();
 	if (!stopForApplicationQuit())
 	{
 		onPreTreatment();

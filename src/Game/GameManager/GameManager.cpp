@@ -1771,7 +1771,7 @@ void GameManager::clearSelected()
 	objectManager->clearSelected();
 }
 
-bool GameManager::queueObjectInteraction(std::shared_ptr<Object> obj, bool useRightScript, bool running)
+bool GameManager::queueObjectInteraction(std::shared_ptr<Object> obj, bool useRightScript, bool running, bool touchMovement)
 {
 	if (obj == nullptr || objectManager == nullptr || !objectManager->findObj(obj) || !canQueuePlayerInteraction(player))
 	{
@@ -1792,11 +1792,12 @@ bool GameManager::queueObjectInteraction(std::shared_ptr<Object> obj, bool useRi
 	{
 		controller->cancelControllerWorldInteraction();
 	}
-	player->addNextAction(act);
+	if (touchMovement) player->addTouchNextAction(act);
+	else player->addNextAction(act);
 	return true;
 }
 
-bool GameManager::queueNPCInteraction(std::shared_ptr<NPC> npc, bool useRightScript, bool running)
+bool GameManager::queueNPCInteraction(std::shared_ptr<NPC> npc, bool useRightScript, bool running, bool touchMovement)
 {
 	if (npc == nullptr || npcManager == nullptr || !npcManager->findNPC(npc)
 		|| !npc->isVisibleForRuntime() || !npc->isInteractive() || !canQueuePlayerInteraction(player))
@@ -1832,7 +1833,8 @@ bool GameManager::queueNPCInteraction(std::shared_ptr<NPC> npc, bool useRightScr
 	{
 		controller->cancelControllerWorldInteraction();
 	}
-	player->addNextAction(act);
+	if (touchMovement) player->addTouchNextAction(act);
+	else player->addNextAction(act);
 	return true;
 }
 
@@ -2946,12 +2948,18 @@ bool GameManager::shouldProtectPlayerFromCheatDamage() const noexcept
 	return cheatMode && cheatInvincibilityEnabled;
 }
 
+bool GameManager::isCheatRunWithoutThewCostEnabled() const noexcept
+{
+	return cheatMode && cheatRunWithoutThewCostEnabled;
+}
+
 GameManager::CheatOperationResult GameManager::setCheatModeEnabled(bool enabled)
 {
 	cheatMode = enabled;
 	if (!enabled)
 	{
 		cheatInvincibilityEnabled = false;
+		cheatRunWithoutThewCostEnabled = false;
 	}
 	return completeCheatOperation(
 		true, enabled ? "作弊模式已开启" : "作弊模式已关闭");
@@ -2995,6 +3003,12 @@ GameManager::CheatOperationResult GameManager::performCheatAction(
 		}
 		return completeCheatOperation(true,
 			cheatInvincibilityEnabled ? "已开启无敌：主角与伙伴免伤、免异常状态，主角内力、体力不消耗" : "无敌模式已关闭");
+	case CheatAction::ToggleRunWithoutThewCost:
+		cheatRunWithoutThewCostEnabled = !cheatRunWithoutThewCostEnabled;
+		return completeCheatOperation(true,
+			cheatRunWithoutThewCostEnabled
+				? "已开启跑步不消耗体力"
+				: "已关闭跑步不消耗体力");
 	case CheatAction::RestorePlayerResources:
 		player->fullMana();
 		player->fullLife();

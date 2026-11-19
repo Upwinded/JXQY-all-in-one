@@ -76,7 +76,8 @@ struct GameFeatureFlags
 	bool poisonVisualEffect = true;
 	bool petrifyVisualEffect = true;
 	bool nativeNpcAttackAtAnimationEnd = false;
-	bool restorePartnerAttributes = false;
+	bool partnerCharacterSystem = false;
+	bool sharePartnerDrugEffects = false;
 	bool useThewWhenNormalRun = true;
 	bool ignoreRunDisabled = false;
 	bool lumAsBrightness = true;

@@ -4,6 +4,7 @@
 #include "../../../Types/Types.h"
 #include "NPCActionType.h"
 #include <vector>
+#include <optional>
 
 // 动作步骤执行结果
 enum class StepResult
@@ -47,7 +48,12 @@ public:
     virtual void playSound();
 
     // 获取移动步骤的位置列表
-    virtual std::vector<Point> getStepPositions() const { return {}; }
+    virtual std::optional<Point> getReservedPosition() const { return std::nullopt; }
+    virtual std::vector<Point> getStepPositions() const
+    {
+        const auto position = getReservedPosition();
+        return position ? std::vector<Point>{ *position } : std::vector<Point>{};
+    }
 
     // 重新选择目标（用于战斗中切换攻击目标等场景）
     virtual void retarget() {}
@@ -60,5 +66,6 @@ protected:
     bool tryHandleMoveNextAction(Player* player, bool resetCurrentPath, bool setRecoveryWhenSwitchToWalk);
     // 判断战斗动作是否可用（处于战斗状态且动作资源可用）
     bool isFightActionAvailable(NPCActionType normalAction, NPCActionType fightAction) const;
+    bool shouldDisplayFightAction(NPCActionType normalAction, NPCActionType fightAction) const;
     NPC* _npc = nullptr; // 关联的NPC对象
 };

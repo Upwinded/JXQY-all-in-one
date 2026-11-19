@@ -85,7 +85,7 @@ static int getDirectionDistance8(int dir1, int dir2)
 
 static void drawFeatheredThumbnail(Engine* engine, const _shared_image& source,
 	const Rect& sourceRect, int sourceWidth, int sourceHeight,
-	int thumbnailWidth, int thumbnailHeight, float sourceScale)
+	int thumbnailWidth, int thumbnailHeight, float sourceScaleX, float sourceScaleY)
 {
 	if (engine == nullptr || source == nullptr || sourceWidth <= 0 || sourceHeight <= 0
 		|| thumbnailWidth <= 0 || thumbnailHeight <= 0)
@@ -127,8 +127,8 @@ static void drawFeatheredThumbnail(Engine* engine, const _shared_image& source,
 			Vertex vertex;
 			vertex.position = { x, y };
 			vertex.tex_coord = {
-				sourceX * sourceScale / static_cast<float>(sourceWidth),
-				sourceY * sourceScale / static_cast<float>(sourceHeight),
+				sourceX * sourceScaleX / static_cast<float>(sourceWidth),
+				sourceY * sourceScaleY / static_cast<float>(sourceHeight),
 			};
 			const bool atOuterEdge = row == 0 || row == 3 || column == 0 || column == 3;
 			vertex.color = { 1.0f, 1.0f, 1.0f, atOuterEdge ? 0.0f : 1.0f };
@@ -157,19 +157,34 @@ static void drawFeatheredThumbnail(Engine* engine, const _shared_image& source,
 	engine->drawGeometry(source, vertices, indices);
 }
 
-template <typename NPCList>
-bool hasBlockingNPC(const NPCList& npcList, const NPC* ignoredNPC = nullptr)
+static void drawThumbnailSection(Engine* engine, const _shared_image& image,
+	const Rect& source, int imageWidth, int imageHeight, const SDL_FRect& destination)
 {
-	for (const auto& npc : npcList)
-	{
-		if (npc != nullptr && npc.get() != ignoredNPC
-			&& npc->isObstacleForCharacter())
-		{
-			return true;
-		}
-	}
-	return false;
+	const float left = destination.x;
+	const float top = destination.y;
+	const float right = left + destination.w;
+	const float bottom = top + destination.h;
+	const float u0 = static_cast<float>(source.x) / imageWidth;
+	const float v0 = static_cast<float>(source.y) / imageHeight;
+	const float u1 = static_cast<float>(source.x + source.w) / imageWidth;
+	const float v1 = static_cast<float>(source.y + source.h) / imageHeight;
+	// Keep fractional chunk boundaries on the same geometry path on software
+	// and GPU renderers, including when a chunk is smaller than one output pixel.
+	const SDL_FColor white = { 1.0f, 1.0f, 1.0f, 1.0f };
+	static thread_local std::vector<Vertex> vertices(5);
+	vertices = {
+		{ { left, top }, white, { u0, v0 } },
+		{ { right, top }, white, { u1, v0 } },
+		{ { right, bottom }, white, { u1, v1 } },
+		{ { left, bottom }, white, { u0, v1 } },
+		{ { (left + right) / 2.0f, (top + bottom) / 2.0f }, white,
+			{ (u0 + u1) / 2.0f, (v0 + v1) / 2.0f } },
+	};
+	static const std::vector<int> indices = { 0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4 };
+	engine->drawGeometry(image, vertices, indices);
 }
+
+
 
 static std::string toLowerAsciiPath(std::string value)
 {
@@ -457,12 +472,30 @@ bool Map::commitPreparedLoadCandidate(
 	{
 		beforeMutation();
 	}
+	if (gm != nullptr && gm->map.get() == this)
+	{
+		const auto clearMovement = [](const std::shared_ptr<NPC>& actor)
+		{
+			if (!actor) return;
+			actor->cancelScriptMovement();
+			actor->cancelPlannedMovement();
+			actor->cancelExternalDisplacement();
+			actor->removeFromDataMap();
+		};
+		clearMovement(gm->player);
+		if (gm->npcManager) for (const auto& actor : gm->npcManager->npcList) clearMovement(actor);
+	}
 #if defined(JXQY_ENABLE_AUTOMATION_HOOKS)
 	GameplayAutomationSession::worldChanged();
 #endif
 	data = std::move(candidate.parsedData);
 	mapMpc = std::move(preparedMapMpc);
-	dataMap = std::move(candidate.preparedDataMap);
+	spatialIndex = std::move(candidate.preparedSpatialIndex);
+    if (gm != nullptr && gm->map.get() == this && gm->player)
+    {
+        spatialIndex.registerNPC(gm->player);
+        gm->player->synchronizeSpatialFootprint();
+    }
 	initTime();
 	generateThumbnail();
 	return true;
@@ -620,14 +653,8 @@ bool Map::parsePreparedLoadCandidate(
 		}
 	}
 
-	DataMap preparedDataMap;
-	preparedDataMap.tile.resize(
-		static_cast<std::size_t>(parsedData->head.height));
-	for (auto& row : preparedDataMap.tile)
-	{
-		row.resize(
-			static_cast<std::size_t>(parsedData->head.width));
-	}
+	MapSpatialIndex preparedSpatialIndex;
+    preparedSpatialIndex.prepareDimensions(parsedData->head.width, parsedData->head.height);
 
 	std::shared_ptr<MapMpc> preparedMapMpc;
 	const bool canPrepareMapMpc =
@@ -647,7 +674,7 @@ bool Map::parsePreparedLoadCandidate(
 	}
 
 	candidate.parsedData = std::move(parsedData);
-	candidate.preparedDataMap = std::move(preparedDataMap);
+	candidate.preparedSpatialIndex = std::move(preparedSpatialIndex);
 	candidate.preparedMapMpc = std::move(preparedMapMpc);
 	candidate.mapMpcPrepared = canPrepareMapMpc;
 	return true;
@@ -1674,57 +1701,36 @@ bool Map::canWalk(Point pos)
 	return canWalkForActor(pos, nullptr);
 }
 
-bool Map::isCharacterTerrainBlocked(Point pos)
+bool Map::isCharacterTerrainBlocked(Point position)
 {
-	if (!isInMap(pos) || !tileObstacleAllowsWalk(data->tile[pos.y][pos.x].obstacle))
-	{
-		return true;
-	}
-	const auto& objects = dataMap.tile[pos.y][pos.x].objList;
-	return std::any_of(objects.begin(), objects.end(), [](const auto& object)
-	{
-		return isObjectObstacleKind(object->kind);
-	});
+    if (!isInMap(position) || !tileObstacleAllowsWalk(data->tile[position.y][position.x].obstacle)) return true;
+    bool blocked = false;
+    spatialIndex.visitObjectsAt(position, [&](const auto& object)
+    {
+        blocked = isObjectObstacleKind(object->kind);
+        return blocked ? SpatialVisitControl::Stop : SpatialVisitControl::Continue;
+    });
+    return blocked;
 }
 
-bool Map::canWalkForActor(
-	Point pos, const std::shared_ptr<NPC>& ignoredActor)
+bool Map::hasCharacterObstacleAt(Point position, const NPC* ignoredActor) const
 {
-    if (!isInMap(pos))
-        return false;
+    bool blocked = false;
+    const auto visitor = [&](const auto& actor)
+    {
+        blocked = actor.get() != ignoredActor && actor->isObstacleForCharacter();
+        return blocked ? SpatialVisitControl::Stop : SpatialVisitControl::Continue;
+    };
+    spatialIndex.visitNPCsAt(position, NPCSpatialCategory::Occupied, visitor);
+    if (!blocked) spatialIndex.visitNPCsAt(position, NPCSpatialCategory::Reserved, visitor);
+    return blocked;
+}
 
-	if (gm != nullptr && gm->effectManager != nullptr && gm->effectManager->hasSolidEffectAt(pos))
-	{
-		return false;
-	}
-    
-	if (tileObstacleAllowsWalk(data->tile[pos.y][pos.x].obstacle))
-	{
-		const NPC* ignoredNPC = ignoredActor.get();
-		if (!hasBlockingNPC(
-				dataMap.tile[pos.y][pos.x].npcList, ignoredNPC)
-			&& !hasBlockingNPC(
-				dataMap.tile[pos.y][pos.x].stepNPCList, ignoredNPC))
-		{
-			if (dataMap.tile[pos.y][pos.x].objList.size() == 0)
-			{
-				return true;
-			}
-			else
-			{
-				for (auto iter = dataMap.tile[pos.y][pos.x].objList.begin(); iter != dataMap.tile[pos.y][pos.x].objList.end(); iter++)
-				{
-					int objKind = (*iter)->kind;
-					if (isObjectObstacleKind(objKind))
-					{
-						return false;
-					}
-				}
-				return true;
-			}
-		}
-	}
-	return false;
+bool Map::canWalkForActor(Point position, const std::shared_ptr<NPC>& ignoredActor)
+{
+    if (!isInMap(position)) return false;
+    if (gm != nullptr && gm->effectManager != nullptr && gm->effectManager->hasSolidEffectAt(position)) return false;
+    return !isCharacterTerrainBlocked(position) && !hasCharacterObstacleAt(position, ignoredActor.get());
 }
 
 bool Map::canWalkDirectlyTo(Point pos, int dir)
@@ -1740,27 +1746,16 @@ bool Map::canWalkDirectlyTo(Point pos, int dir)
     return canPass(getSubPoint(pos, NormalizeDirection(dir - 1))) && canPass(getSubPoint(pos, NormalizeDirection(dir + 1)));
 }
 
-bool Map::canJump(Point pos)
+bool Map::canJump(Point position)
 {
-    if (!isInMap(pos))
-        return false;
-    
-	if (tileObstacleAllowsJump(data->tile[pos.y][pos.x].obstacle))
-	{
-		if (dataMap.tile[pos.y][pos.x].objList.size() > 0)
-		{
-			for (auto iter = dataMap.tile[pos.y][pos.x].objList.begin(); iter != dataMap.tile[pos.y][pos.x].objList.end(); iter++)
-			{
-				int objKind = (*iter)->kind;
-				if (objKind == okDoor)
-				{
-					return false;
-				}
-			}
-		}
-		return true;
-	}
-	return false;
+    if (!isInMap(position) || !tileObstacleAllowsJump(data->tile[position.y][position.x].obstacle)) return false;
+    bool blocked = false;
+    spatialIndex.visitObjectsAt(position, [&](const auto& object)
+    {
+        blocked = object->kind == okDoor;
+        return blocked ? SpatialVisitControl::Stop : SpatialVisitControl::Continue;
+    });
+    return !blocked;
 }
 
 int Map::getTrapIndex(Point pos)
@@ -1801,58 +1796,28 @@ bool Map::haveTraps(Point pos)
 	return true;
 }
 
-bool Map::canFly(Point pos)
+bool Map::canFly(Point position)
 {
-    if (!isInMap(pos))
-        return false;
-    
-	if (tileObstacleAllowsMagic(data->tile[pos.y][pos.x].obstacle))
-	{
-		if (dataMap.tile[pos.y][pos.x].objList.size() == 0)
-		{
-			return true;
-		}
-		else
-		{
-			for (auto iter = dataMap.tile[pos.y][pos.x].objList.begin(); iter != dataMap.tile[pos.y][pos.x].objList.end(); iter++)
-			{
-				int objKind = (*iter)->kind;
-				if (objKind == okDoor || objKind == okOrnament)
-				{
-					return false;
-				}
-			}
-			return true;
-		}
-	}
-	return false;
+    if (!isInMap(position) || !tileObstacleAllowsMagic(data->tile[position.y][position.x].obstacle)) return false;
+    bool blocked = false;
+    spatialIndex.visitObjectsAt(position, [&](const auto& object)
+    {
+        blocked = object->kind == okDoor || object->kind == okOrnament;
+        return blocked ? SpatialVisitControl::Stop : SpatialVisitControl::Continue;
+    });
+    return !blocked;
 }
 
-bool Map::canSeeTile(Point pos)
+bool Map::canSeeTile(Point position)
 {
-    if (!isInMap(pos))
-        return false;
-    
-	if (tileObstacleAllowsSight(data->tile[pos.y][pos.x].obstacle))
-	{
-		if (dataMap.tile[pos.y][pos.x].objList.size() == 0)
-		{
-			return true;
-		}
-		else
-		{
-			for (auto iter = dataMap.tile[pos.y][pos.x].objList.begin(); iter != dataMap.tile[pos.y][pos.x].objList.end(); iter++)
-			{
-				int objKind = (*iter)->kind;
-				if (objKind == okDoor)
-				{
-					return false;
-				}
-			}
-			return true;
-		}
-	}
-	return false;
+    if (!isInMap(position) || !tileObstacleAllowsSight(data->tile[position.y][position.x].obstacle)) return false;
+    bool blocked = false;
+    spatialIndex.visitObjectsAt(position, [&](const auto& object)
+    {
+        blocked = object->kind == okDoor;
+        return blocked ? SpatialVisitControl::Stop : SpatialVisitControl::Continue;
+    });
+    return !blocked;
 }
 
 bool Map::canPass(Point pos)
@@ -2043,13 +2008,14 @@ void Map::drawMap()
 			Point tile = { j, i };
 			drawTile(1, tile, cenTile, cenScreen, offset, mapColorStyle);
 
-			for (auto iter = dataMap.tile[i][j].objList.begin(); iter != dataMap.tile[i][j].objList.end(); iter++)
-			{
-				gm->objectManager->drawOBJ(*iter, cenTile, cenScreen, offset, actorColorStyle);
-			}
-			for (auto iter = dataMap.tile[i][j].npcList.begin(); iter != dataMap.tile[i][j].npcList.end(); iter++)
-			{
-				if (*iter == gm->player)
+            spatialIndex.visitObjectsAt(tile, [&](const auto& object)
+            {
+                gm->objectManager->drawOBJ(object, cenTile, cenScreen, offset, actorColorStyle);
+                return SpatialVisitControl::Continue;
+            });
+            spatialIndex.visitNPCsAt(tile, NPCSpatialCategory::Occupied, [&](const auto& actor)
+            {
+                if (actor == gm->player)
 				{
 					if (!gm->player->isJumping() || gm->player->getJumpState() != jsJumping)
 					{
@@ -2058,9 +2024,10 @@ void Map::drawMap()
 				}
 				else
 				{
-					gm->npcManager->drawNPC(*iter, cenTile, cenScreen, offset, actorColorStyle);
+					gm->npcManager->drawNPC(actor, cenTile, cenScreen, offset, actorColorStyle);
 				}
-			}
+                return SpatialVisitControl::Continue;
+            });
 
 			for (size_t k = 0; k < effectTileIndices.size(); k++)
 			{
@@ -2085,247 +2052,8 @@ void Map::drawMap()
 			}
 		}
 	}
-	/*
-	int cline = abs(cenTile.y) % 2;
-	for (int iy = cenTile.y - yscal - xscal * 2 - cline; iy < cenTile.y + yscal + tileHeightScal; iy += 2)
-	{
-		int line = std::abs(iy) % 2;
-		int cx = cenTile.x;
-		for (int ix = 0; ix < xscal * 2 + 2; ix++)
-		{
-			int i = iy + ix;
-			int j = cx;
-			cx += line - 1;
-			line = 1 - line;
-			if (i >= cenTile.y - yscal && i < cenTile.y + yscal + tileHeightScal && j >= cenTile.x - xscal && j < cenTile.x + xscal)
-			{
-				if (data == nullptr || j < 0 || j >= data->head.width || i < 0 || i >= data->head.height)
-				{
-					continue;
-				}
-				for (size_t k = 0; k < emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index.size(); k++)
-				{
-					if (gm->effectManager->effectList[emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index[k]] != nullptr)
-					{
-						if ((float)gm->effectManager->effectList[emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index[k]]->flyingDirection.x / TILE_WIDTH + (float)gm->effectManager->effectList[emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index[k]]->flyingDirection.y / TILE_WIDTH > 0)
-						{
-							gm->effectManager->effectList[emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index[k]]->draw(cenTile, cenScreen, offset);
-						}
 
-					}
-				}
-			}
-		}
-		line = std::abs(iy) % 2;
-		cx = cenTile.x + line;
-		line = 1 - line;
-		for (int ix = 1; ix < xscal * 2 + 2; ix++)
-		{
-			int i = iy + ix;
-			int j = cx;
-			cx += line;
-			line = 1 - line;
-			if (i >= cenTile.y - yscal && i < cenTile.y + yscal + tileHeightScal && j >= cenTile.x - xscal && j < cenTile.x + xscal)
-			{
-				if (data == nullptr || j < 0 || j >= data->head.width || i < 0 || i >= data->head.height)
-				{
-					continue;
-				}
-				for (size_t k = 0; k < emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index.size(); k++)
-				{
-					if (gm->effectManager->effectList[emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index[k]] != nullptr)
-					{
-						if (-(float)gm->effectManager->effectList[emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index[k]]->flyingDirection.x / TILE_WIDTH + (float)gm->effectManager->effectList[emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index[k]]->flyingDirection.y / TILE_WIDTH > 0)
-						{
-							gm->effectManager->effectList[emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index[k]]->draw(cenTile, cenScreen, offset);
-						}
-					}
-				}
-			}
-		}
-		line = std::abs(iy) % 2;
-		cx = cenTile.x;
-		for (int ix = 0; ix < xscal * 2 + 2; ix++)
-		{
-			int i = iy + ix;
-			int j = cx;
-			cx += line - 1;
-			line = 1 - line;
-			if (i >= cenTile.y - yscal && i < cenTile.y + yscal + tileHeightScal && j >= cenTile.x - xscal && j < cenTile.x + xscal)
-			{
-				if (data == nullptr || j < 0 || j >= data->head.width || i < 0 || i >= data->head.height)
-				{
-					continue;
-				}
 
-				drawTile(1, { j, i }, cenTile, cenScreen, offset);
-
-				for (size_t k = 0; k < dataMap.tile[i][j].objIndex.size(); k++)
-				{
-					gm->objectManager->drawOBJ(dataMap.tile[i][j].objIndex[k], cenTile, cenScreen, offset);
-				}
-				for (size_t k = 0; k < dataMap.tile[i][j].npcIndex.size(); k++)
-				{
-					if (dataMap.tile[i][j].npcIndex[k] == 0)
-					{
-						if (!gm->player->isJumping() || gm->player->getJumpState() != jsJumping)
-						{
-							gm->player->draw(cenTile, cenScreen, offset);
-						}
-					}
-					else
-					{
-						gm->npcManager->drawNPC(dataMap.tile[i][j].npcIndex[k] - 1, cenTile, cenScreen, offset);
-					}
-				}
-			}
-		}
-		line = std::abs(iy) % 2;
-		cx = cenTile.x + line;
-		line = 1 - line;
-		for (int ix = 1; ix < xscal * 2 + 2; ix++)
-		{
-			int i = iy + ix;
-			int j = cx;
-			cx += line;
-			line = 1 - line;
-
-			if (i >= cenTile.y - yscal && i < cenTile.y + yscal + tileHeightScal && j >= cenTile.x - xscal && j < cenTile.x + xscal)
-			{
-				if (data == nullptr || j < 0 || j >= data->head.width || i < 0 || i >= data->head.height)
-				{
-					continue;
-				}
-
-				drawTile(1, { j, i }, cenTile, cenScreen, offset);
-
-				for (size_t k = 0; k < dataMap.tile[i][j].objIndex.size(); k++)
-				{
-					gm->objectManager->drawOBJ(dataMap.tile[i][j].objIndex[k], cenTile, cenScreen, offset);
-				}
-				for (size_t k = 0; k < dataMap.tile[i][j].npcIndex.size(); k++)
-				{
-					if (dataMap.tile[i][j].npcIndex[k] == 0)
-					{
-						if (!gm->player->isJumping() || gm->player->getJumpState() != jsJumping)
-						{
-							gm->player->draw(cenTile, cenScreen, offset);
-						}
-					}
-					else
-					{
-						gm->npcManager->drawNPC(dataMap.tile[i][j].npcIndex[k] - 1, cenTile, cenScreen, offset);
-					}
-				}
-			}
-		}
-		line = std::abs(iy) % 2;
-		cx = cenTile.x;
-		for (int ix = 0; ix < xscal * 2; ix++)
-		{
-			int i = iy + ix;
-			int j = cx;
-			cx += line - 1;
-			line = 1 - line;
-			if (i >= cenTile.y - yscal && i < cenTile.y + yscal + tileHeightScal && j >= cenTile.x - xscal && j < cenTile.x + xscal)
-			{
-				if (data == nullptr || j < 0 || j >= data->head.width || i < 0 || i >= data->head.height)
-				{
-					continue;
-				}
-				for (size_t k = 0; k < emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index.size(); k++)
-				{
-					if (gm->effectManager->effectList[emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index[k]] != nullptr)
-					{
-						if ((float)gm->effectManager->effectList[emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index[k]]->flyingDirection.x / TILE_WIDTH + (float)gm->effectManager->effectList[emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index[k]]->flyingDirection.y / TILE_WIDTH <= 0)
-						{
-							gm->effectManager->effectList[emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index[k]]->draw(cenTile, cenScreen, offset);
-						}
-
-					}
-				}
-			}
-		}
-		line = std::abs(iy) % 2;
-		cx = cenTile.x + line;
-		line = 1 - line;
-		for (int ix = 1; ix < xscal * 2; ix++)
-		{
-			int i = iy + ix;
-			int j = cx;
-			cx += line;
-			line = 1 - line;
-			if (i >= cenTile.y - yscal && i < cenTile.y + yscal + tileHeightScal && j >= cenTile.x - xscal && j < cenTile.x + xscal)
-			{
-				if (data == nullptr || j < 0 || j >= data->head.width || i < 0 || i >= data->head.height)
-				{
-					continue;
-				}
-				for (size_t k = 0; k < emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index.size(); k++)
-				{
-					if (gm->effectManager->effectList[emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index[k]] != nullptr)
-					{
-						if (-(float)gm->effectManager->effectList[emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index[k]]->flyingDirection.x / TILE_WIDTH + (float)gm->effectManager->effectList[emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index[k]]->flyingDirection.y / TILE_WIDTH <= 0)
-						{
-							gm->effectManager->effectList[emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index[k]]->draw(cenTile, cenScreen, offset);
-						}
-					}
-				}
-			}
-		}
-
-	}
-	*/
-	/*
-	for (int i = cenTile.y - yscal; i < cenTile.y + yscal + tileHeightScal; i++)
-	{
-		for (int j = cenTile.x - xscal; j < cenTile.x + xscal; j++)
-		{
-			//npcManager->draw(tile, cenTile, cenScreen, offset);
-			if (data == nullptr || j < 0 || j >= data->head.width || i < 0 || i >= data->head.height)
-			{
-				continue;
-			}
-			drawTile(1, { j, i }, cenTile, cenScreen, offset);
-
-			for (size_t k = 0; k < dataMap.tile[i][j].objIndex.size(); k++)
-			{
-				gm->objectManager->drawOBJ(dataMap.tile[i][j].objIndex[k], cenTile, cenScreen, offset);
-			}
-			for (size_t k = 0; k < dataMap.tile[i][j].npcIndex.size(); k++)
-			{
-				if (dataMap.tile[i][j].npcIndex[k] == 0)
-				{
-					if (!gm->player->isJumping() || gm->player->getJumpState() != jsJumping)
-					{
-						gm->player->draw(cenTile, cenScreen, offset);
-					}
-				}
-				else
-				{
-					gm->npcManager->drawNPC(dataMap.tile[i][j].npcIndex[k] - 1, cenTile, cenScreen, offset);
-				}
-			}
-			for (size_t k = 0; k < emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index.size(); k++)
-			{
-				if (gm->effectManager->effectList[emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index[k]] != nullptr)
-				{
-					gm->effectManager->effectList[emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index[k]]->draw(cenTile, cenScreen, offset);
-				}
-			}
-		}
-		for (int j = cenTile.x - xscal; j < cenTile.x + xscal; j++)
-		{
-			for (size_t k = 0; k < emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index.size(); k++)
-			{
-				if (gm->effectManager->effectList[emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index[k]] != nullptr)
-				{
-					gm->effectManager->effectList[emap.tile[i - (cenTile.y - yscal)][j - (cenTile.x - xscal)].index[k]]->draw(cenTile, cenScreen, offset);
-				}
-			}
-		}
-	}
-	*/
 	/*
 	for (int i = 0; i < yscal * 2 + tileHeightScal; i++)
 	{
@@ -2568,137 +2296,34 @@ bool Map::warmVisibleTextures(
 
 void Map::createDataMap()
 {
-	int w, h;
-	if (data == nullptr)
-	{
-		dataMap.tile.clear();
-		return;
-	}
-	w = data->head.width;
-	h = data->head.height;
-	if (w <= 0 || h <= 0)
-	{
-		dataMap.tile.clear();
-		return;
-	}
-	const bool currentDimensionsMatch =
-		dataMap.tile.size() ==
-			static_cast<std::size_t>(h) &&
-		std::all_of(
-			dataMap.tile.cbegin(),
-			dataMap.tile.cend(),
-			[w](const std::vector<DataTile>& row)
-			{
-				return row.size() ==
-					static_cast<std::size_t>(w);
-			});
-	if (currentDimensionsMatch)
-	{
-		for (auto& row : dataMap.tile)
-		{
-			for (auto& tile : row)
-			{
-				tile.npcList.clear();
-				tile.objList.clear();
-				tile.stepNPCList.clear();
-			}
-		}
-	}
-	else
-	{
-		dataMap.tile.clear();
-		dataMap.tile.resize(static_cast<std::size_t>(h));
-		for (auto& row : dataMap.tile)
-		{
-			row.resize(static_cast<std::size_t>(w));
-		}
-	}
-	if (gm == nullptr || gm->npcManager == nullptr ||
-		gm->objectManager == nullptr)
-	{
-		return;
-	}
-
-	auto addNPCToDataMapWithStep = [this, w, h](std::shared_ptr<NPC> npc, int index) {
-		if (!npc) return;
-		if (!npc->isVisibleByVariable) return;
-		if (npc->isHiding()) return;
-		Point pos = npc->getPosition();
-		if (pos.x >= 0 && pos.x < w && pos.y >= 0 && pos.y < h)
-		{
-			dataMap.tile[pos.y][pos.x].npcList.push_back(npc);
-			std::vector<Point> stepPositions = npc->getStepPositions();
-			for (const Point& stepPos : stepPositions)
-			{
-				if (stepPos.x >= 0 && stepPos.x < w && stepPos.y >= 0 && stepPos.y < h)
-				{
-					addStepToDataMap(stepPos, npc);
-				}
-			}
-		}
-	};
-
-	addNPCToDataMapWithStep(gm->player, 0);
-	for (size_t i = 0; i < gm->npcManager->npcList.size(); i++)
-	{
-		addNPCToDataMapWithStep(gm->npcManager->npcList[i], static_cast<int>(i + 1));
-	}
-
-	for (size_t i = 0; i < gm->objectManager->objectList.size(); i++)
-	{
-		if (gm->objectManager->objectList[i] != nullptr && gm->objectManager->objectList[i]->position.x >= 0 && gm->objectManager->objectList[i]->position.x < w && gm->objectManager->objectList[i]->position.y >= 0 && gm->objectManager->objectList[i]->position.y < h)
-		{
-			dataMap.tile[gm->objectManager->objectList[i]->position.y][gm->objectManager->objectList[i]->position.x].objList.push_back(gm->objectManager->objectList[i]);
-		}
-	}
-}
-
-void Map::deleteObjectFromDataMap(Point pos, std::shared_ptr<Object> obj)
-{
-	if (isInMap(pos) && pos.y < (int)dataMap.tile.size() && pos.x < (int)dataMap.tile[pos.y].size())
-	{
-		dataMap.tile[pos.y][pos.x].objList.remove(obj);
-	}
-}
-
-void Map::addObjectToDataMap(Point pos, std::shared_ptr<Object> obj)
-{
-	if (isInMap(pos) && pos.y < (int)dataMap.tile.size() && pos.x < (int)dataMap.tile[pos.y].size())
-	{
-		dataMap.tile[pos.y][pos.x].objList.push_back(obj);
-	}
-}
-
-void Map::deleteStepFromDataMap(Point pos, std::shared_ptr<NPC> npc)
-{
-	if (isInMap(pos) && pos.y < (int)dataMap.tile.size() && pos.x < (int)dataMap.tile[pos.y].size())
-	{
-		dataMap.tile[pos.y][pos.x].stepNPCList.remove(npc);
-	}
-}
-
-void Map::addStepToDataMap(Point pos, std::shared_ptr<NPC> npc)
-{
-	if (isInMap(pos) && pos.y < (int)dataMap.tile.size() && pos.x < (int)dataMap.tile[pos.y].size())
-	{
-		dataMap.tile[pos.y][pos.x].stepNPCList.push_back(npc);
-	}
-}
-
-void Map::deleteNPCFromDataMap(Point pos, std::shared_ptr<NPC> npc)
-{
-	if (isInMap(pos) && pos.y < (int)dataMap.tile.size() && pos.x < (int)dataMap.tile[pos.y].size())
-	{
-		dataMap.tile[pos.y][pos.x].npcList.remove(npc);
-	}
-}
-
-void Map::addNPCToDataMap(Point pos, std::shared_ptr<NPC> npc)
-{
-	if (isInMap(pos) && pos.y < (int)dataMap.tile.size() && pos.x < (int)dataMap.tile[pos.y].size())
-	{
-		dataMap.tile[pos.y][pos.x].npcList.push_back(npc);
-	}
+    if (!data || data->head.width <= 0 || data->head.height <= 0)
+    {
+        spatialIndex.clear();
+        return;
+    }
+    spatialIndex.prepareDimensions(data->head.width, data->head.height);
+    if (!gm || !gm->npcManager || !gm->objectManager) return;
+    spatialIndex.reserveNPCRegistrations(gm->npcManager->npcList.size() + 1);
+    spatialIndex.reserveObjectRegistrations(gm->objectManager->objectList.size());
+    const auto registerCurrent = [&](const std::shared_ptr<NPC>& actor)
+    {
+        if (!actor) return;
+        if (actor != gm->player) actor->sceneOwner = gm->npcManager.get();
+        spatialIndex.registerNPC(actor);
+        auto footprint = actor->collectSpatialFootprint();
+        footprint.reservedPosition.reset();
+        spatialIndex.synchronizeNPC(*actor, footprint);
+    };
+    registerCurrent(gm->player);
+    for (const auto& actor : gm->npcManager->npcList) registerCurrent(actor);
+    if (gm->player) gm->player->synchronizeSpatialFootprint();
+    for (const auto& actor : gm->npcManager->npcList) if (actor) actor->synchronizeSpatialFootprint();
+    for (const auto& object : gm->objectManager->objectList)
+    {
+        if (!object) continue;
+        spatialIndex.registerObject(object);
+        spatialIndex.synchronizeObject(*object, object->getPosition());
+    }
 }
 
 
@@ -2742,63 +2367,168 @@ void Map::generateThumbnail()
 		static_cast<int>(std::ceil(fullCanvasWidth * canvasScale)), 1, maximumWidth);
 	const int canvasHeight = std::clamp(
 		static_cast<int>(std::ceil(fullCanvasHeight * canvasScale)), 1, maximumHeight);
+	const float canvasScaleX = static_cast<float>(canvasWidth) / fullCanvasWidth;
+	const float canvasScaleY = static_cast<float>(canvasHeight) / fullCanvasHeight;
+	auto originalTarget = engine->getRenderTarget();
+	_shared_image activeTarget;
+	const auto selectTarget = [&](const _shared_image& target)
+	{
+		if (!engine->setSharedImageAsRenderTarget(target))
+		{
+			return false;
+		}
+		activeTarget = target;
+		engine->renderClear(0, 0, 0, 0);
+		return true;
+	};
+	const auto restoreTarget = [&]()
+	{
+		return !activeTarget || engine->restoreImageRenderTargetAfterAcceptedOperation(originalTarget, activeTarget);
+	};
+	_shared_image fullCanvas;
+#if defined(JXQY_ENABLE_TEST_HOOKS)
+	lastThumbnailUsedChunksForTests = false;
+	if (!failFullThumbnailCanvasForTests)
+#endif
+	{
+		fullCanvas = engine->createCanvasImage(fullCanvasWidth, fullCanvasHeight);
+	}
+	if (fullCanvas && !selectTarget(fullCanvas))
+	{
+		(void)engine->restoreImageRenderTargetAfterAcceptedOperation(originalTarget, fullCanvas);
+		fullCanvas.reset();
+	}
+	struct ThumbnailTile
+	{
+		_shared_image image;
+		Rect bounds;
+	};
+	std::vector<ThumbnailTile> tiles;
+	if (!fullCanvas)
+	{
+		tiles.reserve(static_cast<size_t>(mapWidth) * mapHeight);
+	}
+	Point cenScreen = { paddingX, paddingY };
+	for (int row = 0; row < mapHeight; row++)
+	{
+		for (int column = 0; column < mapWidth; column++)
+		{
+			for (int layer = 0; layer < MAP_TILE_LAYER; layer++)
+			{
+				int xOffset = 0, yOffset = 0, width = 0, height = 0;
+				auto image = loadTileImage(layer, { column, row }, xOffset, yOffset);
+				if (!image || !engine->getImageSize(image, width, height))
+				{
+					continue;
+				}
+				const Point position = getTilePosition({ column, row }, { 0, 0 }, cenScreen, { 0.0, 0.0 });
+				const Rect bounds = { position.x - xOffset, position.y - yOffset, width, height };
+				if (fullCanvas)
+				{
+					drawThumbnailSection(engine, image, { 0, 0, width, height }, width, height,
+						{ static_cast<float>(bounds.x), static_cast<float>(bounds.y),
+							static_cast<float>(width), static_cast<float>(height) });
+				}
+				else
+				{
+					tiles.push_back({ image, bounds });
+				}
+			}
+		}
+	}
 	auto canvas = engine->createCanvasImage(canvasWidth, canvasHeight);
 	if (canvas == nullptr)
 	{
 		GameLog::write("Map thumbnail canvas %dx%d for %dx%d tiles failed: %s\n",
 			canvasWidth, canvasHeight, mapWidth, mapHeight, SDL_GetError());
+		(void)restoreTarget();
 		return;
 	}
-	SDL_SetTextureBlendMode(canvas.get(), SDL_BLENDMODE_BLEND);
-
-	auto originalTarget = engine->getRenderTarget();
-	if (!engine->setSharedImageAsRenderTarget(canvas))
+	if (!selectTarget(canvas))
 	{
 		GameLog::write("Map thumbnail render target failed: %s\n", SDL_GetError());
+		(void)restoreTarget();
 		return;
 	}
-	engine->renderClear(0, 0, 0, 0);
-
-	Point cenScreen = { paddingX, paddingY };
-	Point cenTile = { 0, 0 };
-	PointEx offset = { 0.0, 0.0 };
-	std::vector<Vertex> tileVertices(5);
-	tileVertices[0].tex_coord = { 0.0f, 0.0f };
-	tileVertices[1].tex_coord = { 1.0f, 0.0f };
-	tileVertices[2].tex_coord = { 1.0f, 1.0f };
-	tileVertices[3].tex_coord = { 0.0f, 1.0f };
-	tileVertices[4].tex_coord = { 0.5f, 0.5f };
-	for (auto& vertex : tileVertices)
+	if (fullCanvas)
 	{
-		vertex.color = { 1.0f, 1.0f, 1.0f, 1.0f };
+		SDL_SetTextureScaleMode(fullCanvas.get(), SDL_SCALEMODE_LINEAR);
+		SDL_SetTextureBlendMode(fullCanvas.get(), SDL_BLENDMODE_NONE);
+		// Use texture copy for large source textures on software renderers too.
+		Rect destination = { 0, 0, canvasWidth, canvasHeight };
+		engine->drawImage(fullCanvas, nullptr, &destination);
+		fullCanvas.reset();
 	}
-	// A center vertex avoids SDL's software rectangle fast path and preserves
-	// fractional placement of adjacent diamond tiles during downsampling.
-	const std::vector<int> tileIndices = { 0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4 };
-	for (int i = 0; i < mapHeight; i++)
+	else
 	{
-		for (int j = 0; j < mapWidth; j++)
+		// Assemble bounded native-resolution regions first. Filtering separate
+		// scaled diamond tiles exposes their transparent edges as seams or dots.
+		constexpr int chunkSize = 1024;
+		constexpr int border = 2;
+		const int chunkColumns = (fullCanvasWidth + chunkSize - 1) / chunkSize;
+		const int chunkRows = (fullCanvasHeight + chunkSize - 1) / chunkSize;
+		std::vector<std::vector<size_t>> chunks(static_cast<size_t>(chunkColumns) * chunkRows);
+		for (size_t index = 0; index < tiles.size(); index++)
 		{
-			Point tile = { j, i };
-			for (int layer = 0; layer < MAP_TILE_LAYER; layer++)
+			const Rect& bounds = tiles[index].bounds;
+			const int firstColumn = std::clamp((bounds.x - border) / chunkSize, 0, chunkColumns - 1);
+			const int lastColumn = std::clamp((bounds.x + bounds.w - 1 + border) / chunkSize, 0, chunkColumns - 1);
+			const int firstRow = std::clamp((bounds.y - border) / chunkSize, 0, chunkRows - 1);
+			const int lastRow = std::clamp((bounds.y + bounds.h - 1 + border) / chunkSize, 0, chunkRows - 1);
+			for (int row = firstRow; row <= lastRow; row++)
 			{
-				int xOffset = 0, yOffset = 0, width = 0, height = 0;
-				auto image = loadTileImage(layer, tile, xOffset, yOffset);
-				if (!image || !engine->getImageSize(image, width, height))
+				for (int column = firstColumn; column <= lastColumn; column++)
 				{
-					continue;
+					chunks[row * chunkColumns + column].push_back(index);
 				}
-				const Point position = getTilePosition(tile, cenTile, cenScreen, offset);
-				const float left = static_cast<float>(position.x - xOffset) * canvasScale;
-				const float top = static_cast<float>(position.y - yOffset) * canvasScale;
-				const float right = left + width * canvasScale;
-				const float bottom = top + height * canvasScale;
-				tileVertices[0].position = { left, top };
-				tileVertices[1].position = { right, top };
-				tileVertices[2].position = { right, bottom };
-				tileVertices[3].position = { left, bottom };
-				tileVertices[4].position = { (left + right) / 2.0f, (top + bottom) / 2.0f };
-				engine->drawGeometry(image, tileVertices, tileIndices);
+			}
+		}
+		const int chunkWidth = std::min(chunkSize, fullCanvasWidth) + border * 2;
+		const int chunkHeight = std::min(chunkSize, fullCanvasHeight) + border * 2;
+		auto chunkCanvas = engine->createCanvasImage(chunkWidth, chunkHeight);
+		if (!chunkCanvas)
+		{
+			(void)restoreTarget();
+			return;
+		}
+#if defined(JXQY_ENABLE_TEST_HOOKS)
+		lastThumbnailUsedChunksForTests = true;
+#endif
+		SDL_SetTextureScaleMode(chunkCanvas.get(), SDL_SCALEMODE_LINEAR);
+		SDL_SetTextureBlendMode(chunkCanvas.get(), SDL_BLENDMODE_NONE);
+		for (int row = 0; row < chunkRows; row++)
+		{
+			for (int column = 0; column < chunkColumns; column++)
+			{
+				const int left = column * chunkSize;
+				const int top = row * chunkSize;
+				const int right = std::min(left + chunkSize, fullCanvasWidth);
+				const int bottom = std::min(top + chunkSize, fullCanvasHeight);
+				if (!selectTarget(chunkCanvas))
+				{
+					(void)restoreTarget();
+					return;
+				}
+				for (size_t index : chunks[row * chunkColumns + column])
+				{
+					const ThumbnailTile& tile = tiles[index];
+					drawThumbnailSection(engine, tile.image, { 0, 0, tile.bounds.w, tile.bounds.h },
+						tile.bounds.w, tile.bounds.h,
+						{ static_cast<float>(tile.bounds.x - left + border),
+							static_cast<float>(tile.bounds.y - top + border),
+							static_cast<float>(tile.bounds.w), static_cast<float>(tile.bounds.h) });
+				}
+				// Keep the already assembled output when selecting it again.
+				if (!engine->setSharedImageAsRenderTarget(canvas))
+				{
+					(void)restoreTarget();
+					return;
+				}
+				activeTarget = canvas;
+				drawThumbnailSection(engine, chunkCanvas, { border, border, right - left, bottom - top },
+					chunkWidth, chunkHeight,
+					{ left * canvasScaleX, top * canvasScaleY,
+						right * canvasScaleX - left * canvasScaleX, bottom * canvasScaleY - top * canvasScaleY });
 			}
 		}
 	}
@@ -2808,26 +2538,18 @@ void Map::generateThumbnail()
 	auto thumbnailCanvas = engine->createCanvasImage(thumbnailWidth, thumbnailHeight);
 	if (thumbnailCanvas != nullptr)
 	{
-		if (!engine->setSharedImageAsRenderTarget(
-			thumbnailCanvas))
+		if (!selectTarget(thumbnailCanvas))
 		{
-			(void)engine->
-				restoreImageRenderTargetAfterAcceptedOperation(
-					originalTarget,
-					canvas);
+			(void)restoreTarget();
 			return;
 		}
-		engine->renderClear(0, 0, 0, 0);
 
 		Rect srcRect = { paddingX, paddingY, tilePixelWidth - TILE_WIDTH / 2, tilePixelHeight - TILE_HEIGHT / 2 };
 		SDL_SetTextureScaleMode(canvas.get(), SDL_SCALEMODE_LINEAR);
 		drawFeatheredThumbnail(engine, canvas, srcRect, canvasWidth, canvasHeight,
-			thumbnailWidth, thumbnailHeight, canvasScale);
+			thumbnailWidth, thumbnailHeight, canvasScaleX, canvasScaleY);
 
-		if (!engine->
-			restoreImageRenderTargetAfterAcceptedOperation(
-				originalTarget,
-				thumbnailCanvas))
+		if (!restoreTarget())
 		{
 			return;
 		}
@@ -2840,10 +2562,7 @@ void Map::generateThumbnail()
 	{
 		GameLog::write("Map thumbnail output %dx%d failed: %s\n",
 			thumbnailWidth, thumbnailHeight, SDL_GetError());
-		if (!engine->
-			restoreImageRenderTargetAfterAcceptedOperation(
-				originalTarget,
-				canvas))
+		if (!restoreTarget())
 		{
 			return;
 		}
@@ -2854,7 +2573,7 @@ void Map::freeResource()
 {
 	thumbnailImage = nullptr;
 	thumbnailSourceRect = { 0, 0, 0, 0 };
-	dataMap.tile.clear();
+	spatialIndex.clear();
 	freeMpc();
 	freeData();
 }

@@ -56,6 +56,18 @@ void FlatTextButton::initFromIni(INIReader& ini)
 	readBackground("BackgroundColor", style.normal);
 	readBackground("HoverBackgroundColor", style.hovered);
 	readBackground("PressedBackgroundColor", style.pressed);
+	const auto readBorder = [&ini](const char* key, FlatButtonVisual& visual)
+	{
+		const auto old = visual.border;
+		const unsigned int fallback = (static_cast<unsigned int>(old.alpha) << 24)
+			| (old.red << 16) | (old.green << 8) | old.blue;
+		const unsigned int color = ini.GetColor("Init", key, fallback);
+		visual.border = { static_cast<uint8_t>(color >> 16), static_cast<uint8_t>(color >> 8),
+			static_cast<uint8_t>(color), static_cast<uint8_t>(color >> 24) };
+	};
+	readBorder("BorderColor", style.normal);
+	readBorder("HoverBorderColor", style.hovered);
+	readBorder("PressedBorderColor", style.pressed);
 }
 
 void FlatTextButton::setStyle(const FlatTextButtonStyle& value)

@@ -738,6 +738,22 @@ void updateChannelTrackGain(AudioChannel* channel)
 		return;
 	}
 	MIX_SetTrackGain(channel->track, getChannelGain(channel));
+	if (channel->music != nullptr && channel->music->positional)
+	{
+		const float distance = std::sqrt(channel->positionX * channel->positionX +
+			channel->positionY * channel->positionY + 1.0f);
+		const float horizontalDirection = std::clamp(channel->positionX / distance, -1.0f, 1.0f);
+		// Keep the centered level and constant power while panning a mono source.
+		const MIX_StereoGains stereoGains =
+		{
+			std::sqrt(1.0f - horizontalDirection),
+			std::sqrt(1.0f + horizontalDirection)
+		};
+		if (!MIX_SetTrackStereo(channel->track, &stereoGains))
+		{
+			GameLog::write("Set positional sound stereo Error: %s\n", SDL_GetError());
+		}
+	}
 }
 
 bool startChannel(AudioChannel* channel)
@@ -4887,6 +4903,19 @@ bool EngineBase::applyDesktopDisplaySettings(
 
 		if (value.fullScreenMode == FullScreenMode::window)
 		{
+			// SDL ignores size requests while maximized. Finish restoring the
+			// window before setting its requested client size.
+			if ((SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0)
+			{
+				if (!SDL_RestoreWindow(window) || !SDL_SyncWindow(window))
+				{
+					return false;
+				}
+				if ((SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0)
+				{
+					return SDL_SetError("The window is still maximized after restoring it");
+				}
+			}
 			if (!SDL_SetWindowFullscreenMode(window, nullptr) ||
 				!SDL_SetWindowSize(window, value.width, value.height))
 			{

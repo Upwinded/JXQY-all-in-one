@@ -167,7 +167,7 @@ void PartnerHeadMenu::refreshPartnerButtons()
 		if (item != nullptr)
 		{
 			item->visible = true;
-			item->activated = partner->canViewPartnerDetails();
+			item->activated = partner->canSelectPartnerEquipment();
 			item->impImage = headImage;
 			item->stretch = layout.stretch;
 			item->rect = layout.headRectangle(width, height, y);
@@ -275,7 +275,7 @@ bool PartnerHeadMenu::openPartnerEquipMenu(
 	std::shared_ptr<NPC> partner,
 	bool returnToPartnerList)
 {
-	if (partner == nullptr || !partner->canViewPartnerDetails() || gm->menu->equipMenu == nullptr)
+	if (partner == nullptr || !partner->canSelectPartnerEquipment() || gm->menu->equipMenu == nullptr)
 	{
 		return false;
 	}
@@ -292,7 +292,7 @@ bool PartnerHeadMenu::openFirstPartnerEquipMenu()
 
 	for (auto& partner : displayedPartners)
 	{
-		if (partner != nullptr && partner->canViewPartnerDetails())
+		if (partner != nullptr && partner->canSelectPartnerEquipment())
 		{
 			return openPartnerEquipMenu(partner, false);
 		}
@@ -362,7 +362,7 @@ bool PartnerHeadMenu::hasControllerPartners()
 	refreshPartnerButtons();
 	for (const auto& partner : displayedPartners)
 	{
-		if (partner != nullptr && partner->canViewPartnerDetails())
+		if (partner != nullptr && partner->canSelectPartnerEquipment())
 		{
 			return true;
 		}

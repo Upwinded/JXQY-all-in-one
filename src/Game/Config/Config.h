@@ -9,6 +9,17 @@
 class Config
 {
 public:
+	enum class TouchMoveMode
+	{
+		Walk,
+		Run,
+		Automatic
+	};
+	static TouchMoveMode touchMoveMode;
+	static bool showCombatStance;
+	static bool showEnemyButtonsInCombat;
+	static bool ignoreRunDisabled;
+	static bool ignoreJumpDisabled;
 	Config();
 	virtual ~Config();
 

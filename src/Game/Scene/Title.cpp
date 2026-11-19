@@ -16,6 +16,7 @@
 #include "../GameTypes.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace
 {
@@ -23,6 +24,52 @@ constexpr int MaxTeamInfoBytes = 64 * 1024;
 constexpr std::size_t MaximumPointerRippleCount = 4;
 constexpr UTime LoadingFadeTime = 500;
 constexpr UTime FailureNoticeTime = 15000;
+
+class TitleResourceListButton final : public TextButton
+{
+public:
+	TitleResourceListButton()
+	{
+		name = "TitleResourceListButton";
+		canCallBack = true;
+		hoverSoundEnabled = false;
+		label.color = 0xFFF2F2F2;
+		shadow.color = 0xC0000000;
+		for (Label* caption : { &label, &shadow })
+		{
+			caption->fontSize = 16;
+			caption->minimumFontSize = 11;
+			caption->autoShrink = true;
+			caption->elideOverflow = true;
+			caption->horizontalAlignment = TextHorizontalAlignment::Center;
+			caption->verticalAlignment = TextVerticalAlignment::Center;
+			caption->setStr(u8"返回游戏列表");
+		}
+	}
+
+private:
+	Label shadow;
+
+	void onDraw() override
+	{
+		const bool pressed = touchingDownID != TOUCH_UNTOUCHEDID;
+		if (pressed || touchingID != TOUCH_UNTOUCHEDID || isFocused())
+		{
+			engine->fillRect(rect.x, rect.y, rect.w, rect.h, 236, 236, 236, pressed ? 61 : 41);
+		}
+
+		// Draw the chevron independently of the active game's font.
+		const int centerY = rect.y + rect.h / 2;
+		for (int offset = -6; offset <= 6; ++offset)
+		{
+			engine->fillRect(rect.x + 12 + std::abs(offset), centerY + offset, 1, 1, 242, 242, 242, 255);
+		}
+		label.rect = { rect.x + 26, rect.y, rect.w - 30, rect.h };
+		shadow.rect = { label.rect.x + 1, label.rect.y + 1, label.rect.w, label.rect.h };
+		shadow.onDraw();
+		label.onDraw();
+	}
+};
 
 bool shouldPlayStartupVideo(std::string& videoName)
 {
@@ -208,6 +255,12 @@ void Title::init()
 	systemNotice = std::make_shared<SystemNotice>();
 	systemNotice->setPriority(epMax);
 	addChild(systemNotice);
+
+	resourceListButton = std::make_shared<TitleResourceListButton>();
+	resourceListButton->rect = { rect.x + std::max(0, rect.w - 152), rect.y + 16, 136, 44 };
+	resourceListButton->setPriority(epMax + 3);
+	addChild(resourceListButton);
+	componentMap["resourceListButton"] = resourceListButton;
 	configureFocus();
 }
 
@@ -219,6 +272,7 @@ void Title::freeResource()
 	exitBtn = nullptr;
 	loadBtn = nullptr;
 	teamBtn = nullptr;
+	resourceListButton = nullptr;
 	weather = nullptr;
 	loadingFadeMask = nullptr;
 	systemNotice = nullptr;
@@ -243,7 +297,8 @@ void Title::configureFocus()
 			{ "new-game", initBtn, [this]() { startNewGame(); } },
 			{ "load-game", loadBtn, [this]() { openSavedGame(); } },
 			{ "team", teamBtn, [this]() { openTeamPage(); } },
-			{ "exit", exitBtn, [this]() { exitApplication(); } }
+			{ "exit", exitBtn, [this]() { exitApplication(); } },
+			{ "resource-list", resourceListButton, [this]() { returnToResourceSelect(); } }
 		});
 	focusManager.applyConfigDrivenFocusNavigation(
 		*this,
@@ -252,6 +307,7 @@ void Title::configureFocus()
 			{ "loadBtn", "load-game" },
 			{ "teamBtn", "team" },
 			{ "exitBtn", "exit" },
+			{ "resourceListButton", "resource-list" },
 		});
 	if (!focusOrder.empty())
 	{
@@ -264,6 +320,13 @@ void Title::exitApplication()
 {
 	engine->stopBGM();
 	result |= erExit;
+	logicRunning = false;
+}
+
+void Title::returnToResourceSelect()
+{
+	engine->stopBGM();
+	result |= erReturnToResourceSelect;
 	logicRunning = false;
 }
 
@@ -431,6 +494,11 @@ void Title::onEvent()
 	if (exitBtn != nullptr && exitBtn->getResult(erClick))
 	{
 		exitApplication();
+		return;
+	}
+	if (resourceListButton != nullptr && resourceListButton->getResult(erClick))
+	{
+		returnToResourceSelect();
 		return;
 	}
 	if (teamBtn != nullptr && teamBtn->getResult(erClick))
@@ -659,6 +727,7 @@ bool Title::shouldDrawChildAfterComposition(const PElement& child) const
 {
 	return child == loadingFadeMask ||
 		child == systemNotice ||
+		child == resourceListButton ||
 		std::dynamic_pointer_cast<SaveLoad>(child) != nullptr;
 }
 

@@ -57,6 +57,15 @@ bool NPCActionBase::isFightActionAvailable(NPCActionType normalAction, NPCAction
     return false;
 }
 
+bool NPCActionBase::shouldDisplayFightAction(NPCActionType normalAction, NPCActionType fightAction) const
+{
+    if (dynamic_cast<Player*>(_npc) && !Config::showCombatStance && _npc->canDoAction(normalAction))
+    {
+        return false;
+    }
+    return isFightActionAvailable(normalAction, fightAction);
+}
+
 // 尝试处理玩家的下一个移动动作（行走/跑步切换）
 // resetCurrentPath: 是否重置当前路径
 // setRecoveryWhenSwitchToWalk: 切换到行走时是否设置恢复时间
@@ -67,9 +76,10 @@ bool NPCActionBase::tryHandleMoveNextAction(Player* player, bool resetCurrentPat
         return false;
     }
     auto action = player->nextAction->action;
+    const bool evaluateRunThewForPath = player->nextAction->evaluateRunThewForPath;
     bool isWalkAction = (action == acWalk || action == acAWalk);
     bool isRunAction = (action == acRun || action == acARun);
-    if (!isWalkAction && !(isRunAction && !player->isRunDisabled()))
+    if (!isWalkAction && !(isRunAction && (!player->isRunDisabled() || evaluateRunThewForPath)))
     {
         return false;
     }
@@ -89,6 +99,10 @@ bool NPCActionBase::tryHandleMoveNextAction(Player* player, bool resetCurrentPat
 
     if (!resetCurrentPath)
     {
+        if (evaluateRunThewForPath)
+        {
+            return player->moveToWithRunThewBudget(dest, true);
+        }
         if (isWalkAction)
         {
             return player->changeWalk(dest);
@@ -100,8 +114,13 @@ bool NPCActionBase::tryHandleMoveNextAction(Player* player, bool resetCurrentPat
     }
 
     NPC* npc = _npc;
+    const auto revision = npc->actionManager->getActionRevision();
     bool success = false;
-    if (isWalkAction)
+    if (evaluateRunThewForPath)
+    {
+        success = player->moveToWithRunThewBudget(dest, true);
+    }
+    else if (isWalkAction)
     {
         success = player->changeWalk(dest);
     }
@@ -110,8 +129,10 @@ bool NPCActionBase::tryHandleMoveNextAction(Player* player, bool resetCurrentPat
         success = player->changeRun(dest);
     }
     
+    if (npc->actionManager->getActionRevision() != revision) return true;
     if (!success)
     {
+        npc->clearStep();
         npc->offset = { 0, 0 };
         npc->stepList.resize(0);
     }

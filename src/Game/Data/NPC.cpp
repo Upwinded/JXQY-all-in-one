@@ -22,6 +22,8 @@
 #include "MobileTouchInteraction.h"
 #include "NPCManager.h"
 #include "NPCAction/NPCBounceMotion.h"
+#include "NPCAction/NPCActionHurt.h"
+#include "NPCAction/NPCActionJump.h"
 #include "Player.h"
 #include "../GameManager/GameManager.h"
 #include "../GameManager/SaveFileManager.h"
@@ -38,6 +40,15 @@ constexpr UTime ScriptMoveBlockedTimeoutMilliseconds = 2000;
 constexpr UTime CriticalDamageTipDurationMilliseconds = 600;
 constexpr int CriticalDamageTipFontSize = 20;
 constexpr unsigned int CriticalDamageTipColor = 0xFFFF8C00;
+
+void assignPhysicalCaster(std::weak_ptr<GameElement>& reference,
+	std::shared_ptr<GameElement>& retainedSnapshot,
+	const std::shared_ptr<GameElement>& caster)
+{
+	reference = caster;
+	const auto npc = std::dynamic_pointer_cast<NPC>(caster);
+	retainedSnapshot = npc && npc->detachedEffectCaster ? caster : nullptr;
+}
 
 int addRepeatedSaturated(int current, int value, int count)
 {
@@ -252,75 +263,29 @@ int getBounceCollisionTargetPriority(std::shared_ptr<NPC> candidate, std::shared
 	return NPCManager::getLauncherHitPriority(launcherKind, candidate, launcher);
 }
 
-template <typename NPCList>
-void findBounceCollisionTargetInList(
-	const NPCList& npcList,
-	std::shared_ptr<NPC> self,
-	int launcherKind,
-	std::shared_ptr<GameElement> launcher,
-	std::shared_ptr<NPC>& bestTarget,
-	int& bestPriority)
-{
-	for (const auto& candidate : npcList)
-	{
-		int priority = getBounceCollisionTargetPriority(candidate, self, launcherKind, launcher);
-		if (priority < bestPriority)
-		{
-			bestPriority = priority;
-			bestTarget = candidate;
-		}
-	}
-}
-
 std::shared_ptr<NPC> findBounceCollisionTarget(Point position, std::shared_ptr<NPC> self, int launcherKind, std::shared_ptr<GameElement> launcher)
 {
-	if (gm == nullptr || gm->map == nullptr || !gm->map->isInMap(position))
-	{
-		return nullptr;
-	}
-	if (position.y < 0 || position.y >= (int)gm->map->dataMap.tile.size()
-		|| position.x < 0 || position.x >= (int)gm->map->dataMap.tile[position.y].size())
-	{
-		return nullptr;
-	}
-
-	auto& tile = gm->map->dataMap.tile[position.y][position.x];
-	std::shared_ptr<NPC> bestTarget = nullptr;
-	int bestPriority = INT_MAX;
-	findBounceCollisionTargetInList(tile.npcList, self, launcherKind, launcher, bestTarget, bestPriority);
-	findBounceCollisionTargetInList(tile.stepNPCList, self, launcherKind, launcher, bestTarget, bestPriority);
-	if (gm->player != nullptr)
-	{
-		bool playerAtPosition = gm->player->getPosition() == position;
-		if (!playerAtPosition)
-		{
-			const auto stepPositions = gm->player->getStepPositions();
-			playerAtPosition = std::find(stepPositions.begin(), stepPositions.end(), position) != stepPositions.end();
-		}
-		if (playerAtPosition)
-		{
-			int priority = getBounceCollisionTargetPriority(gm->player, self, launcherKind, launcher);
-			if (priority < bestPriority)
-			{
-				bestPriority = priority;
-				bestTarget = gm->player;
-			}
-		}
-	}
-	return bestTarget;
-}
-
-template <typename NPCList>
-bool hasCharacterObstacleInList(const NPCList& npcList, const NPC* self)
-{
-	for (const auto& candidate : npcList)
-	{
-		if (candidate != nullptr && candidate.get() != self && candidate->isObstacleForCharacter())
-		{
-			return true;
-		}
-	}
-	return false;
+    if (!gm || !gm->map || !gm->map->isInMap(position)) return nullptr;
+    std::shared_ptr<NPC> bestTarget;
+    int bestPriority = INT_MAX;
+    const auto consider = [&](const auto& actor)
+    {
+        const int priority = getBounceCollisionTargetPriority(actor, self, launcherKind, launcher);
+        if (priority < bestPriority)
+        {
+            bestPriority = priority;
+            bestTarget = actor;
+        }
+        return SpatialVisitControl::Continue;
+    };
+    gm->map->spatialIndex.visitNPCsAt(position, NPCSpatialCategory::Occupied, consider);
+    gm->map->spatialIndex.visitNPCsAt(position, NPCSpatialCategory::Reserved, consider);
+    if (gm->player)
+    {
+        const auto reserved = gm->player->collectSpatialFootprint().reservedPosition;
+        if (gm->player->getPosition() == position || reserved == position) consider(gm->player);
+    }
+    return bestTarget;
 }
 
 bool isPlayerObstacleAt(Point position, const NPC* self)
@@ -333,26 +298,13 @@ bool isPlayerObstacleAt(Point position, const NPC* self)
 	{
 		return true;
 	}
-	const auto stepPositions = gm->player->getStepPositions();
-	return std::find(stepPositions.begin(), stepPositions.end(), position) != stepPositions.end();
+	return gm->player->collectSpatialFootprint().reservedPosition == position;
 }
 
 bool hasCharacterObstacleAt(Point position, const NPC* self)
 {
-	if (gm == nullptr || gm->map == nullptr || !gm->map->isInMap(position))
-	{
-		return false;
-	}
-	if (position.y < 0 || position.y >= (int)gm->map->dataMap.tile.size()
-		|| position.x < 0 || position.x >= (int)gm->map->dataMap.tile[position.y].size())
-	{
-		return false;
-	}
-
-	auto& tile = gm->map->dataMap.tile[position.y][position.x];
-	return hasCharacterObstacleInList(tile.npcList, self)
-		|| hasCharacterObstacleInList(tile.stepNPCList, self)
-		|| isPlayerObstacleAt(position, self);
+    return gm && gm->map && gm->map->isInMap(position)
+        && (gm->map->hasCharacterObstacleAt(position, self) || isPlayerObstacleAt(position, self));
 }
 
 bool isMagicForcedMoveBlockedAt(Point position, const NPC* self, bool blockCharactersOnPath)
@@ -909,11 +861,41 @@ NPC::~NPC()
 
 // ===================== 脚本调用接口 =====================
 
-unsigned int NPC::eventRun()
+unsigned int NPC::eventRun(EventWaitMode mode)
 {
+	EventWaitContext context{ currentEventWait, mode };
+	if (context.previous) context.previous->running = logicRunning;
+	currentEventWait = &context;
+	struct EventWaitScope
+	{
+		NPC& actor;
+		EventWaitContext& context;
+		bool completed = false;
+		unsigned int result = erNone;
+		~EventWaitScope()
+		{
+			actor.currentEventWait = context.previous;
+			if (!completed || (result & (erExit | erInitError)) != 0)
+			{
+				actor.cancelEventWaits();
+			}
+			else
+			{
+				actor.setRunning(context.previous != nullptr && context.previous->running);
+				actor.updateEventRunState();
+			}
+		}
+	} waitScope{ *this, context };
 	coverMouse = false;
 	unsigned int ret = run();
 	coverMouse = true;
+	if (applicationQuitRequested.load() || engine->isApplicationQuitRequested())
+	{
+		result |= erExit;
+		ret |= erExit;
+	}
+	waitScope.result = ret;
+	waitScope.completed = true;
 	return ret;
 }
 
@@ -949,17 +931,24 @@ void NPC::moveToForScript(Point dest, bool isRun)
 		std::optional<Point> previousDestination;
 		std::optional<UTime>& retryUntil;
 		std::optional<UTime> previousRetryUntil;
+		const std::uint64_t& cancellationRevision;
+		std::uint64_t enteredRevision;
 		~ScriptMoveGuard()
 		{
-			destination = previousDestination;
-			retryUntil = previousRetryUntil;
+			if (cancellationRevision == enteredRevision)
+			{
+				destination = previousDestination;
+				retryUntil = previousRetryUntil;
+			}
 		}
-	} guard{ scriptMoveDestination, scriptMoveDestination, scriptMoveRetryUntil, scriptMoveRetryUntil };
+	} guard{ scriptMoveDestination, scriptMoveDestination, scriptMoveRetryUntil, scriptMoveRetryUntil,
+		scriptMoveCancellationRevision, scriptMoveCancellationRevision };
+	const auto movementRevision = scriptMoveCancellationRevision;
 	scriptMoveDestination = dest;
 	scriptMoveRetryUntil.reset();
 	std::optional<UTime> blockedSince;
 	int dir = getDirection(position, dest);
-	while (scriptMoveDestination && position != dest)
+	while (scriptMoveCancellationRevision == movementRevision && scriptMoveDestination && position != dest && isSceneOwned())
 	{
 		if (isDying() || isHiding() || !isVisibleByVariable)
 		{
@@ -980,7 +969,7 @@ void NPC::moveToForScript(Point dest, bool isRun)
 		const Point previousPosition = position;
 		if (!stepList.empty())
 		{
-			if ((eventRun() & (erExit | erInitError)) != 0)
+			if ((eventRun(EventWaitMode::ScriptMovement) & (erExit | erInitError)) != 0)
 			{
 				break;
 			}
@@ -1015,7 +1004,7 @@ void NPC::moveToForScript(Point dest, bool isRun)
 		}
 		scriptMoveRetryUntil = now + std::min(ScriptMoveRetryIntervalMilliseconds,
 			ScriptMoveBlockedTimeoutMilliseconds - blockedTime);
-		if ((eventRun() & (erExit | erInitError)) != 0)
+		if ((eventRun(EventWaitMode::ScriptMovement) & (erExit | erInitError)) != 0)
 		{
 			break;
 		}
@@ -1025,7 +1014,10 @@ void NPC::moveToForScript(Point dest, bool isRun)
 			blockedSince.reset();
 		}
 	}
-	direction = dir;
+	if (scriptMoveCancellationRevision == movementRevision)
+	{
+		direction = dir;
+	}
 }
 
 bool NPC::finishScriptMoveAtOccupiedDestination()
@@ -1116,7 +1108,7 @@ bool NPC::hasFixedPath() const
 
 bool NPC::beginFixedPathWalk()
 {
-	if (!hasFixedPath())
+	if (!hasFixedPath() || hasExternalDisplacement())
 	{
 		return false;
 	}
@@ -1242,7 +1234,7 @@ bool NPC::ensureActionPathTilePositions(bool isFlyer, int count, int maxOffset)
 
 bool NPC::beginRandWalkFromActionPath(bool isFlyer, int count, int maxOffset, bool cachePath)
 {
-	if (gm == nullptr || gm->map == nullptr || engine == nullptr)
+	if (gm == nullptr || gm->map == nullptr || engine == nullptr || hasExternalDisplacement())
 	{
 		return false;
 	}
@@ -1361,31 +1353,14 @@ bool NPC::canEnterMoveStep(Point step) const
 
 bool NPC::isDestinationMapPositionBlockedByCharacter() const
 {
-	if (!hasDestinationMapPosition() || gm == nullptr || gm->map == nullptr || !gm->map->isInMap(destinationMapPosition))
-	{
-		return false;
-	}
-	const auto& tile = gm->map->dataMap.tile[destinationMapPosition.y][destinationMapPosition.x];
-	for (const auto& npc : tile.npcList)
-	{
-		if (npc != nullptr && npc.get() != this && npc->isObstacleForCharacter())
-		{
-			return true;
-		}
-	}
-	for (const auto& npc : tile.stepNPCList)
-	{
-		if (npc != nullptr && npc.get() != this && npc->isObstacleForCharacter())
-		{
-			return true;
-		}
-	}
-	return false;
+    return hasDestinationMapPosition() && gm && gm->map
+        && gm->map->hasCharacterObstacleAt(destinationMapPosition, this);
 }
 
 bool NPC::tryMoveToDestinationMapPosition()
 {
 	if (!hasDestinationMapPosition()
+		|| hasExternalDisplacement()
 		|| (gm != nullptr && gm->player != nullptr
 			&& gm->player->getControlledCharacter().get() == this))
 	{
@@ -1514,11 +1489,16 @@ void NPC::updateEventRunState()
 		return;
 	}
 
-	if ((eventRunUntilScriptSpecialActionEnds && !scriptSpecialActionOverlayActive)
-		|| (!eventRunUntilScriptSpecialActionEnds
-			&& ((isStanding() && (!scriptMoveRetryUntil || gm->getTime() >= *scriptMoveRetryUntil))
-				|| isDying() || isHiding() || (scriptMoveDestination && !isVisibleByVariable))))
+	const EventWaitMode mode = currentEventWait != nullptr ? currentEventWait->mode : EventWaitMode::Action;
+	const bool movementWait = mode == EventWaitMode::ScriptMovement;
+	const bool finished = (currentEventWait != nullptr && !currentEventWait->running)
+		|| (mode == EventWaitMode::SpecialActionOverlay
+			? !scriptSpecialActionOverlayActive
+			: (isStanding() && (!movementWait || !scriptMoveRetryUntil || gm->getTime() >= *scriptMoveRetryUntil))
+				|| isDying() || isHiding() || (movementWait && !isVisibleByVariable));
+	if (finished)
 	{
+		if (currentEventWait != nullptr) currentEventWait->running = false;
 		logicRunning = false;
 	}
 }
@@ -1576,11 +1556,8 @@ void NPC::doSpecialAction(const std::string & fileName)
 {
 	if (startScriptSpecialAction(fileName))
 	{
-		const bool previousWaitMode = eventRunUntilScriptSpecialActionEnds;
-		eventRunUntilScriptSpecialActionEnds = gm != nullptr
-			&& usesNpcSpecialActionOverlay(gm->global.specialActionMode);
-		eventRun();
-		eventRunUntilScriptSpecialActionEnds = previousWaitMode;
+		eventRun(gm != nullptr && usesNpcSpecialActionOverlay(gm->global.specialActionMode)
+			? EventWaitMode::SpecialActionOverlay : EventWaitMode::Action);
 	}
 }
 
@@ -1688,7 +1665,7 @@ void NPC::setPropToLevel(int lvl)
 
 int NPC::getPartnerCharacterIndex()
 {
-	if (gm == nullptr || !gm->global.feature.restorePartnerAttributes || npcName.empty()
+	if (gm == nullptr || !gm->global.feature.partnerCharacterSystem || npcName.empty()
 		|| name == "player" || kind == nkPlayer)
 	{
 		return -1;
@@ -1697,6 +1674,7 @@ int NPC::getPartnerCharacterIndex()
 	{
 		registeredPartnerName = npcName;
 		registeredPartnerIndex = -1;
+		registeredPartnerHasCharacterRecord = false;
 		std::shared_ptr<INIReader> indices;
 		if (SaveIniPersistence::read(PARTNER_IDX_INI, indices) == SaveIniPersistence::ReadStatus::Loaded)
 		{
@@ -1708,6 +1686,18 @@ int NPC::getPartnerCharacterIndex()
 					&& index >= 0 && indices->Get("Init", key, "") == npcName)
 				{
 					registeredPartnerIndex = index;
+					const std::string characterFile = std::string(PLAYER_INI_NAME)
+						+ std::to_string(index) + PLAYER_INI_EXT;
+					std::shared_ptr<INIReader> character;
+					auto status = SaveIniPersistence::read(
+						SaveFileManager::CurrentPath() + characterFile, character);
+					if (status == SaveIniPersistence::ReadStatus::Missing)
+					{
+						status = SaveIniPersistence::read(std::string(INI_SAVE_FOLDER) + characterFile, character);
+					}
+					// Story partner indices can also name NPCs without character records.
+					// Existing unreadable records retain their normal failure handling.
+					registeredPartnerHasCharacterRecord = status != SaveIniPersistence::ReadStatus::Missing;
 					break;
 				}
 			}
@@ -1716,10 +1706,15 @@ int NPC::getPartnerCharacterIndex()
 	return registeredPartnerIndex == gm->global.data.characterIndex ? -1 : registeredPartnerIndex;
 }
 
+bool NPC::hasPartnerCharacterRecord()
+{
+	return getPartnerCharacterIndex() >= 0 && registeredPartnerHasCharacterRecord;
+}
+
 const std::vector<MagicInfo>& NPC::getPartnerMagicList()
 {
 	const int index = kind == nkPartner && (relation == nrFriendly || relation == nrNeutral)
-		? getPartnerCharacterIndex() : -1;
+		&& hasPartnerCharacterRecord() ? getPartnerCharacterIndex() : -1;
 	partnerMagicUsedForCombat = kind == nkPartner && relation == nrFriendly;
 	if (index != partnerMagicCharacterIndex)
 	{
@@ -1748,6 +1743,7 @@ const std::vector<MagicInfo>& NPC::getPartnerMagicList()
 
 void NPC::reloadPartnerMagic()
 {
+	registeredPartnerName.clear();
 	partnerMagicCharacterIndex = -1;
 	partnerMagicList.clear();
 	partnerMagicUsedForCombat = false;
@@ -1765,10 +1761,20 @@ bool NPC::canViewPartnerDetails()
 		&& !isDying() && !isHiding() && isVisibleForRuntime();
 }
 
+bool NPC::canSelectPartnerDetails()
+{
+	return gm != nullptr && gm->global.feature.partnerCharacterSystem && canViewPartnerDetails();
+}
+
+bool NPC::canSelectPartnerEquipment()
+{
+	return canSelectPartnerDetails() && canChangePartnerEquipment();
+}
+
 bool NPC::canChangePartnerEquipment()
 {
 	return canViewPartnerDetails() && characterEquipmentSynchronized
-		&& (canEquip > 0 || getPartnerCharacterIndex() >= 0);
+		&& (canEquip > 0 || hasPartnerCharacterRecord());
 }
 
 void NPC::resetPartnerRecovery()
@@ -1789,14 +1795,10 @@ void NPC::refillPartnerResources()
 void NPC::finishPartnerJoin()
 {
 	if (!canViewPartnerDetails()) return;
+	registeredPartnerName.clear();
 	if (relation == nrNeutral)
 	{
-		const int characterIndex = getPartnerCharacterIndex();
-		if (characterIndex >= 0 && !restorePartnerAttributes(true) && characterEquipmentSynchronized)
-		{
-			// A higher map level can skip attribute restoration while equipment still needs loading.
-			gm->partnerManager.restoreCharacterEquipment(*this, characterIndex);
-		}
+		restorePartnerAttributes(true);
 		return;
 	}
 	reloadPartnerMagic();
@@ -1820,7 +1822,7 @@ bool NPC::setKindAndRelation(int newKind, int newRelation, bool changeRelation)
 	const bool joinsNeutralPartner = newKind == nkPartner && newRelation == nrNeutral
 		&& !wasPartner && (kind != nkPartner || previousRelation != nrNeutral);
 	const bool leavesEditableNeutral = kind == nkPartner && previousRelation == nrNeutral
-		&& (canEquip > 0 || getPartnerCharacterIndex() >= 0)
+		&& (canEquip > 0 || hasPartnerCharacterRecord())
 		&& (newKind != nkPartner || newRelation != nrNeutral);
 	if (((wasPartner && !becomesPartner) || leavesEditableNeutral) && gm != nullptr)
 	{
@@ -1856,7 +1858,7 @@ bool NPC::setKindAndRelation(int newKind, int newRelation, bool changeRelation)
 bool NPC::restorePartnerAttributes(bool joining)
 {
 	const bool neutralPartner = kind == nkPartner && relation == nrNeutral;
-	if (gm == nullptr || !gm->global.feature.restorePartnerAttributes ||
+	if (gm == nullptr || !gm->global.feature.partnerCharacterSystem ||
 		(relation != nrFriendly && !neutralPartner) || npcName.empty() ||
 		name == "player" || life <= 0 || isDying() || isHiding())
 	{
@@ -1864,8 +1866,10 @@ bool NPC::restorePartnerAttributes(bool joining)
 	}
 	File::ResourceLookupScope resourceLookup;
 	const int index = getPartnerCharacterIndex();
-	if (index >= 0)
+	if (index >= 0 && hasPartnerCharacterRecord())
 	{
+		// A registered join is ready only after its equipment record is restored.
+		if (joining) characterEquipmentSynchronized = false;
 		const std::string fileName = std::string(PLAYER_INI_NAME) +
 			std::to_string(index) + PLAYER_INI_EXT;
 		std::shared_ptr<INIReader> attributes;
@@ -1890,7 +1894,7 @@ bool NPC::restorePartnerAttributes(bool joining)
 		}
 		if (savedLevel < level || (savedLevel == level && !joining))
 		{
-			if (neutralPartner && npcLevelIni.empty())
+			if (npcLevelIni.empty())
 			{
 				const std::string levelFile = attributes->Get("Init", "LevelIni", "");
 				if (!levelFile.empty())
@@ -1902,6 +1906,10 @@ bool NPC::restorePartnerAttributes(bool joining)
 						levelUpExp = npcLevelList[level - 1].levelUpExp;
 					}
 				}
+			}
+			if (joining && !gm->partnerManager.restoreCharacterEquipment(*this, index))
+			{
+				characterEquipmentSynchronized = false;
 			}
 			return false;
 		}
@@ -1966,7 +1974,7 @@ void NPC::updatePartnerRecovery(UTime frameTime)
 
 void NPC::addPartnerExperience(int amount)
 {
-	if (!canViewPartnerDetails() || (relation != nrFriendly && getPartnerCharacterIndex() < 0)
+	if (!canViewPartnerDetails() || (relation != nrFriendly && !hasPartnerCharacterRecord())
 		|| amount <= 0 || level < 1 || level >= static_cast<int>(npcLevelList.size())
 		|| levelUpExp <= 0) return;
 	exp = addRepeatedSaturated(exp, amount, 1);
@@ -2009,7 +2017,7 @@ bool NPC::tryRegroupWithPlayer()
 		|| gm->map == nullptr || gm->map->data == nullptr || isPartnerBlockingPlayer
 		|| !followNPC.empty() || scriptMoveDestination || scriptSpecialActionOverlayActive
 		|| haveAsyncDest || hasDestinationMapPosition() || hasFixedPath() || immobilized || petrified || frozen
-		|| disableMoveMilliseconds > 0 || isBouncing() || isMagicForcedMoving()
+		|| disableMoveMilliseconds > 0 || hasExternalDisplacement()
 		|| !(isStanding() || isWalking() || isRunning())
 		|| gm->map->calDistance(position, gm->player->position) <= 20) return false;
 	for (int radius = 1; radius <= 3; ++radius)
@@ -2019,11 +2027,10 @@ bool NPC::tryRegroupWithPlayer()
 			Point candidate = gm->player->position;
 			for (int step = 0; step < radius; ++step) candidate = Map::getSubPoint(candidate, directionIndex);
 			if (!gm->map->canWalk(candidate)) continue;
-			const auto& tile = gm->map->dataMap.tile[candidate.y][candidate.x];
-			if (!tile.npcList.empty() || !tile.stepNPCList.empty()) continue;
+            if (gm->map->spatialIndex.countNPCsAt(candidate, NPCSpatialCategory::Occupied) != 0
+                || gm->map->spatialIndex.countNPCsAt(candidate, NPCSpatialCategory::Reserved) != 0) continue;
 			clearCombatTargetMemory();
-			beginStand();
-			setPosition(candidate);
+			relocateTo(candidate, NPCRelocationReason::PartnerRegroup);
 			return true;
 		}
 	}
@@ -2491,7 +2498,7 @@ void NPC::updateEquipmentAttributes(bool adjustCurrentValues)
 	equipmentAttributes.reset();
 	resetEquipmentMagicEffectBonuses();
 	attackAdditionalEffect = maeNone;
-	if (canEquip <= 0 && getPartnerCharacterIndex() < 0)
+	if (canEquip <= 0 && !hasPartnerCharacterRecord())
 	{
 		return;
 	}
@@ -3633,7 +3640,7 @@ bool NPC::isDying()
 	}
 }
 
-bool NPC::isHiding()
+bool NPC::isHiding() const
 {
 	if (nowAction == acHide)
 	{
@@ -3712,20 +3719,21 @@ bool NPC::canDoAction(NPCActionType act)
 		}
 	}
 
-	if (disableMoveMilliseconds > 0)
+	switch (act)
 	{
-		switch (act)
+	case NPCActionType::acWalk:
+	case NPCActionType::acRun:
+	case NPCActionType::acJump:
+	case NPCActionType::acAWalk:
+	case NPCActionType::acARun:
+	case NPCActionType::acAJump:
+		if (disableMoveMilliseconds > 0 || hasExternalDisplacement())
 		{
-		case NPCActionType::acWalk:
-		case NPCActionType::acRun:
-		case NPCActionType::acJump:
-		case NPCActionType::acAWalk:
-		case NPCActionType::acARun:
-		case NPCActionType::acAJump:
 			return false;
-		default:
-			break;
 		}
+		break;
+	default:
+		break;
 	}
 
 	if (disableSkillMilliseconds > 0)
@@ -4258,11 +4266,14 @@ void NPC::applyBounceFromEffect(const Effect& effect)
 		}
 		return;
 	}
+	const auto launcher = effect.user.lock();
+	stopMovementPreservingOffset();
+	cancelExternalDisplacement();
 	bounceDirection = motion.direction;
 	bounceVelocity = motion.velocity;
 	bounceCollisionHurt = effect.magic.bounceHurt > 0 ? effect.magic.bounceHurt : 0;
 	bounceCollisionLauncherKind = effect.launcherKind;
-	bounceCollisionLauncher = effect.user.lock();
+	assignPhysicalCaster(bounceCollisionLauncher, bounceCollisionLauncherSnapshot, launcher);
 	lastBounceBlockedByCharacter = false;
 	lastBounceBlockedCharacterPosition = { 0, 0 };
 	lastBounceEndPosition = position;
@@ -4271,8 +4282,6 @@ void NPC::applyBounceFromEffect(const Effect& effect)
 	{
 		gm->player->nextAction = nullptr;
 	}
-	stopMovementPreservingOffset();
-	clearMagicForcedMoveState();
 	actionManager->forceChangeAction(NPCActionType::acBounce);
 }
 
@@ -4290,7 +4299,7 @@ void NPC::applyBounceFlyFromEffect(const Effect& effect)
 		return;
 	}
 
-	Point destination = findDistanceTileInDirection(position, directionVector, linked.bounceFly);
+	Point destination = findDistanceTileInDirection(positionForWorldSave(), directionVector, linked.bounceFly);
 	auto endMagicContext = linked.bounceFlyEndMagic != nullptr
 		? Magic::createDerivedDispatchContext(
 			effect.magicDispatchContext,
@@ -4393,6 +4402,7 @@ void NPC::clearBounceState()
 	bounceCollisionHurt = 0;
 	bounceCollisionLauncherKind = lkNeutral;
 	bounceCollisionLauncher.reset();
+	bounceCollisionLauncherSnapshot.reset();
 }
 
 void NPC::applyBounceCollisionHurt(Point blockedPosition)
@@ -4448,8 +4458,10 @@ void NPC::beginMagicForcedMove(Point destination,
 		return;
 	}
 
+	// The incoming caster may be retained only by the old physical state.
+	const auto moveCaster = caster.lock();
 	stopMovementPreservingOffset();
-	clearBounceState();
+	cancelExternalDisplacement();
 	lastMagicForcedMoveBlockedByCharacter = false;
 	lastMagicForcedMoveBlockedCharacterPosition = { 0, 0 };
 	lastMagicForcedMoveEndPosition = position;
@@ -4460,7 +4472,7 @@ void NPC::beginMagicForcedMove(Point destination,
 	magicForcedMove.active = true;
 	magicForcedMove.destination = destination;
 	magicForcedMove.speed = moveSpeed > 0.0f ? moveSpeed : 32.0f;
-	magicForcedMove.caster = caster;
+	assignPhysicalCaster(magicForcedMove.caster, magicForcedMove.retainedCasterSnapshot, moveCaster);
 	magicForcedMove.endMagic = endMagic;
 	magicForcedMove.magicDispatchContext = dispatchContext;
 	magicForcedMove.level = clampMagicLevelForNpc(magicLevel);
@@ -5243,12 +5255,10 @@ void NPC::stopMovement()
 
 void NPC::stopMovementPreservingOffset()
 {
-	if (isWalking() || isRunning())
-	{
-		PointEx movementOffset = offset;
-		beginStand();
-		offset = movementOffset;
-	}
+    const bool wasJumping = isJumping();
+    const PointEx previousOffset = offset;
+    cancelPlannedMovement();
+    if (!wasJumping) offset = previousOffset;
 }
 
 bool NPC::mouseInRect(int x, int y)
@@ -5603,7 +5613,8 @@ std::shared_ptr<Magic> NPC::selectAttackMagicForAction(Point dest, std::shared_p
 	{
 		actionPlan.reset();
 		hasLastUsedAttackOption = false;
-		if (releaseMode != armGroundTarget && !canReleaseCombatAttack(target, releaseMode)) return nullptr;
+		if (releaseMode != armGroundTarget
+			&& (!canReleaseCombatAttack(target, releaseMode) || !canAnyAttackOptionHitTarget(dest))) return nullptr;
 		// This is an admission/animation placeholder, not the random choice.
 		return npcMagic != nullptr && npcMagic->loadSucceeded ? npcMagic : npcMagic2;
 	}
@@ -6005,33 +6016,158 @@ void NPC::addBody(UTime millisecondsToRemove)
 
 std::vector<Point> NPC::getStepPositions() const
 {
+	if (resumingMove) return savedReservedPosition ? std::vector<Point>{ *savedReservedPosition } : std::vector<Point>{};
 	return actionManager->getStepPositions();
 }
 
-void NPC::setPosition(Point newPos, bool forceToStand, bool continuousMovement)
+bool NPC::isSceneOwned() const
 {
-	if (!continuousMovement)
-	{
-		projectileCollisionStartValid = false;
-	}
-	if (forceToStand)
-	{
-		beginStand();
-		clearActionPathTilePositions();
-	}
-		
-	if (position == newPos)
-	{
-		return;
-	}
-	
-	gm->map->deleteNPCFromDataMap(position, std::dynamic_pointer_cast<NPC>(getMySharedPtr()));
+	return gm != nullptr && (gm->player.get() == this
+		|| (sceneOwner != nullptr && sceneOwner == gm->npcManager.get()));
+}
 
-	position = newPos;
-	if (isVisibleByVariable && !scriptHidden)
+NPCSpatialFootprint NPC::collectSpatialFootprint() const
+{
+	NPCSpatialFootprint footprint;
+	if (!isVisibleByVariable || scriptHidden || isHiding()) return footprint;
+	footprint.occupiedPosition = position;
+    footprint.reservedPosition = resumingMove ? savedReservedPosition : actionManager->getReservedPosition();
+	return footprint;
+}
+
+void NPC::commitDisplacement(const NPCMotionSubmission& next, DisplacementContinuity continuity)
+{
+    if (continuity == DisplacementContinuity::Discontinuous) projectileCollisionStartValid = false;
+    if (isSceneOwned() && gm->map)
+    {
+        NPCSpatialFootprint footprint;
+        if (isVisibleByVariable && !scriptHidden && !isHiding())
+        {
+            footprint.occupiedPosition = next.position;
+            footprint.reservedPosition = next.reservedPosition;
+        }
+        gm->map->spatialIndex.synchronizeNPC(*this, footprint);
+    }
+    position = next.position;
+    offset = next.offset;
+}
+
+void NPC::synchronizeSpatialFootprint()
+{
+    if (isSceneOwned() && gm->map) gm->map->spatialIndex.synchronizeNPC(*this, collectSpatialFootprint());
+}
+
+void NPC::cancelPlannedMovement()
+{
+	// Exit Jump while its confirmed landing and phase still exist.
+	if (isWalking() || isRunning() || isJumping()) actionManager->forceChangeAction(acStand);
+	clearStep();
+	stepList.clear();
+	if (auto hurtAction = dynamic_cast<NPCActionHurt*>(actionManager->getCurrentAction()))
 	{
-		gm->map->addNPCToDataMap(position, std::dynamic_pointer_cast<NPC>(getMySharedPtr()));
+		hurtAction->cancelSavedMovement();
 	}
+	cancelMoveResumeState();
+	haveAsyncDest = false;
+	destGE.reset();
+	clearActionPathTilePositions();
+}
+
+void NPC::cancelScriptMovement()
+{
+	// Also invalidate restoration by guards of outer/nested synchronous moves.
+	++scriptMoveCancellationRevision;
+	scriptMoveDestination.reset();
+	scriptMoveRetryUntil.reset();
+	for (auto* wait = currentEventWait; wait != nullptr; wait = wait->previous)
+	{
+		if (wait->mode == EventWaitMode::ScriptMovement) wait->running = false;
+	}
+	if (currentEventWait != nullptr && currentEventWait->mode == EventWaitMode::ScriptMovement) setRunning(false);
+}
+
+void NPC::cancelEventWaits()
+{
+	cancelScriptMovement();
+	for (auto* wait = currentEventWait; wait != nullptr; wait = wait->previous) wait->running = false;
+	setRunning(false);
+}
+
+void NPC::registerDisplacementEffect(const std::shared_ptr<Effect>& effect)
+{
+	if (!effect) return;
+	displacementEffects.erase(std::remove_if(displacementEffects.begin(), displacementEffects.end(),
+		[](const auto& item) { return item.expired(); }), displacementEffects.end());
+	if (std::none_of(displacementEffects.begin(), displacementEffects.end(),
+		[&](const auto& item) { return item.lock() == effect; })) displacementEffects.push_back(effect);
+}
+
+void NPC::unregisterDisplacementEffect(const Effect& effect)
+{
+	displacementEffects.erase(std::remove_if(displacementEffects.begin(), displacementEffects.end(),
+		[&](const auto& item) { auto value = item.lock(); return !value || value.get() == &effect; }),
+		displacementEffects.end());
+}
+
+bool NPC::hasExternalDisplacement() const
+{
+	return isBouncing() || isMagicForcedMoving()
+		|| std::any_of(displacementEffects.begin(), displacementEffects.end(),
+			[](const auto& item) { return !item.expired(); });
+}
+
+void NPC::cancelExternalDisplacement()
+{
+	clearBounceState();
+	clearMagicForcedMoveState();
+	const auto effects = displacementEffects;
+	for (const auto& item : effects)
+	{
+		if (auto effect = item.lock()) effect->detachDisplacementFrom(*this);
+	}
+	displacementEffects.clear();
+	clearHiddenByCarryMagic();
+	clearTransportEffect();
+}
+
+void NPC::relocateTo(Point destination, NPCRelocationReason reason)
+{
+	cancelScriptMovement();
+	cancelPlannedMovement();
+	cancelExternalDisplacement();
+	if (gm != nullptr && gm->player != nullptr)
+	{
+		gm->player->clearQueuedActionFor(*this);
+		if (gm->player.get() == this)
+		{
+			if (reason == NPCRelocationReason::ScriptPlayerPosition || reason == NPCRelocationReason::EditorStart)
+			{
+				gm->player->forceBeginStand();
+			}
+		}
+	}
+	beginStand();
+	commitDisplacement({ destination, { 0.0f, 0.0f }, std::nullopt }, DisplacementContinuity::Discontinuous);
+}
+
+Point NPC::positionForWorldSave() const
+{
+	if (auto jump = dynamic_cast<const NPCActionJump*>(actionManager->getCurrentAction()))
+	{
+		return jump->positionForWorldSave();
+	}
+	return position;
+}
+
+void NPC::setPosition(Point newPosition, bool forceToStand, bool continuousMovement)
+{
+    if (forceToStand)
+    {
+        relocateTo(newPosition, NPCRelocationReason::ScriptNPCPosition);
+        return;
+    }
+    commitDisplacement({ newPosition, offset, collectSpatialFootprint().reservedPosition },
+        continuousMovement ? DisplacementContinuity::Continuous : DisplacementContinuity::Discontinuous);
 }
 
 void NPC::setOffset(PointEx newOffset, bool continuousMovement)
@@ -6074,55 +6210,20 @@ PointEx NPC::getDrawOffset() const
 
 void NPC::removeFromDataMap()
 {
-	if (gm == nullptr || gm->map == nullptr)
-	{
-		return;
-	}
-	
-	std::shared_ptr<NPC> self = std::dynamic_pointer_cast<NPC>(getMySharedPtr());
-	if (self == nullptr)
-	{
-		return;
-	}
-	
-	gm->map->deleteNPCFromDataMap(position, self);
-	
-	std::vector<Point> stepPositions = getStepPositions();
-	for (const Point& stepPos : stepPositions)
-	{
-		gm->map->deleteStepFromDataMap(stepPos, self);
-	}
-	if (resumingMove)
-	{
-		for (const Point& stepPos : savedStepPositions)
-		{
-			gm->map->deleteStepFromDataMap(stepPos, self);
-		}
-	}
+    if (gm && gm->map) gm->map->spatialIndex.synchronizeNPC(*this, {});
 }
 
 void NPC::addToDataMap()
 {
-	if (gm == nullptr || gm->map == nullptr)
-	{
-		return;
-	}
-
-	std::shared_ptr<NPC> self = std::dynamic_pointer_cast<NPC>(getMySharedPtr());
-	if (self == nullptr)
-	{
-		return;
-	}
-
-	gm->map->deleteNPCFromDataMap(position, self);
-	gm->map->addNPCToDataMap(position, self);
-
-	std::vector<Point> stepPositions = getStepPositions();
-	for (const Point& stepPos : stepPositions)
-	{
-		gm->map->deleteStepFromDataMap(stepPos, self);
-		gm->map->addStepToDataMap(stepPos, self);
-	}
+    if (!isSceneOwned() || !gm->map) return;
+    const auto reservation = collectSpatialFootprint().reservedPosition;
+    if (reservation && (isWalking() || isRunning() || resumingMove || (isJumping() && jumpState == jsUp))
+        && !gm->map->canWalkForActor(*reservation, std::dynamic_pointer_cast<NPC>(getMySharedPtr())))
+    {
+        cancelPlannedMovement();
+        offset = { 0.0f, 0.0f };
+    }
+    synchronizeSpatialFootprint();
 }
 
 void NPC::updateVisibleByVariable()
@@ -6206,9 +6307,15 @@ void NPC::applyTransportEffect(std::shared_ptr<Effect> effect)
 		return;
 	}
 
+	cancelPlannedMovement();
+	if (std::none_of(displacementEffects.begin(), displacementEffects.end(),
+		[&](const auto& item) { return item.lock() == effect; }))
+	{
+		cancelExternalDisplacement();
+	}
 	transportEffect = effect;
+	registerDisplacementEffect(effect);
 	selecting = false;
-	stopMovement();
 }
 
 void NPC::clearTransportEffect(const Effect* effect)
@@ -6248,33 +6355,10 @@ void NPC::clearHiddenByCarryMagic(const Effect* effect)
 
 void NPC::clearStep()
 {
-	auto self = std::dynamic_pointer_cast<NPC>(getMySharedPtr());
-	if (resumingMove)
-	{
-		for (const Point& pos : savedStepPositions)
-		{
-			gm->map->deleteStepFromDataMap(pos, self);
-		}
-	}
-	if (stepList.size() > 0)
-	{
-		if ((isWalking() || isRunning()) && stepState == ssOut)
-		{
-			gm->map->deleteStepFromDataMap(stepList[0], self);
-		}
-		else if ((isWalking() || isRunning()) && stepState == ssIn)
-		{
-			std::vector<Point> stepPositions = getStepPositions();
-			for (const Point& pos : stepPositions)
-			{
-				gm->map->deleteStepFromDataMap(pos, self);
-			}
-		}
-		else if (isJumping() && jumpState != jsDown)
-		{
-			gm->map->deleteStepFromDataMap(stepList[0], self);
-		}
-	}
+    if (!isSceneOwned() || !gm->map) return;
+    auto footprint = collectSpatialFootprint();
+    footprint.reservedPosition.reset();
+    gm->map->spatialIndex.synchronizeNPC(*this, footprint);
 }
 
 void NPC::cancelMoveResumeState()
@@ -6284,7 +6368,8 @@ void NPC::cancelMoveResumeState()
 	savedDirection = 0;
 	hurtBeginStepTime = 0;
 	savedStepState = ssOut;
-	savedStepPositions.clear();
+	savedReservedPosition.reset();
+	synchronizeSpatialFootprint();
 }
 
 void NPC::beginStand()
@@ -6396,7 +6481,7 @@ void NPC::beginHurt()
 		savedDirection = direction;
 		hurtBeginStepTime = getTime();
 		savedStepState = stepState;
-		savedStepPositions = getStepPositions();
+		savedReservedPosition = actionManager->getReservedPosition();
 	}
 
 	bool canTransition = actionManager->getCurrentAction() != nullptr
@@ -6498,6 +6583,7 @@ void NPC::beginDie()
 		leftMillisecondsToRevive = reviveMilliseconds;
 	}
 	actionManager->forceChangeAction(acDeath);
+	cancelExternalDisplacement();
 	deathTransitionInProgress = false;
 }
 
@@ -6659,9 +6745,11 @@ void NPC::awardDefeatedNpcExperience(std::shared_ptr<Effect> effect, std::shared
 	const ResourceManifest& manifest =
 		ResourceManager::instance().getActiveManifest();
 	bool usedLevelProductFallback = false;
+	const int rewardLevel = killer && usesLevelDifferenceExperience(manifest.resolvedDefeatedNpcExperienceMode())
+		? killer->level : gm->player->level;
 	const int baseExperience = calculateDefeatedNpcBaseExperience(
 		manifest,
-		gm->player->level,
+		rewardLevel,
 		level,
 		exp,
 		expBonus,
@@ -6671,7 +6759,7 @@ void NPC::awardDefeatedNpcExperience(std::shared_ptr<Effect> effect, std::shared
 	const int playerExperience = roundAutomaticExperience(scaledExperience);
 	gm->player->addExp(playerExperience);
 	if (partnerKill && killer->canLevelUp > 0 && killer->isLivingPartner()
-		&& gm->partnerManager.isActivePartner(killer) && killer->getPartnerCharacterIndex() < 0)
+		&& gm->partnerManager.isActivePartner(killer) && !killer->hasPartnerCharacterRecord())
 	{
 		const int ownBase = calculateDefeatedNpcBaseExperience(manifest, killer->level,
 			level, exp, expBonus, kind == nkBattle && relation == nrHostile);
@@ -7077,19 +7165,7 @@ RadiusMoveResult NPC::beginRadiusMove(Point dest, int radius, bool isRun)
 	if (tempList.size() > 0)
 	{
 		auto currentAction = actionManager->getCurrentAction();
-		auto self = std::dynamic_pointer_cast<NPC>(getMySharedPtr());
-		std::vector<Point> oldStepPositions;
-		if (retargetActiveStep && currentAction != nullptr)
-		{
-			oldStepPositions = currentAction->getStepPositions();
-		}
-		if (retargetActiveStep && self != nullptr)
-		{
-			for (const Point& pos : oldStepPositions)
-			{
-				gm->map->deleteStepFromDataMap(pos, self);
-			}
-		}
+		if (retargetActiveStep) clearStep();
 		stepList = tempList;
 		direction = getDirection(stepList[0]);
 		if (retargetCurrentMove)
@@ -7169,20 +7245,8 @@ RadiusMoveResult NPC::changeRadiusMove(Point dest, int radius, bool isRun, bool 
 			if (tempList.size() > 0)
 			{
 				auto currentAction = actionManager->getCurrentAction();
-				auto self = std::dynamic_pointer_cast<NPC>(getMySharedPtr());
 				bool retargetActiveStep = stepState == ssOut && !processingStepIn;
-				std::vector<Point> oldStepPositions;
-				if (retargetActiveStep && currentAction != nullptr)
-				{
-					oldStepPositions = currentAction->getStepPositions();
-				}
-				if (retargetActiveStep && self != nullptr)
-				{
-					for (const Point& pos : oldStepPositions)
-					{
-						gm->map->deleteStepFromDataMap(pos, self);
-					}
-				}
+				if (retargetActiveStep) clearStep();
 				stepList = tempList;
 				direction = getDirection(stepList[0]);
 				if (retargetActiveStep && currentAction)
@@ -7378,6 +7442,11 @@ bool NPC::tryAttackOrStand(Point from, std::shared_ptr<GameElement> target)
 {
 	if (target && canAnyAttackOptionHitTarget(from))
 	{
+		if (!canStartIdleAttack())
+		{
+			beginStand();
+			return true;
+		}
 		auto readyOption = findReadyAttackOption(from);
 		if (readyOption.has_value())
 		{
@@ -7886,6 +7955,7 @@ void NPC::initFromIni(INIReader * ini, const std::string & section)
 {
 	registeredPartnerName.clear();
 	registeredPartnerIndex = -1;
+	registeredPartnerHasCharacterRecord = false;
 	characterEquipmentSynchronized = true;
 	defeatedExperienceAwarded = false;
 	resetPartnerRecovery();
@@ -8696,7 +8766,7 @@ void NPC::onMouseLeftDown(int x, int y)
         {
             gm->controller->cancelControllerWorldInteraction();
         }
-        player->addNextAction(act);
+        player->addTouchNextAction(act);
     }
 }
 
@@ -8722,7 +8792,7 @@ void NPC::onMouseLeftUp(int x, int y)
 
 	Point delta = getTouchingDownMoveDelta(x, y);
 	bool useRightScript = shouldUseMobileRightScript(getTouchingDownElapsedTime(), delta.x, delta.y);
-	gm->queueNPCInteraction(self, useRightScript);
+	gm->queueNPCInteraction(self, useRightScript, false, true);
 }
 
 void NPC::onMouseMoveIn(int x, int y)
@@ -8778,24 +8848,22 @@ int NPC::estimatePhysicalReach(const Magic& magic, int level) const
 	const auto movementFrameBudget = [&](UTime legacyFlyTime)
 	{
 		const float rate = getLegacyMovementFrameCount(1.0f, Config::getGameSpeed());
-		if (levelInfo.lifeFrame > 0 && levelInfo.moveKind != mmkThrow && magic.meteorMove <= 0)
+		const auto clock = Effect::makeFlightClock(magic, level);
+		const auto frames = static_cast<float>(clock.framesRemaining);
+		if (clock.mode == MagicTimingMode::LogicFrames)
 		{
-			const auto mode = gm != nullptr ? gm->global.magicTimingMode : MagicTimingMode::FixedMilliseconds;
-			if (mode == MagicTimingMode::LogicFrames)
-			{
-				return static_cast<float>(levelInfo.lifeFrame);
-			}
-			const int interval = magic.flyImage != nullptr ? std::max(0, magic.flyImage->interval) : 0;
-			if (mode == MagicTimingMode::NativeAnimationFrames)
-			{
-				const float stepsPerAnimation = std::floor(interval * rate + 0.000001f) + 1.0f;
-				return std::max(0.0f, levelInfo.lifeFrame * stepsPerAnimation - 1.0f);
-			}
-			if (mode == MagicTimingMode::CSharpAnimationFrames)
-			{
-				// Conservative: C# can advance at most once per update; slower updates extend this range.
-				return levelInfo.lifeFrame * static_cast<float>(std::max(1, interval)) * rate;
-			}
+			return frames;
+		}
+		const int interval = magic.flyImage != nullptr ? std::max(0, magic.flyImage->interval) : 0;
+		if (clock.mode == MagicTimingMode::NativeAnimationFrames)
+		{
+			const float stepsPerAnimation = std::floor(interval * rate + 0.000001f) + 1.0f;
+			return std::max(0.0f, frames * stepsPerAnimation - 1.0f);
+		}
+		if (clock.mode == MagicTimingMode::CSharpAnimationFrames)
+		{
+			// C# advances at most once per update, so slower updates extend the range.
+			return frames * static_cast<float>(std::max(1, interval)) * rate;
 		}
 		return getLegacyMovementFrameCount(static_cast<float>(legacyFlyTime), Config::getGameSpeed());
 	};
@@ -8877,10 +8945,6 @@ int NPC::calcEffectiveUseDistance(const NPCAttackOption& option) const
 	const int level = option.learnedLevel > 0 ? option.learnedLevel : getClampedAttackLevel();
 	const int maximumDistance = option.magic != nullptr && option.magic->hasPositionCastLimit(level)
 		? MAGIC_MAX_CAST_DISTANCE : (std::numeric_limits<int>::max)();
-	if (usesNativeAttackProtocol() && !option.hasExplicitUseDistance)
-	{
-		return std::min(attackRadius > 0 ? attackRadius : 1, maximumDistance);
-	}
 	if (option.magic == nullptr)
 	{
 		return attackRadius > 0 ? attackRadius : 1;
@@ -8931,9 +8995,16 @@ int NPC::calcEffectiveUseDistance(const NPCAttackOption& option) const
 			dist = option.shapeRange;
 		}
 	}
-	if (dist <= 0 && option.moveKind == mmkRegion && option.region == mrSquare && option.shapeRange > 0)
+	if (dist <= 0 && option.moveKind == mmkRegion && option.region == mrSquare)
 	{
-		dist = option.shapeRange;
+		const Magic& magic = *option.magic;
+		const bool placesSquareNearCaster = magic.beginAtMouse <= 0
+			&& (magic.beginAtUser > 0 || magic.beginAtUserAddDirectionOffset > 0
+				|| magic.beginAtUserAddUserDirectionOffset > 0);
+		if (placesSquareNearCaster || magic.roundMoveColockwise > 0 || magic.roundMoveAnticlockwise > 0)
+		{
+			dist = option.shapeRange;
+		}
 	}
 	if (dist <= 0)
 	{
@@ -8951,25 +9022,27 @@ int NPC::calcEffectiveUseDistance(const NPCAttackOption& option) const
 	return std::min(dist, maximumDistance);
 }
 
-int NPC::getMaxAttackOptionDistance() const
+int NPC::getAttackApproachDistance() const
 {
 	if (attackOptions.empty())
 	{
 		return attackRadius;
 	}
-	int maxDistance = 0;
+	const bool nativeProtocol = usesNativeAttackProtocol();
+	int approachDistance = 0;
 	for (const auto& option : attackOptions)
 	{
 		if (option.magic != nullptr)
 		{
 			int effectiveDistance = calcEffectiveUseDistance(option);
-			if (effectiveDistance > maxDistance)
+			if (approachDistance == 0 || (nativeProtocol
+				? effectiveDistance < approachDistance : effectiveDistance > approachDistance))
 			{
-				maxDistance = effectiveDistance;
+				approachDistance = effectiveDistance;
 			}
 		}
 	}
-	return maxDistance > 0 ? maxDistance : attackRadius;
+	return approachDistance > 0 ? approachDistance : attackRadius;
 }
 
 std::vector<AttackCandidateInfo> NPC::buildAttackCandidates(Point targetPosition) const
@@ -8985,10 +9058,16 @@ std::vector<AttackCandidateInfo> NPC::buildAttackCandidates(Point targetPosition
 
 	if (usesNativeAttackProtocol())
 	{
-		// Keep one provisional entry. Native attacks use NPC radius for
-		// positioning and choose the actual slot only after the animation.
+		// Both slots must reach until the unchanged release-time random draw.
 		AttackCandidateInfo info;
 		info.option = attackOptions.front();
+		for (const auto& option : attackOptions)
+		{
+			if (calcEffectiveUseDistance(option) < calcEffectiveUseDistance(info.option))
+			{
+				info.option = option;
+			}
+		}
 		info.effectiveDistance = calcEffectiveUseDistance(info.option);
 		info.positionValid = true;
 		info.canHitNow = canSeeTarget && currentDistance <= info.effectiveDistance;
@@ -9272,7 +9351,8 @@ bool NPC::canMagicHitTarget(const NPCAttackOption& option, Point casterPosition,
 		return false;
 	}
 
-	int effectiveDistance = calcEffectiveUseDistance(option);
+	int effectiveDistance = usesNativeAttackProtocol() && !option.hasExplicitUseDistance
+		? getAttackApproachDistance() : calcEffectiveUseDistance(option);
 	if (effectiveDistance <= 0)
 	{
 		return false;
@@ -9281,7 +9361,7 @@ bool NPC::canMagicHitTarget(const NPCAttackOption& option, Point casterPosition,
 	int distance = gm->map->calDistance(casterPosition, targetPosition);
 	if (usesNativeAttackProtocol() && !option.hasExplicitUseDistance)
 	{
-		// This is the AI release range, not a claim that the projectile hits.
+		// Preserve release-time selection without filtering either native slot.
 		return distance <= effectiveDistance;
 	}
 	if (distance < 1
@@ -9602,18 +9682,22 @@ bool NPC::trySelfBuff()
 
 bool NPC::isTooCloseForAttackOption(const NPCAttackOption& option, Point casterPosition, Point targetPosition) const
 {
-	if (usesNativeAttackProtocol() && !option.hasExplicitUseDistance)
-	{
-		return gm->map->calDistance(casterPosition, targetPosition) < calcEffectiveUseDistance(option);
-	}
 	if (option.magic == nullptr)
 	{
 		return false;
 	}
-	int effectiveDistance = calcEffectiveUseDistance(option);
+	const bool nativeProtocol = usesNativeAttackProtocol() && !option.hasExplicitUseDistance;
+	int effectiveDistance = nativeProtocol
+		? getAttackApproachDistance() : calcEffectiveUseDistance(option);
 	if (effectiveDistance <= 0)
 	{
 		return false;
+	}
+	const int distance = gm->map->calDistance(casterPosition, targetPosition);
+	const int retreatThreshold = effectiveDistance / 2;
+	if (nativeProtocol)
+	{
+		return distance <= retreatThreshold;
 	}
 	if (option.moveKind == mmkSelf || option.moveKind == mmkFullScreen)
 	{
@@ -9628,14 +9712,12 @@ bool NPC::isTooCloseForAttackOption(const NPCAttackOption& option, Point casterP
 		return false;
 	}
 
-	int distance = gm->map->calDistance(casterPosition, targetPosition);
 	if (distance < 1)
 	{
 		return true;
 	}
 
-	int minEngage = getMinEngageDistance();
-	if (minEngage > 0 && distance < minEngage)
+	if (retreatThreshold > 0 && distance <= retreatThreshold)
 	{
 		return true;
 	}
@@ -9650,16 +9732,6 @@ bool NPC::isTooCloseForAttackOption(const NPCAttackOption& option, Point casterP
 	}
 
 	return false;
-}
-
-int NPC::getMinEngageDistance() const
-{
-	if (attackRadius < 5)
-	{
-		return 0;
-	}
-	int minDist = attackRadius / 2;
-	return minDist >= 2 ? minDist : 2;
 }
 
 bool NPC::skillRequiresLineOfSight(const NPCAttackOption& option) const
@@ -10015,13 +10087,14 @@ bool NPC::executeActionPlan(std::shared_ptr<GameElement> target)
 	}
 
 	int clampedLevel = getClampedAttackLevel();
+	const int effectiveDistance = usesNativeAttackProtocol()
+		? getAttackApproachDistance() : calcEffectiveUseDistance(actionPlan.selectedOption);
 	bool canHitNow = canMagicHitTarget(actionPlan.selectedOption, position, targetPosition, clampedLevel);
 	bool tooClose = isTooCloseForAttackOption(actionPlan.selectedOption, position, targetPosition);
 
 	if (tooClose)
 	{
 		actionPlan.state = npsApproaching;
-		int effectiveDistance = calcEffectiveUseDistance(actionPlan.selectedOption);
 		bool handled = false;
 		if (usePathFinder())
 		{
@@ -10083,7 +10156,6 @@ bool NPC::executeActionPlan(std::shared_ptr<GameElement> target)
 
 	actionPlan.state = npsApproaching;
 	Point moveTarget = actionPlan.desiredAttackPosition;
-	int effectiveDistance = calcEffectiveUseDistance(actionPlan.selectedOption);
 	int moveRadius = actionPlan.requiresExactPosition ? 0 : effectiveDistance;
 	if (!isWithinCombatChaseLimit(targetPosition, moveTarget))
 	{

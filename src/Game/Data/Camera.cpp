@@ -31,9 +31,9 @@ void Camera::flyToEx(int dir, int distance, int speed)
 	}
 }
 
-void Camera::flyToPosition(int x, int y, int speed)
+bool Camera::flyToPosition(int x, int y, int speed)
 {
-	followPlayer = false;
+	setFollowPlayer(false);
 	clearDirectionalFrameMove();
 	distanceToFly = { 0.0, 0.0 };
 	distanceFlied = { 0.0, 0.0 };
@@ -47,9 +47,10 @@ void Camera::flyToPosition(int x, int y, int speed)
 	{
 		flying = false;
 		logicRunning = false;
-		return;
+		return false;
 	}
 	flying = true;
+	return true;
 }
 
 void Camera::setFlyTo(int dir, int distance, int speed)
@@ -60,12 +61,12 @@ void Camera::setFlyTo(int dir, int distance, int speed)
 
 void Camera::setDirectionalFrameMove(int dir, double frames, int speed, bool csharpProtocol)
 {
-	followPlayer = false;
+	setFollowPlayer(false);
 	clearDirectionalFrameMove();
 	distanceToFly = { 0.0, 0.0 };
 	distanceFlied = { 0.0, 0.0 };
 	flying = false;
-	directionalMoveDirection = dir >= 0 && dir <= 7 ? dir : 0;
+	directionalMoveDirection = csharpProtocol && (dir < 0 || dir > 7) ? 0 : dir;
 	directionalMoveFramesRemaining = std::max(0.0, frames);
 	directionalMoveSpeed = speed;
 	csharpDirectionalMove = csharpProtocol;
@@ -82,21 +83,22 @@ void Camera::moveForFrameCount(int dir, int frameCount, int speed)
 	run();
 }
 
-void Camera::setFollowPlayer()
+void Camera::setFollowPlayer(bool enabled)
 {
-	followPlayer = true;
+	scriptPlacementFollowTarget.reset();
+	followPlayer = enabled;
 }
 
-void Camera::snapToFollowTarget()
+std::shared_ptr<NPC> Camera::resolveFollowTarget()
 {
-	if (gm == nullptr || gm->map == nullptr || gm->map->data == nullptr)
+	if (gm == nullptr)
 	{
-		return;
+		return nullptr;
 	}
 
 	std::shared_ptr<NPC> npcPlayer = gm->player;
 	auto followNPCPtr = followNPC.lock();
-	if (followNPCPtr && gm->npcManager->findNPC(std::dynamic_pointer_cast<NPC>(followNPCPtr)))
+	if (followNPCPtr && gm->npcManager && gm->npcManager->findNPC(std::dynamic_pointer_cast<NPC>(followNPCPtr)))
 	{
 		npcPlayer = std::dynamic_pointer_cast<NPC>(followNPCPtr);
 	}
@@ -104,6 +106,28 @@ void Camera::snapToFollowTarget()
 	{
 		followNPC.reset();
 	}
+	return npcPlayer;
+}
+
+void Camera::preserveViewForScriptPosition(const std::shared_ptr<NPC>& character)
+{
+	if (!followPlayer || character == nullptr || character != resolveFollowTarget())
+	{
+		return;
+	}
+	scriptPlacementFollowTarget = character;
+	scriptPlacementLastWorldPosition = Map::getTilePositionEx(
+		character->getPosition(), { 0, 0 }, { 0, 0 }, { 0, 0 }) + character->getOffset();
+}
+
+void Camera::snapToFollowTarget()
+{
+	scriptPlacementFollowTarget.reset();
+	if (gm == nullptr || gm->map == nullptr || gm->map->data == nullptr)
+	{
+		return;
+	}
+	const auto npcPlayer = resolveFollowTarget();
 	if (npcPlayer == nullptr)
 	{
 		return;
@@ -111,6 +135,46 @@ void Camera::snapToFollowTarget()
 
 	position = npcPlayer->getPosition();
 	offset = npcPlayer->getOffset();
+	clampToMapBounds();
+}
+
+void Camera::updateFollowTarget()
+{
+	if (gm == nullptr || gm->map == nullptr || gm->map->data == nullptr)
+	{
+		return;
+	}
+	const auto placedCharacter = scriptPlacementFollowTarget.lock();
+	if (placedCharacter == nullptr)
+	{
+		snapToFollowTarget();
+		return;
+	}
+	const auto character = resolveFollowTarget();
+	if (character != placedCharacter)
+	{
+		snapToFollowTarget();
+		return;
+	}
+	const PointEx characterWorldPosition = Map::getTilePositionEx(
+		character->getPosition(), { 0, 0 }, { 0, 0 }, { 0, 0 }) + character->getOffset();
+	const PointEx movement = characterWorldPosition - scriptPlacementLastWorldPosition;
+	const PointEx cameraWorldPosition = Map::getTilePositionEx(
+		position, { 0, 0 }, { 0, 0 }, { 0, 0 }) + offset;
+	// Native SetNpcPos leaves the view in place. Subsequent movement scrolls
+	// only away from the view center, rather than recentering on that placement.
+	if ((movement.x > 0 && characterWorldPosition.x >= cameraWorldPosition.x)
+		|| (movement.x < 0 && characterWorldPosition.x <= cameraWorldPosition.x))
+	{
+		offset.x += movement.x;
+	}
+	if ((movement.y > 0 && characterWorldPosition.y >= cameraWorldPosition.y)
+		|| (movement.y < 0 && characterWorldPosition.y <= cameraWorldPosition.y))
+	{
+		offset.y += movement.y;
+	}
+	scriptPlacementLastWorldPosition = characterWorldPosition;
+	updatePosition();
 	clampToMapBounds();
 }
 
@@ -280,7 +344,7 @@ void Camera::onUpdate()
 	removeVibrationOffset();
 	if (followPlayer)
 	{
-		snapToFollowTarget();
+		updateFollowTarget();
 	}
 	else if (directionalMoveFramesRemaining > 0)
 	{
@@ -340,7 +404,7 @@ void Camera::onWindowResize(int width, int height)
 	clearVibrationOffset();
 	if (followPlayer)
 	{
-		snapToFollowTarget();
+		updateFollowTarget();
 	}
 	else
 	{

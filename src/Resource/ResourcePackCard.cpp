@@ -26,6 +26,9 @@ constexpr int CardBadgeHeight = 22;
 constexpr int CardBadgeFontSize = 14;
 constexpr int CardBadgeGap = 6;
 constexpr int CardBadgeTopInset = 6;
+constexpr int CardVerticalInset = 4;
+constexpr int StackedDescriptionHeight = CardBadgeTopInset + CardBadgeHeight
+	+ DescriptionButtonHeight + CardVerticalInset;
 constexpr int MinimumVisibleTitleWidth = 36;
 constexpr int MinimumTextWidth = 1;
 
@@ -227,7 +230,9 @@ void ResourcePackCard::updateDescriptionButtonLayout()
 	descriptionButton->rect =
 	{
 		rect.x + rect.w - horizontalPadding - DescriptionButtonWidth,
-		rect.y + (rect.h - DescriptionButtonHeight) / 2,
+		rect.h >= StackedDescriptionHeight
+			? rect.y + rect.h - CardVerticalInset - DescriptionButtonHeight
+			: rect.y + (rect.h - DescriptionButtonHeight) / 2,
 		DescriptionButtonWidth,
 		DescriptionButtonHeight
 	};
@@ -264,15 +269,15 @@ void ResourcePackCard::updateTextLayout(bool hovered, bool usingFrameImage)
 	Rect selectionBoxRect;
 	const int selectionBoxLaneWidth =
 		getSelectionBoxRect(selectionBoxRect) ? SelectionBoxLaneWidth : 0;
-	const int contentX =
-		rect.x + horizontalPadding + selectionBoxLaneWidth;
-	const int descriptionButtonLaneWidth =
-		descriptionButton != nullptr && descriptionButton->visible
-			? DescriptionButtonWidth + DescriptionButtonGap
-			: 0;
-	const int contentWidth = std::max(1,
-		rect.w - horizontalPadding * 2 - selectionBoxLaneWidth
-			- descriptionButtonLaneWidth);
+	const bool showDescription = descriptionButton != nullptr && descriptionButton->visible;
+	const bool stackedDescription = showDescription && rect.h >= StackedDescriptionHeight;
+	const bool shortDescriptionCard = showDescription && !stackedDescription;
+	const int contentX = showDescription && selectionBoxLaneWidth > 0
+		? std::max(rect.x + horizontalPadding, selectionBoxRect.x + selectionBoxRect.w + CardBadgeGap)
+		: rect.x + horizontalPadding + selectionBoxLaneWidth;
+	const int contentRight = rect.x + rect.w - horizontalPadding;
+	const int metadataRight = showDescription ? descriptionButton->rect.x - DescriptionButtonGap : contentRight;
+	const int contentWidth = std::max(1, (shortDescriptionCard ? metadataRight : contentRight) - contentX);
 	int lineGap = std::min(LineGap, std::max(0, rect.h / 10));
 	int titleFontSize = TitleFontSize;
 	int authorVersionFontSize = AuthorVersionFontSize;
@@ -282,7 +287,7 @@ void ResourcePackCard::updateTextLayout(bool hovered, bool usingFrameImage)
 		titleFontSize = std::max(1, availableFontHeight * 3 / 5);
 		authorVersionFontSize = availableFontHeight - titleFontSize;
 	}
-	const bool showAuthorVersion = authorVersionFontSize > 0;
+	const bool showAuthorVersion = authorVersionFontSize > 0 && !shortDescriptionCard;
 	const bool badgeHeightAvailable =
 		rect.h >= CardBadgeTopInset * 2 + CardBadgeHeight;
 	onlineOnlyBadgeVisible = content.onlineOnly
@@ -304,12 +309,21 @@ void ResourcePackCard::updateTextLayout(bool hovered, bool usingFrameImage)
 	const int contentHeight = titleFontSize
 		+ (showAuthorVersion ? lineGap + authorVersionFontSize : 0);
 	int lineY = rect.y + std::max(0, (rect.h - contentHeight) / 2);
+	int titleHeight = titleFontSize;
+	int metadataY = lineY + titleHeight + lineGap;
+	if (showDescription)
+	{
+		lineY = rect.y + CardVerticalInset;
+		titleHeight = stackedDescription
+			? descriptionButton->rect.y - lineY - 2 : rect.h - CardVerticalInset * 2;
+		metadataY = descriptionButton->rect.y + (descriptionButton->rect.h - authorVersionFontSize) / 2;
+	}
 
 	titleLabel->visible = true;
 	titleLabel->fontSize = titleFontSize;
 	titleLabel->color = titleColor;
-	titleLabel->rect = { contentX, lineY, titleWidth, titleFontSize };
-	lineY += titleFontSize + lineGap;
+	titleLabel->autoNextLine = shortDescriptionCard;
+	titleLabel->rect = { contentX, lineY, titleWidth, titleHeight };
 
 	authorVersionLabel->visible = showAuthorVersion;
 	if (showAuthorVersion)
@@ -317,7 +331,7 @@ void ResourcePackCard::updateTextLayout(bool hovered, bool usingFrameImage)
 		authorVersionLabel->fontSize = authorVersionFontSize;
 		authorVersionLabel->color = authorVersionColor;
 		authorVersionLabel->rect =
-			{ contentX, lineY, contentWidth, authorVersionFontSize };
+			{ contentX, metadataY, std::max(1, metadataRight - contentX), authorVersionFontSize };
 	}
 }
 

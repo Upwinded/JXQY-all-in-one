@@ -26,6 +26,8 @@ class Element : public std::enable_shared_from_this<Element>
 	friend class GameplayAutomationSession;
 #endif
 	friend class CoreLifecycleTestAccess;
+	friend class MovementSpatialRuntimeTestAccess;
+	friend class SpatialCoverageTestAccess;
 	friend class GamepadEssentialUITestAccess;
 	friend class GamepadRPGMenuActionsTestAccess;
 	friend class GamepadWorldRuntimeTestAccess;
@@ -118,6 +120,8 @@ protected:
 	bool stopForApplicationQuit();
 private:
 	Timer timer;						//计时器
+	// Inherited by children before any per-object GameElement time scaling.
+	UTime frameTimeForChildren = 0;
 public:
 
 	unsigned char getPriority() const { return priority; }

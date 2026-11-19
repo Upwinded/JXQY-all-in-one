@@ -103,6 +103,18 @@ bool ResourceManifest::loadFromFile(const std::string& relativePath)
 }
 #endif
 
+const char* defeatedNpcExperienceModeToString(DefeatedNpcExperienceMode mode)
+{
+	switch (mode)
+	{
+	case DefeatedNpcExperienceMode::StoredExperience: return "StoredExperience";
+	case DefeatedNpcExperienceMode::LevelProductWithBonus: return "LevelProductWithBonus";
+	case DefeatedNpcExperienceMode::MoonShadowLevelDifference: return "MoonShadowLevelDifference";
+	case DefeatedNpcExperienceMode::NewSwordLevelDifference: return "NewSwordLevelDifference";
+	}
+	return "";
+}
+
 bool ResourceManifest::loadFromBuffer(const char* data, int len)
 {
 	if (data == nullptr || len <= 0)
@@ -128,25 +140,22 @@ bool ResourceManifest::loadFromBuffer(const char* data, int len)
 	}
 	useWav = ini.getBoolean("Game", "UseWav", useWav);
 
-	defeatedNpcExperienceModeDefined =
-		hasIniKey(ini, "Experience", "DefeatedNpcExperienceMode");
-	if (defeatedNpcExperienceModeDefined)
+	defeatedNpcExperienceModeDefined = false;
+	const std::string experienceMode = toLowerAscii(trimAscii(
+		ini.get("Experience", "DefeatedNpcExperienceMode", "")));
+	if (!experienceMode.empty())
 	{
-		const std::string mode = toLowerAscii(trimAscii(
-			ini.get("Experience", "DefeatedNpcExperienceMode", "")));
-		if (mode == "storedexperience")
+		for (const auto mode : { DefeatedNpcExperienceMode::StoredExperience,
+			DefeatedNpcExperienceMode::LevelProductWithBonus,
+			DefeatedNpcExperienceMode::MoonShadowLevelDifference,
+			DefeatedNpcExperienceMode::NewSwordLevelDifference })
 		{
-			defeatedNpcExperienceMode =
-				DefeatedNpcExperienceMode::StoredExperience;
-		}
-		else if (mode == "levelproductwithbonus")
-		{
-			defeatedNpcExperienceMode =
-				DefeatedNpcExperienceMode::LevelProductWithBonus;
-		}
-		else
-		{
-			defeatedNpcExperienceModeDefined = false;
+			if (experienceMode == toLowerAscii(defeatedNpcExperienceModeToString(mode)))
+			{
+				defeatedNpcExperienceMode = mode;
+				defeatedNpcExperienceModeDefined = true;
+				break;
+			}
 		}
 	}
 
@@ -170,6 +179,12 @@ bool ResourceManifest::loadFromBuffer(const char* data, int len)
 			levelUpThresholdModeDefined = false;
 		}
 	}
+
+	const long openingPlayer = ini.getInteger("OpeningGrowth", "PlayerIndex", -1);
+	const long openingLevel = ini.getInteger("OpeningGrowth", "Level", 0);
+	openingGrowthPlayerIndex = openingPlayer >= 0 && openingPlayer <= INT_MAX ? static_cast<int>(openingPlayer) : -1;
+	openingGrowthLevel = openingLevel > 0 && openingLevel <= INT_MAX ? static_cast<int>(openingLevel) : 0;
+	openingGrowthLevelFile = trimAscii(ini.get("OpeningGrowth", "LevelFile", ""));
 
 	partnerFollowRadiusDefined =
 		hasIniKey(ini, "Gameplay", "PartnerFollowRadius");

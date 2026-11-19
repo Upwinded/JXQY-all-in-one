@@ -28,9 +28,9 @@ public:
 	std::vector<std::shared_ptr<ImageContainer>> playerNameImages;
 	std::vector<std::shared_ptr<Button>> playerNameButtons;
 	bool openPartnerByCharacterIndex(int index);
-	bool selectPartner(const std::shared_ptr<NPC>& partner);
-	bool cycleCharacter();
-	void updateCharacterSelector(TextButton& button) const;
+	bool selectPartner(const std::shared_ptr<NPC>& partner, bool equipmentOnly = true);
+	bool cycleCharacter(bool equipmentOnly = true);
+	void updateCharacterSelector(TextButton& button, bool equipmentOnly = true) const;
 	std::shared_ptr<TextButton> characterSelector;
 	std::shared_ptr<NPC> getSelectedPartner() const;
 	bool equipOnSelectedPartner(int goodsIndex, int partIndex);
@@ -62,6 +62,7 @@ public:
 	int getPartIndex(const std::string & part);
 
 private:
+	bool canSelectCharacter(const std::shared_ptr<NPC>& partner, bool equipmentOnly) const;
 	const MagicInfo* displayedMagicInfo(int index) const;
 	std::weak_ptr<NPC> selectedPartner;
 	bool showingPartner = false;
@@ -80,7 +81,8 @@ private:
 	void updateAttributes();
 	std::vector<std::string> magicDisplayIniFile;
 	std::vector<std::string> newSwordPartnerNames;
-	int loadedPanelIndex = -1;
+	_shared_imp defaultPanelImage;
+	int loadedPanelIndex = -2;
 	SlotInteractionController equipmentSlotController;
 	SlotInteractionController magicSlotController;
 	ControllerPaneRouter controllerPaneRouter{

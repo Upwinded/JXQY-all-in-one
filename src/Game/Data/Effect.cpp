@@ -21,6 +21,12 @@ namespace
 {
 constexpr UTime SelfMagicFrameMilliseconds = 10;
 
+bool isRegisteredDisplacementEffect(const NPC& npc, const Effect& effect)
+{
+	return std::any_of(npc.displacementEffects.begin(), npc.displacementEffects.end(),
+		[&](const auto& item) { return item.lock().get() == &effect; });
+}
+
 bool isProjectilePathBlockedByWall(const Effect& effect)
 {
 	return !effect.canPassThroughWall()
@@ -620,6 +626,10 @@ UTime Effect::getFlyinUTime()
 	}
 	else if (magic.level[level].lifeFrame <= 0)
 	{
+		if (magic.flyImage == nullptr && getMoveKind() == mmkRegion)
+		{
+			return static_cast<UTime>(EFFECT_FRAME_TIME);
+		}
 		return getFlyingImageTime();
 	}
 	else
@@ -672,6 +682,7 @@ void Effect::initParam()
 	flightClock = {};
 	waitTimingMode = MagicTimingMode::FixedMilliseconds;
 	flightClockExpired = false;
+	flightExpirationPending = false;
 	waitFramesRemaining = -1.0;
 	magic.applyRuntimeLevel(level);
 	fileName = magic.iniName;
@@ -721,13 +732,18 @@ void Effect::attachCarryUser(std::shared_ptr<NPC> npc)
 	}
 
 	clearCarryUser();
+	npc->cancelPlannedMovement();
+	if (!isRegisteredDisplacementEffect(*npc, *this))
+	{
+		npc->cancelExternalDisplacement();
+	}
 	carriedUser = npc;
 	carryUserActive = true;
+	npc->registerDisplacementEffect(std::dynamic_pointer_cast<Effect>(getMySharedPtr()));
 	if (magic.hideUserWhenCarry > 0)
 	{
 		npc->setHiddenByCarryMagic(std::dynamic_pointer_cast<Effect>(getMySharedPtr()));
 	}
-	npc->stopMovement();
 	updateCarryUserPosition();
 	if (carryUserActive && magic.carryUser == 4)
 	{
@@ -738,12 +754,13 @@ void Effect::attachCarryUser(std::shared_ptr<NPC> npc)
 void Effect::clearCarryUser()
 {
 	auto npc = carriedUser.lock();
+	carriedUser.reset();
+	carryUserActive = false;
 	if (npc != nullptr)
 	{
 		npc->clearHiddenByCarryMagic(this);
+		releaseDisplacementLink(npc);
 	}
-	carriedUser.reset();
-	carryUserActive = false;
 }
 
 bool Effect::beginSummon(Point summonPosition)
@@ -941,6 +958,11 @@ void Effect::attachNPCToEffect(std::shared_ptr<NPC> npc, bool preserveOffset, bo
 	{
 		return;
 	}
+	npc->cancelPlannedMovement();
+	if (!isRegisteredDisplacementEffect(*npc, *this))
+	{
+		npc->cancelExternalDisplacement();
+	}
 
 	AttachedNPC item;
 	item.npc = npc;
@@ -955,13 +977,51 @@ void Effect::attachNPCToEffect(std::shared_ptr<NPC> npc, bool preserveOffset, bo
 		item.offsetDelta = { npcOffset.x - offset.x, npcOffset.y - offset.y };
 	}
 	attachedNPCs.push_back(item);
-	npc->stopMovement();
+	npc->registerDisplacementEffect(std::dynamic_pointer_cast<Effect>(getMySharedPtr()));
 }
 
 void Effect::clearAttachedNPCs()
 {
+	auto previousSticky = stickyTarget.lock();
+	auto previousAttachments = std::move(attachedNPCs);
 	stickyTarget.reset();
 	attachedNPCs.clear();
+	releaseDisplacementLink(previousSticky);
+	for (const auto& item : previousAttachments) releaseDisplacementLink(item.npc.lock());
+}
+
+bool Effect::controlsDisplacementOf(const NPC& npc) const
+{
+	if (carryUserActive && carriedUser.lock().get() == &npc) return true;
+	if (stickyTarget.lock().get() == &npc) return true;
+	if (getMoveKind() == mmkTransport && !transportFinished && user.lock().get() == &npc) return true;
+	return std::any_of(attachedNPCs.begin(), attachedNPCs.end(),
+		[&](const AttachedNPC& item) { return item.npc.lock().get() == &npc; });
+}
+
+void Effect::releaseDisplacementLink(const std::shared_ptr<NPC>& npc)
+{
+	if (npc && !controlsDisplacementOf(*npc)) npc->unregisterDisplacementEffect(*this);
+}
+
+void Effect::detachDisplacementFrom(NPC& npc)
+{
+	if (carriedUser.lock().get() == &npc)
+	{
+		carriedUser.reset();
+		carryUserActive = false;
+		npc.clearHiddenByCarryMagic(this);
+	}
+	if (stickyTarget.lock().get() == &npc) stickyTarget.reset();
+	attachedNPCs.erase(std::remove_if(attachedNPCs.begin(), attachedNPCs.end(),
+		[&](const AttachedNPC& item) { return item.npc.expired() || item.npc.lock().get() == &npc; }), attachedNPCs.end());
+	if (getMoveKind() == mmkTransport && user.lock().get() == &npc)
+	{
+		transportFinished = true;
+		result |= erLifeExhaust;
+		npc.clearTransportEffect(this);
+	}
+	npc.unregisterDisplacementEffect(*this);
 }
 
 Point Effect::findBallFallbackPosition(Point preferredPosition) const
@@ -1007,6 +1067,7 @@ void Effect::updateAttachedNPCs()
 		if (sticky == nullptr || sticky->nowAction == acDeath || sticky->nowAction == acHide)
 		{
 			stickyTarget.reset();
+			releaseDisplacementLink(sticky);
 		}
 		return;
 	}
@@ -1025,9 +1086,11 @@ void Effect::updateAttachedNPCs()
 	for (auto& item : attachedNPCs)
 	{
 		auto npc = item.npc.lock();
-		if (npc == nullptr || npc->isDying() || npc->isHiding())
+		if (npc == nullptr || !npc->isSceneOwned() || npc->isDying() || npc->isHiding())
 		{
 			item.npc.reset();
+			if (stickyTarget.lock() == npc) stickyTarget.reset();
+			releaseDisplacementLink(npc);
 			continue;
 		}
 
@@ -1076,6 +1139,8 @@ void Effect::updateAttachedNPCs()
 			}
 			npc->setPosition(fallback, false);
 			item.npc.reset();
+			if (stickyTarget.lock() == npc) stickyTarget.reset();
+			releaseDisplacementLink(npc);
 			destroyEffect = true;
 			continue;
 		}
@@ -1098,6 +1163,7 @@ void Effect::updateAttachedNPCs()
 	if (sticky == nullptr || sticky->nowAction == acDeath || sticky->nowAction == acHide)
 	{
 		stickyTarget.reset();
+		releaseDisplacementLink(sticky);
 	}
 
 	if (destroyEffect && doing != ekExploding && doing != ekHiding)
@@ -1322,15 +1388,13 @@ void Effect::handleCarryUser4NeighborCollisions()
 				{
 					continue;
 				}
-				auto& tile = gm->map->dataMap.tile[tilePosition.y][tilePosition.x];
-				for (auto& candidate : tile.npcList)
-				{
-					collectCandidate(candidate);
-				}
-				for (auto& candidate : tile.stepNPCList)
-				{
-					collectCandidate(candidate);
-				}
+                const auto collect = [&](const auto& candidate)
+                {
+                    collectCandidate(candidate);
+                    return SpatialVisitControl::Continue;
+                };
+                gm->map->spatialIndex.visitNPCsAt(tilePosition, NPCSpatialCategory::Occupied, collect);
+                gm->map->spatialIndex.visitNPCsAt(tilePosition, NPCSpatialCategory::Reserved, collect);
 			}
 		}
 	}
@@ -1582,7 +1646,7 @@ void Effect::finishTransportEffect()
 	}
 	if (!NPCManager::isManagedEffectCaster(caster))
 	{
-		caster->clearTransportEffect(this);
+		clearTransportEffectState();
 		return;
 	}
 
@@ -1594,13 +1658,15 @@ void Effect::finishTransportEffect()
 		});
 		if (destination.has_value())
 		{
-			caster->setOffset({ 0.0f, 0.0f });
+			caster->cancelScriptMovement();
+			caster->cancelPlannedMovement();
+			if (gm->player) gm->player->clearQueuedActionFor(*caster);
 			caster->setPosition(*destination, false);
 			caster->setOffset({ 0.0f, 0.0f });
 		}
 	}
 
-	caster->clearTransportEffect(this);
+	clearTransportEffectState();
 }
 
 void Effect::clearTransportEffectState()
@@ -1610,9 +1676,11 @@ void Effect::clearTransportEffectState()
 		return;
 	}
 
+	transportFinished = true;
 	if (auto caster = std::dynamic_pointer_cast<NPC>(user.lock()))
 	{
 		caster->clearTransportEffect(this);
+		releaseDisplacementLink(caster);
 	}
 }
 
@@ -2427,26 +2495,39 @@ void Effect::calTime()
 
 void Effect::resetFlightClock()
 {
-	flightClock = {};
+	flightClock = makeFlightClock(magic, level);
 	flightClockExpired = false;
-	const int kind = getMoveKind();
+	flightExpirationPending = false;
+}
+
+MagicFlightClock Effect::makeFlightClock(const Magic& magic, int level)
+{
+	MagicFlightClock clock;
+	const auto& levelInfo = magic.level[level];
+	const int kind = levelInfo.moveKind;
 	if (gm == nullptr || kind == mmkThrow || kind == mmkFullScreen || kind == mmkSummon
-		|| kind == mmkTimeStop || magic.meteorMove > 0 || isSelfAnchoredMoveKind(kind))
+		|| magic.meteorMove > 0 || isSelfAnchoredMoveKind(kind))
 	{
-		return;
+		return clock;
 	}
-	flightClock.mode = gm->global.magicTimingMode;
-	flightClock.framesRemaining = std::max(0, magic.level[level].lifeFrame);
-	if (magic.level[level].lifeFrame <= 0 && magic.flyImage != nullptr)
+	clock.mode = gm->global.magicTimingMode;
+	clock.framesRemaining = std::max(0, levelInfo.lifeFrame);
+	if (levelInfo.lifeFrame <= 0 && magic.flyImage != nullptr)
 	{
-		flightClock.framesRemaining = static_cast<double>(ImageAnimationPlayback::calculateLayout(
+		clock.framesRemaining = static_cast<double>(ImageAnimationPlayback::calculateLayout(
 			magic.flyImage->frame.size(), magic.flyImage->directions).framesPerDirection);
 		// Sword2's zero-LifeFrame fallback remains one timed animation cycle.
-		if (flightClock.mode == MagicTimingMode::LogicFrames)
+		if (clock.mode == MagicTimingMode::LogicFrames)
 		{
-			flightClock.mode = MagicTimingMode::FixedMilliseconds;
+			clock.mode = MagicTimingMode::FixedMilliseconds;
 		}
 	}
+	else if (levelInfo.lifeFrame <= 0 && kind == mmkRegion)
+	{
+		// The original empty-image frame count is one collision-bearing logic step.
+		clock.framesRemaining = 1.0;
+	}
+	return clock;
 }
 
 bool Effect::flightLifetimeExpired() const
@@ -2916,6 +2997,31 @@ void Effect::finishMeteorArrivalWithoutCollision()
 	result = doing == ekHiding ? erLifeExhaust : erExplode;
 }
 
+void Effect::finishFlightExpiration()
+{
+	const int kind = getMoveKind();
+	const bool singleStep = magic.flyImage == nullptr && magic.level[level].lifeFrame <= 0
+		&& kind == mmkRegion;
+	if (!flightExpirationPending && !singleStep)
+	{
+		return;
+	}
+	flightExpirationPending = false;
+	if (doing != ekFlying)
+	{
+		return;
+	}
+	if (shouldExplodeWhenLifeFrameEnds())
+	{
+		beginExplode(position);
+	}
+	else
+	{
+		doing = ekHiding;
+	}
+	result = doing == ekHiding ? erLifeExhaust : erExplode;
+}
+
 void Effect::initRoundMove(int index)
 {
 	if (magic.roundMoveColockwise <= 0 && magic.roundMoveAnticlockwise <= 0)
@@ -3296,6 +3402,7 @@ void Effect::initFromIni(
 		&& ini->GetBoolean(section, "MeteorMoveActive", false);
 	meteorArrivalPending = !savedMeteorArrivalPendingText.empty()
 		&& ini->GetBoolean(section, "MeteorArrivalPending", false);
+	flightExpirationPending = ini->GetBoolean(section, "FlightExpirationPending", false);
 	meteorPath = std::move(savedMeteorPath);
 	if (meteorMoveActive && meteorPath.empty())
 	{
@@ -3477,6 +3584,7 @@ void Effect::saveToIni(
 	ini->SetBoolean(section, "MoveBackActive", moveBackActive);
 	ini->SetBoolean(section, "MeteorMoveActive", meteorMoveActive);
 	ini->SetBoolean(section, "MeteorArrivalPending", meteorArrivalPending);
+	ini->SetBoolean(section, "FlightExpirationPending", flightExpirationPending);
 	ini->SetInteger(section, "MeteorPathCount", static_cast<long>(meteorPath.size()));
 	for (size_t i = 0; i < meteorPath.size(); i++)
 	{
@@ -3550,6 +3658,12 @@ void Effect::saveToIni(
 
 void Effect::restoreRuntimeBindingsAfterLoad()
 {
+	auto self = std::dynamic_pointer_cast<Effect>(getMySharedPtr());
+	if (getMoveKind() == mmkTransport && !transportFinished && !(result & erLifeExhaust))
+	{
+		auto actor = std::dynamic_pointer_cast<NPC>(user.lock());
+		if (actor && actor->isSceneOwned()) actor->applyTransportEffect(self);
+	}
 	if (carryUserActive && magic.carryUser > 0)
 	{
 		auto npc = carriedUser.lock();
@@ -3560,7 +3674,8 @@ void Effect::restoreRuntimeBindingsAfterLoad()
 		}
 		else
 		{
-			npc->stopMovement();
+			npc->cancelPlannedMovement();
+			npc->registerDisplacementEffect(self);
 			npc->setPosition(position, false);
 			npc->setOffset(offset);
 			npc->direction = direction;
@@ -3579,12 +3694,17 @@ void Effect::restoreRuntimeBindingsAfterLoad()
 	{
 		if (auto npc = item.npc.lock())
 		{
-			npc->stopMovement();
+			npc->cancelPlannedMovement();
+			npc->registerDisplacementEffect(self);
 		}
+	}
+	if (auto npc = stickyTarget.lock())
+	{
+		npc->cancelPlannedMovement();
+		npc->registerDisplacementEffect(self);
 	}
 
 	auto shieldOwner = std::dynamic_pointer_cast<NPC>(user.lock());
-	auto self = std::dynamic_pointer_cast<Effect>(getMySharedPtr());
 	int effectLevel = clampMagicLevel(level);
 	bool activeSelfEffect = shieldOwner != nullptr
 		&& self != nullptr
@@ -3830,9 +3950,14 @@ _shared_image Effect::loadImage(int * x, int * y, EffectImageRotation* rotation)
 			|| kind == mmkCircle || kind == mmkHeartCircle || kind == mmkHelixCircle
 			|| kind == mmkSector || kind == mmkRandSector || kind == mmkMoveLine
 			|| kind == mmkFollow || kind == mmkThrow || kind == mmkVMove;
-		const auto* calibration = rotation != nullptr && movingFlight && speed > 0
-			&& !flyingDirection.is_zero() && magic.flyingImageDirectionCompensation
-			? IMP::prepareRotationCalibration(image) : nullptr;
+		const auto layout = image != nullptr
+			? ImageAnimationPlayback::calculateLayout(image->frame.size(), image->directions)
+			: ImageAnimationPlayback::Layout{};
+		const bool rotateFlight = rotation != nullptr && movingFlight && speed > 0
+			&& !flyingDirection.is_zero() && layout.directions > 1;
+		const auto* calibration = rotateFlight
+			&& magic.flyingImageDirectionCompensation == FlyingImageDirectionCompensationMode::Calibrated
+			? image->rotationCalibration.get() : nullptr;
 		int frameX = 0, frameY = 0;
 		auto texture = IMP::loadImageForDirection(image, imageDirection, time, &frameX, &frameY);
 		if (x != nullptr)
@@ -3843,16 +3968,29 @@ _shared_image Effect::loadImage(int * x, int * y, EffectImageRotation* rotation)
 		{
 			*y = frameY;
 		}
-		if (calibration != nullptr && imageDirection >= 0
+		constexpr double Pi = 3.14159265358979323846;
+		double imageAngle = 0.0;
+		if (rotateFlight && magic.flyingImageDirectionCompensation == FlyingImageDirectionCompensationMode::Simple)
+		{
+			const double nominalAngle = imageDirection * 2.0 * Pi / layout.directions;
+			imageAngle = std::atan2(MapXRatio * std::sin(nominalAngle), std::cos(nominalAngle));
+			int width = 0, height = 0;
+			engine->getImageSize(texture, width, height);
+			rotation->center = {width * 0.5f, height * 0.5f};
+		}
+		else if (calibration != nullptr && imageDirection >= 0
 			&& imageDirection < static_cast<int>(calibration->directionAngleOffsets.size()))
 		{
-			constexpr double Pi = 3.14159265358979323846;
-			const double imageAngle = imageDirection * 2.0 * Pi / calibration->directionAngleOffsets.size()
+			imageAngle = imageDirection * 2.0 * Pi / calibration->directionAngleOffsets.size()
 				+ calibration->directionAngleOffsets[imageDirection];
-			rotation->angle = static_cast<float>(std::remainder(
-				std::atan2(-screenDirection.x, screenDirection.y) - imageAngle, 2.0 * Pi));
 			rotation->center = {frameX + calibration->centerOffset.x, frameY + calibration->centerOffset.y};
 		}
+		else
+		{
+			return texture;
+		}
+		rotation->angle = static_cast<float>(std::remainder(
+			std::atan2(-screenDirection.x, screenDirection.y) - imageAngle, 2.0 * Pi));
 		return texture;
 	};
 	if (magic.level[level].moveKind == mmkSummon && !vanishing)
@@ -4122,6 +4260,10 @@ void Effect::onUpdate()
 				{
 					result = erNone;
 				}
+				else if (getMoveKind() == mmkRegion)
+				{
+					flightExpirationPending = true;
+				}
 				else if (shouldExplodeWhenLifeFrameEnds())
 				{
 					beginExplode(position);
@@ -4144,6 +4286,10 @@ void Effect::onUpdate()
 			if (logicRunning)
 			{
 				logicRunning = false;
+			}
+			else if (getMoveKind() == mmkRegion)
+			{
+				flightExpirationPending = true;
 			}
 			else
 			{
@@ -4228,9 +4374,13 @@ void Effect::onUpdate()
 				//passPath = gm->map->getPassPath(from, to, flyingDirection, dest);
 				passPath = getPassPath(from, fromOffset, to, toOffset);
 				updateMagicWhenNewPosition();
-				if (flightLifetimeExpired())
+				if (!meteorMoveActive && flightLifetimeExpired())
 				{
-					if (shouldExplodeWhenLifeFrameEnds())
+					if (getMoveKind() == mmkRegion)
+					{
+						flightExpirationPending = true;
+					}
+					else if (shouldExplodeWhenLifeFrameEnds())
 					{
 						beginExplode(position);
 						result = erExplode;
@@ -4246,6 +4396,10 @@ void Effect::onUpdate()
 						result = erLifeExhaust;
 					}
 				}
+			}
+			else if (getMoveKind() == mmkRegion)
+			{
+				flightExpirationPending = true;
 			}
 			else
 			{

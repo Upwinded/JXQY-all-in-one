@@ -26,6 +26,7 @@ private:
 	std::shared_ptr<Button> exitBtn = nullptr;
 	std::shared_ptr<Button> loadBtn = nullptr;
 	std::shared_ptr<Button> teamBtn = nullptr;
+	std::shared_ptr<Button> resourceListButton = nullptr;
 	std::shared_ptr<Weather> weather = nullptr;
 	std::shared_ptr<FadeMask> loadingFadeMask = nullptr;
 	std::shared_ptr<SystemNotice> systemNotice = nullptr;
@@ -46,6 +47,7 @@ private:
 	void openSavedGame();
 	void openTeamPage();
 	void exitApplication();
+	void returnToResourceSelect();
 	void showSceneFailureNotice(
 		const std::string& failureMessage,
 		int saveIndex,

@@ -23,9 +23,9 @@ struct Control
 	bool dynamicText;
 };
 
-inline const std::array<Control, 15>& controls()
+inline const std::array<Control, 16>& controls()
 {
-	static const std::array<Control, 15> values = {{
+	static const std::array<Control, 16> values = {{
 		{ "touchControlsButton", "FlatTextButton", u8"显示触控操作区：关", 16, 0xFFFFE7B0, false, true },
 		{ "cheatSettingsButton", "FlatTextButton", u8"作弊设置", 16, 0xFFFFE7B0, false, false },
 		{ "experienceMultiplierButton", "FlatTextButton", u8"经验×1", 16, 0xFFFFE7B0, false, true },
@@ -36,6 +36,7 @@ inline const std::array<Control, 15>& controls()
 		{ "cheatResultLabel", "Label", u8"作弊模式当前未开启", 16, 0xFFFFFFFF, true, true },
 		{ "cheatModeButton", "FlatTextButton", u8"作弊模式：关", 16, 0xFFFFE7B0, true, true },
 		{ "invincibilityButton", "FlatTextButton", u8"无敌模式：关", 16, 0xFFFFE7B0, true, true },
+		{ "runWithoutThewCostButton", "FlatTextButton", u8"跑步不消耗体力：关", 16, 0xFFFFE7B0, true, true },
 		{ "restoreResourcesButton", "FlatTextButton", u8"补满生命、内力、体力", 16, 0xFFFFE7B0, true, false },
 		{ "increaseMagicLevelButton", "FlatTextButton", u8"当前修炼武功提升一级", 16, 0xFFFFE7B0, true, false },
 		{ "increasePlayerLevelButton", "FlatTextButton", u8"主角提升一级", 16, 0xFFFFE7B0, true, false },
@@ -127,22 +128,124 @@ inline Rect cheatBounds(const Rect& window)
 	return { window.x + 8, window.y + 8, std::max(1, window.w - 16), std::max(1, window.h - 16) };
 }
 
-inline std::map<std::string, Geometry> cheat(const Rect& panel)
+inline std::map<std::string, Geometry> cheat(const Rect& panel,
+	const std::map<std::string, Geometry>& configured = {})
 {
 	std::map<std::string, Geometry> result;
-	constexpr int height = 32, gap = 4, titleHeight = 24, resultHeight = 26;
-	constexpr int contentHeight = titleHeight + 4 + resultHeight + 6 + 7 * height + 6 * gap;
+	constexpr int gap = 4, titleHeight = 24, resultHeight = 26;
+	constexpr int buttonCount = 8;
+	const int height = std::min(32, std::max(1,
+		(panel.h - 8 - titleHeight - 4 - resultHeight - 6 - (buttonCount - 1) * gap) / buttonCount));
+	const int contentHeight = titleHeight + 4 + resultHeight + 6 + buttonCount * height + (buttonCount - 1) * gap;
 	const int y = panel.y + std::max(4, (panel.h - contentHeight) / 2);
 	const int width = std::min(380, std::max(1, panel.w - 24));
 	const int x = panel.x + (panel.w - width) / 2;
 	result["cheatPanelTitle"].rectangle = { x, y, width, titleHeight };
 	result["cheatResultLabel"].rectangle = { x, y + titleHeight + 4, width, resultHeight };
 	int buttonY = y + titleHeight + 4 + resultHeight + 6;
+	std::vector<std::string> buttonNames;
 	for (const auto& control : controls())
 	{
 		if (!control.cheatPanel || std::string(control.type) != "FlatTextButton") continue;
+		buttonNames.emplace_back(control.name);
 		result[control.name].rectangle = { x, buttonY, width, height };
 		buttonY += height + gap;
+	}
+	for (const auto& entry : configured)
+	{
+		if (result.count(entry.first)) result[entry.first] = entry.second;
+	}
+	const auto intersects = [](const Rect& left, const Rect& right)
+	{
+		return left.w > 0 && left.h > 0 && right.w > 0 && right.h > 0
+			&& left.x < right.x + right.w && right.x < left.x + left.w
+			&& left.y < right.y + right.h && right.y < left.y + left.h;
+	};
+	const auto hasMixedOverlap = [&](const auto& geometry)
+	{
+		for (std::size_t first = 0; first < buttonNames.size(); ++first)
+		for (std::size_t second = first + 1; second < buttonNames.size(); ++second)
+		{
+			if ((!configured.count(buttonNames[first]) || !configured.count(buttonNames[second]))
+				&& intersects(geometry.at(buttonNames[first]).rectangle, geometry.at(buttonNames[second]).rectangle))
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+	if (configured.empty() || !hasMixedOverlap(result)) return result;
+
+	const Rect title = result.at("cheatPanelTitle").rectangle;
+	const Rect notice = result.at("cheatResultLabel").rectangle;
+	const int buttonsTop = std::max({ panel.y + 4, title.y + title.h + 4, notice.y + notice.h + 6 });
+	const int buttonsBottom = panel.y + panel.h - 4;
+	constexpr int preferredMinimumHeight = 24;
+	auto fitted = result;
+	bool anchorsFit = true;
+	// 先压缩固定按钮之间的自动行，保留旧页面已经保存的位置。
+	for (std::size_t index = 0; index < buttonNames.size();)
+	{
+		if (configured.count(buttonNames[index]))
+		{
+			++index;
+			continue;
+		}
+		const std::size_t begin = index;
+		while (index < buttonNames.size() && !configured.count(buttonNames[index])) ++index;
+		const Rect previous = begin > 0 ? fitted.at(buttonNames[begin - 1]).rectangle : Rect{};
+		const int top = begin > 0 ? previous.y + previous.h + gap : buttonsTop;
+		const int bottom = index < buttonNames.size() ? fitted.at(buttonNames[index]).rectangle.y - gap : buttonsBottom;
+		bool alreadyFits = true;
+		for (std::size_t row = begin; row < index; ++row)
+		{
+			const Rect rectangle = fitted.at(buttonNames[row]).rectangle;
+			alreadyFits = alreadyFits && rectangle.y >= top && rectangle.y + rectangle.h <= bottom;
+		}
+		if (alreadyFits) continue;
+		const int count = static_cast<int>(index - begin);
+		int firstY = std::max(top, fitted.at(buttonNames[begin]).rectangle.y);
+		int rowHeight = std::min(32, (bottom - firstY - (count - 1) * gap) / count);
+		if (rowHeight < preferredMinimumHeight)
+		{
+			firstY = top;
+			rowHeight = std::min(32, (bottom - firstY - (count - 1) * gap) / count);
+		}
+		if (rowHeight < preferredMinimumHeight)
+		{
+			anchorsFit = false;
+			break;
+		}
+		for (std::size_t row = begin; row < index; ++row)
+		{
+			auto& rectangle = fitted.at(buttonNames[row]).rectangle;
+			rectangle.y = firstY + static_cast<int>(row - begin) * (rowHeight + gap);
+			rectangle.h = rowHeight;
+		}
+	}
+	if (anchorsFit && !hasMixedOverlap(fitted)) return fitted;
+
+	// 旧整列没有空行时，在原按钮区域压紧八行；横向位置、宽度及样式保持。
+	int columnTop = buttonsBottom, columnBottom = buttonsTop;
+	for (const auto& name : buttonNames)
+	{
+		if (!configured.count(name)) continue;
+		const Rect rectangle = result.at(name).rectangle;
+		columnTop = std::min(columnTop, rectangle.y);
+		columnBottom = std::max(columnBottom, rectangle.y + rectangle.h);
+	}
+	const int minimumColumnHeight = buttonCount * preferredMinimumHeight + (buttonCount - 1) * gap;
+	if (columnTop < buttonsTop || columnBottom > buttonsBottom || columnBottom - columnTop < minimumColumnHeight)
+	{
+		columnTop = buttonsTop;
+		columnBottom = buttonsBottom;
+	}
+	const int compactHeight = std::max(1, std::min(32, (columnBottom - columnTop - (buttonCount - 1) * gap) / buttonCount));
+	for (std::size_t index = 0; index < buttonNames.size(); ++index)
+	{
+		auto& rectangle = result.at(buttonNames[index]).rectangle;
+		rectangle.y = columnTop + static_cast<int>(index) * (compactHeight + gap);
+		rectangle.h = compactHeight;
 	}
 	return result;
 }

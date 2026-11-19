@@ -255,7 +255,7 @@ _shared_image NPCActionStand::getActionImage(int* offsetx, int* offsety)
     const UTime elapsedTime = currentTime >= _npc->actionBeginTime
         ? currentTime - _npc->actionBeginTime
         : 0;
-    if (isFightActionAvailable(acStand, acAStand))
+    if (shouldDisplayFightAction(acStand, acAStand))
     {
         return IMP::loadImageForDirection(_npc->res.astand.imagePackage, _npc->direction,
             elapsedTime, offsetx, offsety);
@@ -277,7 +277,7 @@ _shared_image NPCActionStand::getActionShadow(int* offsetx, int* offsety)
     const UTime elapsedTime = currentTime >= _npc->actionBeginTime
         ? currentTime - _npc->actionBeginTime
         : 0;
-    if (isFightActionAvailable(acStand, acAStand))
+    if (shouldDisplayFightAction(acStand, acAStand))
     {
         return IMP::loadImageForDirection(_npc->res.astand.shadowPackage, _npc->direction,
             elapsedTime, offsetx, offsety);

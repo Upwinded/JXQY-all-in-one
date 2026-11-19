@@ -33,7 +33,7 @@ public:
     void playSound() override;
 
     // 获取当前占用的格子位置（用于地图数据管理）
-    std::vector<Point> getStepPositions() const override;
+    std::optional<Point> getReservedPosition() const override;
 
     // 重新设定移动目标，保持跑步状态但更新路径
     void retarget() override;

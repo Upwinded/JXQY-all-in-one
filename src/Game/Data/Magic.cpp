@@ -542,7 +542,7 @@ void Magic::reset()
 	icon = "";
 
 	flyingImage = "";
-	flyingImageDirectionCompensation = false;
+	flyingImageDirectionCompensation = FlyingImageDirectionCompensationMode::Disabled;
 	flyingSound = "";
 	vanishImage = "";
 	vanishSound = "";
@@ -793,7 +793,9 @@ void Magic::initFromIniWithContext(
 		image = ini.Get(section, "Image", "");
 		icon = ini.Get(section, "Icon", "");
 		flyingImage = ini.Get(section, "FlyingImage", "");
-		flyingImageDirectionCompensation = ini.GetInteger(section, "FlyingImageDirectionCompensation", 0) != 0;
+		const auto compensationMode = ini.GetInteger(section, "FlyingImageDirectionCompensation", 0);
+		flyingImageDirectionCompensation = compensationMode == 2 ? FlyingImageDirectionCompensationMode::Simple
+			: compensationMode != 0 ? FlyingImageDirectionCompensationMode::Calibrated : FlyingImageDirectionCompensationMode::Disabled;
 		flyingSound = ini.Get(section, "FlyingSound", "");
 		vanishImage = ini.Get(section, "VanishImage", "");
 		vanishSound = ini.Get(section, "VanishSound", "");
@@ -3879,6 +3881,16 @@ void Magic::loadRes()
 	actionImage = loadActionImage();
 	actionShadow = loadActionShadow();
 	useActionImage = loadUseActionImage();
+	if (flyingImageDirectionCompensation == FlyingImageDirectionCompensationMode::Calibrated)
+	{
+		IMP::prepareRotationCalibration(flyImage);
+		IMP::prepareRotationCalibration(leapImage);
+		if (std::any_of(std::begin(level), std::end(level),
+			[](const MagicLevel& data) { return data.moveKind == mmkThrow; }))
+		{
+			IMP::prepareRotationCalibration(explodeImage);
+		}
+	}
 }
 
 _shared_imp Magic::loadActionImage()

@@ -982,12 +982,19 @@ std::shared_ptr<NPC> EffectManager::captureCasterSnapshot(const std::shared_ptr<
 	{
 		return nullptr;
 	}
-	const auto referencesCaster = [&](const EffectCasterReference& reference)
+	const auto referencesCaster = [&](const auto& reference)
 	{
 		const auto user = std::dynamic_pointer_cast<NPC>(reference.lock());
 		return user != nullptr && (user == caster || user->getExperienceOwner() == caster);
 	};
-	const bool referenced = std::any_of(effectList.begin(), effectList.end(),
+	const auto physicalReference = [&](const std::shared_ptr<NPC>& actor)
+	{
+		return actor && (referencesCaster(actor->magicForcedMove.caster)
+			|| referencesCaster(actor->bounceCollisionLauncher));
+	};
+	const bool referenced = physicalReference(gm->player)
+		|| std::any_of(gm->npcManager->npcList.begin(), gm->npcManager->npcList.end(), physicalReference)
+		|| std::any_of(effectList.begin(), effectList.end(),
 		[&](const auto& effect) { return effect != nullptr && referencesCaster(effect->user); })
 		|| std::any_of(delayedMagicList.begin(), delayedMagicList.end(),
 			[&](const auto& info) { return referencesCaster(info.user); })
@@ -1033,6 +1040,27 @@ void EffectManager::replaceCasterReferences(const std::shared_ptr<GameElement>& 
 	{
 		replaceReference(info.user);
 	}
+	const auto replacePhysical = [&](const std::shared_ptr<NPC>& actor)
+	{
+		if (!actor) return;
+		const auto replace = [&](std::weak_ptr<GameElement>& reference, std::shared_ptr<GameElement>& retainedSnapshot)
+		{
+			auto user = std::dynamic_pointer_cast<NPC>(reference.lock());
+			if (reference.lock() == caster)
+			{
+				reference = replacement;
+				retainedSnapshot = replacement;
+			}
+			else if (user && user->getExperienceOwner() == caster)
+			{
+				user->summonExperienceOwner = std::dynamic_pointer_cast<NPC>(replacement);
+			}
+		};
+		replace(actor->magicForcedMove.caster, actor->magicForcedMove.retainedCasterSnapshot);
+		replace(actor->bounceCollisionLauncher, actor->bounceCollisionLauncherSnapshot);
+	};
+	replacePhysical(gm->player);
+	for (const auto& actor : gm->npcManager->npcList) replacePhysical(actor);
 }
 
 void EffectManager::onUpdate()

@@ -68,6 +68,7 @@ public:
 
     void exit() override {}
     std::vector<Point> getStepPositions() const override { return {}; }
+    std::optional<Point> getReservedPosition() const override { return std::nullopt; }
     _shared_image getActionImage(int* x, int* y) override
     {
         return IMP::loadImageForDirection(_npc->res.walk.imagePackage, _direction,
@@ -127,7 +128,8 @@ void NPCActionManager::forceChangeAction(NPCActionType type)
 
 bool NPCActionManager::beginOffsetWalk(PointEx destination, int direction)
 {
-    if (_npc->isDying() || _npc->isHiding() || !_npc->canDoAction(&_npc->res.walk)) return false;
+    if (_npc->isDying() || _npc->isHiding() || _npc->hasExternalDisplacement()
+        || !_npc->canDoAction(&_npc->res.walk)) return false;
     forceChangeAction(acStand);
     auto oldAction = _currentAction;
     if (oldAction) oldAction->exit();
@@ -174,6 +176,7 @@ void NPCActionManager::resetAction(NPCActionType type, bool scripted)
         _currentAction->scripted = scripted || resumingScriptedMove;
         _currentAction->enter();
     }
+    _npc->synchronizeSpatialFootprint();
 }
 
 void NPCActionManager::update(UTime frameTime)
@@ -201,6 +204,11 @@ std::vector<Point> NPCActionManager::getStepPositions() const
         return _currentAction->getStepPositions();
     }
     return {};
+}
+
+std::optional<Point> NPCActionManager::getReservedPosition() const
+{
+    return _currentAction ? _currentAction->getReservedPosition() : std::nullopt;
 }
 
 _shared_image NPCActionManager::getActionImage(int* offsetx, int* offsety)

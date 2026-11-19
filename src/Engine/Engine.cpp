@@ -542,7 +542,11 @@ bool Engine::isMultiThreadedMode() const
 
 int Engine::getRand(int max, int min)
 {
-	return EngineBase::getRand(max, min);
+	const int value = EngineBase::getRand(max, min);
+#ifdef JXQY_ENABLE_TEST_HOOKS
+	lastRandomDrawForTests = { min, max, value };
+#endif
+	return value;
 }
 
 UTime Engine::getTime()

@@ -7745,12 +7745,17 @@ bool ScriptAPI::loadGameAsync(int index)
 
 void ScriptAPI::setMapPos(int x, int y)
 {
-	gameManager->camera->followPlayer = false;
+	gameManager->camera->setFollowPlayer(false);
 	// Original scripts compose SetMapPos scenes for a 640x480 viewport.
 	// Keep that reference view centered instead of pinning it to the top-left
 	// corner when the current logical viewport is wider or taller.
-	gameManager->camera->position = { x + 5, y + 15 };
-	gameManager->camera->offset = { 0, 0 };
+	// The native origin is half a tile above/left of this tile's center.
+	gameManager->camera->position = { x, y };
+	gameManager->camera->offset =
+	{
+		(640.0f - TILE_WIDTH) / 2.0f,
+		(480.0f - TILE_HEIGHT) / 2.0f
+	};
 	gameManager->camera->clampToMapBounds();
 	gameManager->camera->differencePosition = { 0.0f, 0.0f };
 }
@@ -8517,6 +8522,10 @@ void ScriptAPI::setNPCPosition(const std::string& name, int x, int y)
 			npc->beginStand();
 			npc->setPosition(position);
 			npc->setOffset({ 0, 0 });
+			if (usesTrilogyNpcRuntime(gameManager->global.npcRuntimeProfile))
+			{
+				gameManager->camera->preserveViewForScriptPosition(npc);
+			}
 		}
 	}
 	else
@@ -8531,6 +8540,10 @@ void ScriptAPI::setNPCPosition(const std::string& name, int x, int y)
 			npc[i]->haveAsyncDest = false;
 			npc[i]->setPosition(position);
 			npc[i]->setOffset({ 0, 0 });
+			if (usesTrilogyNpcRuntime(gameManager->global.npcRuntimeProfile))
+			{
+				gameManager->camera->preserveViewForScriptPosition(npc[i]);
+			}
 		}
 	}
 }
@@ -9132,12 +9145,12 @@ void ScriptAPI::loadPlayer(int index)
 			"ScriptAPI: player snapshot load failed index=%d reason=%s\n",
 			index,
 			failureReason.c_str());
+		const std::string message = failureReason.empty()
+			? std::string(u8"玩家数据读取失败") : failureReason;
+		gameManager->script.reportCommandFailure(message);
 		if (gameManager->menu != nullptr)
 		{
-			gameManager->menu->showSystemNotice(
-				failureReason.empty()
-					? std::string(u8"玩家数据读取失败")
-					: failureReason);
+			gameManager->menu->showSystemNotice(message);
 		}
 	}
 }
@@ -9149,7 +9162,16 @@ void ScriptAPI::loadPlayer(const std::string& snapshotKey)
 
 void ScriptAPI::savePlayer(int index)
 {
-	gameManager->player->save(index);
+	if (!gameManager->player->save(index))
+	{
+		GameLog::write("ScriptAPI: player snapshot save failed index=%d\n", index);
+		const std::string message = u8"玩家数据保存失败";
+		gameManager->script.reportCommandFailure(message);
+		if (gameManager->menu != nullptr)
+		{
+			gameManager->menu->showSystemNotice(message);
+		}
+	}
 }
 
 void ScriptAPI::savePlayer(const std::string& snapshotKey)
@@ -9165,16 +9187,8 @@ void ScriptAPI::setPlayerPosition(int x, int y)
 		return;
 	}
 	Point position = keepCurrentPositionWhenLegacyWildcard(x, y, target->getPosition());
-	if (target == gameManager->player)
-	{
-		gameManager->player->forceBeginStand();
-		gameManager->player->setPosition(position, false);
-	}
-	else
-	{
-		target->beginStand();
-		target->setPosition(position);
-	}
+	target->relocateTo(position, target == gameManager->player
+		? NPCRelocationReason::ScriptPlayerPosition : NPCRelocationReason::ScriptNPCPosition);
 	target->setOffset({ 0, 0 });
 	target->haveAsyncDest = false;
 	finishScriptCharacterPositionChange(gameManager, target.get());
@@ -9193,16 +9207,8 @@ void ScriptAPI::setPlayerPosition(const std::string& name, int x, int y)
 	}
 	auto& target = targets.front();
 	Point position = keepCurrentPositionWhenLegacyWildcard(x, y, target->getPosition());
-	if (target == gameManager->player)
-	{
-		gameManager->player->forceBeginStand();
-		gameManager->player->setPosition(position, false);
-	}
-	else
-	{
-		target->beginStand();
-		target->setPosition(position);
-	}
+	target->relocateTo(position, target == gameManager->player
+		? NPCRelocationReason::ScriptPlayerPosition : NPCRelocationReason::ScriptNPCPosition);
 	target->haveAsyncDest = false;
 	target->setOffset({ 0, 0 });
 	finishScriptCharacterPositionChange(gameManager, target.get());
@@ -9215,7 +9221,7 @@ void ScriptAPI::setPlayerDir(int dir)
 
 void ScriptAPI::setPlayerScn(bool snapCamera)
 {
-	gameManager->camera->followPlayer = true;
+	gameManager->camera->setFollowPlayer();
 	auto target = getScriptPlayerKindCharacter(gameManager);
 	if (target != nullptr && target != gameManager->player)
 	{
@@ -9404,21 +9410,15 @@ void ScriptAPI::getMapState(int x, int y, const std::string& stateName, const st
 	}
 	else if (lowerName == "objectcount" || lowerName == "objcount")
 	{
-		value = inMap && y < static_cast<int>(map->dataMap.tile.size()) && x < static_cast<int>(map->dataMap.tile[y].size())
-			? static_cast<int>(map->dataMap.tile[y][x].objList.size())
-			: 0;
+		value = inMap ? static_cast<int>(map->spatialIndex.countObjectsAt(position)) : 0;
 	}
 	else if (lowerName == "npccount")
 	{
-		value = inMap && y < static_cast<int>(map->dataMap.tile.size()) && x < static_cast<int>(map->dataMap.tile[y].size())
-			? static_cast<int>(map->dataMap.tile[y][x].npcList.size())
-			: 0;
+		value = inMap ? static_cast<int>(map->spatialIndex.countNPCsAt(position, NPCSpatialCategory::Occupied)) : 0;
 	}
 	else if (lowerName == "stepnpccount")
 	{
-		value = inMap && y < static_cast<int>(map->dataMap.tile.size()) && x < static_cast<int>(map->dataMap.tile[y].size())
-			? static_cast<int>(map->dataMap.tile[y][x].stepNPCList.size())
-			: 0;
+		value = inMap ? static_cast<int>(map->spatialIndex.countNPCsAt(position, NPCSpatialCategory::Reserved)) : 0;
 	}
 	assign(varName, value);
 }
@@ -10059,7 +10059,7 @@ void ScriptAPI::getPlayerState(const std::string& stateName, const std::string& 
 	}
 	else if (normalizedStateName == "mapdatatilerows")
 	{
-		value = gameManager->map != nullptr ? static_cast<int>(gameManager->map->dataMap.tile.size()) : 0;
+		value = gameManager->map != nullptr ? gameManager->map->spatialIndex.height() : 0;
 	}
 	else if (normalizedStateName == "level")
 	{
@@ -10133,7 +10133,7 @@ void ScriptAPI::getPlayerState(const std::string& stateName, const std::string& 
 	}
 	else if (normalizedStateName == "canjump")
 	{
-		value = gameManager->player->canJump ? 1 : 0;
+		value = !gameManager->player->isJumpDisabled() ? 1 : 0;
 	}
 	else if (normalizedStateName == "canfight")
 	{
@@ -10887,33 +10887,49 @@ void ScriptAPI::closeWaterEffect()
 
 void ScriptAPI::watch(const std::string& name1, const std::string& name2, int watchType)
 {
-	auto npc1List = gameManager->npcManager->findNPC(name1);
-	auto npc2List = gameManager->npcManager->findNPC(name2);
-	if (npc1List.empty() || npc2List.empty()) return;
-
-	auto& npc1 = npc1List[0];
-	auto& npc2 = npc2List[0];
-
-	bool isC1 = false;
-	bool isC2 = false;
-	switch (watchType)
+	auto& npcManager = *gameManager->npcManager;
+	const auto secondCharacters = npcManager.findNPC(name2);
+	if (secondCharacters.empty())
 	{
-	case 0:
-		isC1 = true;
-		isC2 = true;
-		break;
-	case 1:
-		isC1 = true;
-		break;
+		if (lowerAscii(name2) != "allnpc")
+		{
+			return;
+		}
+		const auto speakers = findNamedScriptCharacters(gameManager, name1);
+		if (speakers.empty())
+		{
+			return;
+		}
+		const Point speakerPosition = speakers.front()->getPosition();
+		auto observers = npcManager.findNPC(speakerPosition, 0);
+		if (gameManager->player != nullptr)
+		{
+			observers.push_back(gameManager->player);
+		}
+		for (const auto& observer : observers)
+		{
+			if (observer->getPosition() != speakerPosition)
+			{
+				observer->direction = observer->getDirection(speakerPosition);
+			}
+		}
+		return;
 	}
 
-	if (isC1)
+	const auto firstCharacters = npcManager.findNPC(name1);
+	if (firstCharacters.empty())
 	{
-		npc1->direction = npc1->getDirection(npc2->getPosition());
+		return;
 	}
-	if (isC2)
+	const auto& first = firstCharacters.front();
+	const auto& second = secondCharacters.front();
+	if (watchType == 0 || watchType == 1)
 	{
-		npc2->direction = npc2->getDirection(npc1->getPosition());
+		first->direction = first->getDirection(second->getPosition());
+	}
+	if (watchType == 0)
+	{
+		second->direction = second->getDirection(first->getPosition());
 	}
 }
 
@@ -10968,7 +10984,7 @@ void ScriptAPI::setNpcMagicFile(const std::string& name, const std::string& file
 
 void ScriptAPI::setNpcMagicLevel(const std::string& name, const std::string& magicName, int level)
 {
-	if (gameManager->global.feature.restorePartnerAttributes
+	if (gameManager->global.feature.partnerCharacterSystem
 		&& updateCharacterMagic(name, magicName, std::clamp(level, 1, MAGIC_MAX_LEVEL))) return;
 	setNpcMagicFile(name, magicName);
 	setNpcMagicLevel(name, level);
@@ -11118,8 +11134,10 @@ void ScriptAPI::moveScreenEx(int x, int y, int speed)
 	}
 	Point position = keepCurrentPositionWhenLegacyWildcard(x, y, gameManager->camera->position);
 	ScopedScriptInputBlock inputBlock(gameManager);
-	gameManager->camera->flyToPosition(position.x, position.y, speed);
-	gameManager->camera->run();
+	if (gameManager->camera->flyToPosition(position.x, position.y, speed))
+	{
+		gameManager->camera->run();
+	}
 }
 
 void ScriptAPI::displayMessage(const std::string& text)
@@ -11129,7 +11147,7 @@ void ScriptAPI::displayMessage(const std::string& text)
 
 void ScriptAPI::disableMapScroll()
 {
-	gameManager->camera->followPlayer = false;
+	gameManager->camera->setFollowPlayer(false);
 }
 
 void ScriptAPI::enableMapScroll()
@@ -11286,7 +11304,9 @@ void ScriptAPI::playerChange(int index)
 {
 	if (!gameManager->partnerManager.saveCharacterSnapshots())
 	{
-		gameManager->showMessage("伙伴资料保存失败，无法切换角色");
+		const std::string message = u8"伙伴资料保存失败，无法切换角色";
+		gameManager->script.reportCommandFailure(message);
+		gameManager->showMessage(message);
 		return;
 	}
 	const int previousIndex =
@@ -11305,6 +11325,7 @@ void ScriptAPI::playerChange(int index)
 	{
 		GameLog::write(
 			"ScriptAPI: player change rejected because the current character snapshot could not be saved\n");
+		gameManager->script.reportCommandFailure(u8"切换角色失败：当前角色数据无法安全保存");
 		if (gameManager->menu != nullptr)
 		{
 			gameManager->menu->showSystemNotice(
@@ -11323,6 +11344,7 @@ void ScriptAPI::playerChange(int index)
 	bool loaded = gameManager->player->load(
 		index,
 		&failureReason);
+	const bool playerReplaced = loaded;
 	if (loaded)
 	{
 		loaded = gameManager->magicManager.load(
@@ -11338,29 +11360,28 @@ void ScriptAPI::playerChange(int index)
 	if (!loaded)
 	{
 		std::string ignoredRollbackReason;
-		bool rollbackSucceeded = gameManager->player->load(
-			previousIndex,
-			&ignoredRollbackReason);
-		gameManager->magicManager = previousMagicManager;
-		rollbackSucceeded = gameManager->goodsManager.load(
-			previousIndex,
-			&ignoredRollbackReason) && rollbackSucceeded;
-		// Player::load cancels temporary forms; keep the restored list in sync.
-		gameManager->magicManager.stopReplaceMagicList();
+		bool rollbackSucceeded = true;
+		if (playerReplaced)
+		{
+			rollbackSucceeded = gameManager->player->load(previousIndex, &ignoredRollbackReason);
+			gameManager->magicManager = previousMagicManager;
+			rollbackSucceeded = gameManager->goodsManager.load(previousIndex, &ignoredRollbackReason) && rollbackSucceeded;
+			gameManager->magicManager.stopReplaceMagicList();
+		}
 		GameLog::write(
 			"ScriptAPI: player change rejected index=%d reason=%s rollback=%d\n",
 			index,
 			failureReason.c_str(),
 			rollbackSucceeded ? 1 : 0);
+		const std::string message = !rollbackSucceeded
+			? std::string(u8"切换角色失败，且恢复原角色数据失败")
+			: failureReason.empty()
+				? std::string(u8"切换角色失败：玩家数据无法读取")
+				: std::string(u8"切换角色失败：") + failureReason;
+		gameManager->script.reportCommandFailure(message);
 		if (gameManager->menu != nullptr)
 		{
-			gameManager->menu->showSystemNotice(
-				!rollbackSucceeded
-					? std::string(u8"切换角色失败，且恢复原角色数据失败")
-					: failureReason.empty()
-					? std::string(u8"切换角色失败：玩家数据无法读取")
-					: std::string(u8"切换角色失败：") +
-						failureReason);
+			gameManager->menu->showSystemNotice(message);
 		}
 		return;
 	}
@@ -12138,10 +12159,7 @@ bool ScriptAPI::setEditorRunPlayerPositionAndCamera(
 		return false;
 	}
 
-	gameManager->player->forceBeginStand();
-	gameManager->player->setPosition(position, false);
-	gameManager->player->setOffset({ 0, 0 });
-	gameManager->player->haveAsyncDest = false;
+	gameManager->player->relocateTo(position, NPCRelocationReason::EditorStart);
 	gameManager->player->visible = true;
 	gameManager->npcManager->setPartnerPos(
 		position.x,

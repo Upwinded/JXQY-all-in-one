@@ -89,6 +89,8 @@
 		8DCE5C062AC41A3E00BBCF22 /* ToolTip.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8DCE5B5B2AC41A3D00BBCF22 /* ToolTip.cpp */; };
 		8DCE5C072AC41A3E00BBCF22 /* Option.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8DCE5B5F2AC41A3D00BBCF22 /* Option.cpp */; };
 		8DCE5C082AC41A3E00BBCF22 /* Option.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8DCE5B5F2AC41A3D00BBCF22 /* Option.cpp */; };
+		A12500010000000000000001 /* OptionMoreSettings.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A12500010000000000000003 /* OptionMoreSettings.cpp */; };
+		A12500010000000000000002 /* OptionMoreSettings.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A12500010000000000000003 /* OptionMoreSettings.cpp */; };
 		8DCE5C092AC41A3E00BBCF22 /* ColumnMenu.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8DCE5B612AC41A3D00BBCF22 /* ColumnMenu.cpp */; };
 		8DCE5C0A2AC41A3E00BBCF22 /* ColumnMenu.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8DCE5B612AC41A3D00BBCF22 /* ColumnMenu.cpp */; };
 		8DCE5C0B2AC41A3E00BBCF22 /* JoystickPanel.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8DCE5B622AC41A3D00BBCF22 /* JoystickPanel.cpp */; };
@@ -511,6 +513,8 @@
 		7FB66E695E53B572D9E06128 /* PaperMenu.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 77F0D410CD7727109F591B91 /* PaperMenu.cpp */; };
 		5472124EE4E2C3DD98E86BD7 /* SkillTreeMenu.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 52082DB959A6191D75D4ED86 /* SkillTreeMenu.cpp */; };
 		FD9447D901E3B62D4246C9A4 /* SkillTreeMenu.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 52082DB959A6191D75D4ED86 /* SkillTreeMenu.cpp */; };
+		DA1100102026111000000004 /* MapSpatialIndex.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DA1100102026111000000001 /* MapSpatialIndex.cpp */; };
+		DA1100102026111000000005 /* MapSpatialIndex.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DA1100102026111000000001 /* MapSpatialIndex.cpp */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -653,6 +657,7 @@
 		8DCE5B5D2AC41A3D00BBCF22 /* Option.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = Option.h; sourceTree = "<group>"; };
 		8DCE5B5E2AC41A3D00BBCF22 /* SaveLoad.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = SaveLoad.h; sourceTree = "<group>"; };
 		8DCE5B5F2AC41A3D00BBCF22 /* Option.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = Option.cpp; sourceTree = "<group>"; };
+		A12500010000000000000003 /* OptionMoreSettings.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = OptionMoreSettings.cpp; sourceTree = "<group>"; };
 		8DCE5B602AC41A3D00BBCF22 /* EquipMenu.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = EquipMenu.h; sourceTree = "<group>"; };
 		8DCE5B612AC41A3D00BBCF22 /* ColumnMenu.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = ColumnMenu.cpp; sourceTree = "<group>"; };
 		8DCE5B622AC41A3D00BBCF22 /* JoystickPanel.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = JoystickPanel.cpp; sourceTree = "<group>"; };
@@ -1050,6 +1055,9 @@
 		0B6988B8E8C7C4D67DE54F0D /* PaperMenu.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = PaperMenu.h; sourceTree = "<group>"; };
 		52082DB959A6191D75D4ED86 /* SkillTreeMenu.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = SkillTreeMenu.cpp; sourceTree = "<group>"; };
 		4C94257C409BEE59AF1C0ABB /* SkillTreeMenu.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SkillTreeMenu.h; sourceTree = "<group>"; };
+		DA1100102026111000000001 /* MapSpatialIndex.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = MapSpatialIndex.cpp; sourceTree = "<group>"; };
+		DA1100102026111000000002 /* MapSpatialIndex.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MapSpatialIndex.h; sourceTree = "<group>"; };
+		DA1100102026111000000003 /* SpatialOccupancy.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SpatialOccupancy.h; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1395,6 +1403,7 @@
 				8DCE5B5D2AC41A3D00BBCF22 /* Option.h */,
 				8DCE5B5E2AC41A3D00BBCF22 /* SaveLoad.h */,
 				8DCE5B5F2AC41A3D00BBCF22 /* Option.cpp */,
+				A12500010000000000000003 /* OptionMoreSettings.cpp */,
 				8DCE5B602AC41A3D00BBCF22 /* EquipMenu.h */,
 				8DCE5B612AC41A3D00BBCF22 /* ColumnMenu.cpp */,
 				8DCE5B622AC41A3D00BBCF22 /* JoystickPanel.cpp */,
@@ -1509,6 +1518,9 @@
 				8DCE5B962AC41A3D00BBCF22 /* Goods.cpp */,
 				8DCE5B972AC41A3D00BBCF22 /* PartnerManager.cpp */,
 				8DCE5B982AC41A3D00BBCF22 /* Map.cpp */,
+				DA1100102026111000000003 /* SpatialOccupancy.h */,
+				DA1100102026111000000002 /* MapSpatialIndex.h */,
+				DA1100102026111000000001 /* MapSpatialIndex.cpp */,
 				8DCE5B992AC41A3D00BBCF22 /* NPCManager.cpp */,
 				8DCE5B9A2AC41A3D00BBCF22 /* CollisionDetector.cpp */,
 				8DCE5B9B2AC41A3D00BBCF22 /* Object.h */,
@@ -2086,9 +2098,11 @@
 				8DCE5C452AC41A3E00BBCF22 /* GoodsManager.cpp in Sources */,
 				8DCE5C212AC41A3E00BBCF22 /* Title.cpp in Sources */,
 				8DCE5C072AC41A3E00BBCF22 /* Option.cpp in Sources */,
+				A12500010000000000000001 /* OptionMoreSettings.cpp in Sources */,
 				8DCE5BB72AC41A3D00BBCF22 /* log.cpp in Sources */,
 				DC9FE5D22E4CAFF70099790F /* minilzo.c in Sources */,
 				8DCE5C3B2AC41A3E00BBCF22 /* Map.cpp in Sources */,
+				DA1100102026111000000004 /* MapSpatialIndex.cpp in Sources */,
 				8DCE5C312AC41A3E00BBCF22 /* Object.cpp in Sources */,
 				8DCE5C2B2AC41A3E00BBCF22 /* Camera.cpp in Sources */,
 				8DCE5BE72AC41A3D00BBCF22 /* ImageContainer.cpp in Sources */,
@@ -2318,9 +2332,11 @@
 				8DCE5C462AC41A3E00BBCF22 /* GoodsManager.cpp in Sources */,
 				8DCE5C222AC41A3E00BBCF22 /* Title.cpp in Sources */,
 				8DCE5C082AC41A3E00BBCF22 /* Option.cpp in Sources */,
+				A12500010000000000000002 /* OptionMoreSettings.cpp in Sources */,
 				8DCE5BB82AC41A3D00BBCF22 /* log.cpp in Sources */,
 				DC9FE5D42E4CAFF70099790F /* minilzo.c in Sources */,
 				8DCE5C3C2AC41A3E00BBCF22 /* Map.cpp in Sources */,
+				DA1100102026111000000005 /* MapSpatialIndex.cpp in Sources */,
 				8DCE5C322AC41A3E00BBCF22 /* Object.cpp in Sources */,
 				8DCE5C2C2AC41A3E00BBCF22 /* Camera.cpp in Sources */,
 				8DCE5BE82AC41A3D00BBCF22 /* ImageContainer.cpp in Sources */,
@@ -2635,7 +2651,7 @@
 				CLANG_ENABLE_CPP_STATIC_DESTRUCTORS = YES;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1.2.4;
+				CURRENT_PROJECT_VERSION = 1.2.5;
 				DEVELOPMENT_TEAM = 8G5399D42G;
 				ENABLE_APP_SANDBOX = NO;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -2668,7 +2684,7 @@
 					"@executable_path/Frameworks",
 				);
 				LINK_WITH_STANDARD_LIBRARIES = YES;
-				MARKETING_VERSION = 1.2.4;
+				MARKETING_VERSION = 1.2.5;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.upwinded.jxqy-all-in-one";
 				PRODUCT_NAME = "jxqy-all-in-one";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -2691,7 +2707,7 @@
 				CLANG_ENABLE_CPP_STATIC_DESTRUCTORS = YES;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1.2.4;
+				CURRENT_PROJECT_VERSION = 1.2.5;
 				DEVELOPMENT_TEAM = 8G5399D42G;
 				ENABLE_APP_SANDBOX = NO;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -2724,7 +2740,7 @@
 					"@executable_path/Frameworks",
 				);
 				LINK_WITH_STANDARD_LIBRARIES = YES;
-				MARKETING_VERSION = 1.2.4;
+				MARKETING_VERSION = 1.2.5;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.upwinded.jxqy-all-in-one";
 				PRODUCT_NAME = "jxqy-all-in-one";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -2750,7 +2766,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1.2.4;
+				CURRENT_PROJECT_VERSION = 1.2.5;
 				DEVELOPMENT_TEAM = 8G5399D42G;
 				FRAMEWORK_SEARCH_PATHS = (
 					../../ThirdParty/devel/mac_ios/SDL,
@@ -2779,7 +2795,7 @@
 				);
 				MACH_O_TYPE = mh_execute;
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 1.2.4;
+				MARKETING_VERSION = 1.2.5;
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.upwinded.jxqy-all-in-one";
 				PRODUCT_NAME = "jxqy-all-in-one";
@@ -2806,7 +2822,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1.2.4;
+				CURRENT_PROJECT_VERSION = 1.2.5;
 				DEVELOPMENT_TEAM = 8G5399D42G;
 				ENABLE_HARDENED_RUNTIME = YES;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -2835,7 +2851,7 @@
 				);
 				MACH_O_TYPE = mh_execute;
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 1.2.4;
+				MARKETING_VERSION = 1.2.5;
 				ONLY_ACTIVE_ARCH = NO;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.upwinded.jxqy-all-in-one";
 				PRODUCT_NAME = "jxqy-all-in-one";

@@ -593,7 +593,7 @@ bool NPCManager::isManagedEffectCaster(const std::shared_ptr<GameElement>& actor
 	{
 		return true;
 	}
-	return gm->npcManager != nullptr && gm->npcManager->findNPCIndex(npc) >= 0;
+	return npc->isSceneOwned();
 }
 
 bool NPCManager::shouldPersistNPC(const std::shared_ptr<NPC>& npc)
@@ -844,16 +844,18 @@ void NPCManager::deleteNPCFromOtherPlace(std::shared_ptr<NPC> npc)
 	{
 		return;
 	}
-	if (gm->player != nullptr && gm->player->getControlledCharacter() == npc)
-	{
-		gm->player->endControlCharacter();
-	}
+	if (gm->player) gm->player->endControlCharacterFor(*npc);
 	clearCombatTargetIfEqual(npc);
 	if (gm->camera->followNPC.lock() == npc)
 	{
 		gm->camera->followNPC.reset();
 	}
+	npc->cancelEventWaits();
+	npc->cancelPlannedMovement();
+	npc->cancelExternalDisplacement();
 	npc->removeFromDataMap();
+	if (gm->map) gm->map->spatialIndex.unregisterNPC(*npc);
+	npc->sceneOwner = nullptr;
 	removeChild(npc);
 	tryCleanActionImageList();
 }
@@ -1218,7 +1220,7 @@ bool NPCManager::beginFallbackApproach(std::shared_ptr<NPC> npc, std::shared_ptr
 	{
 		return stopApproach(true);
 	}
-	int approachDistance = npc->getMaxAttackOptionDistance();
+	int approachDistance = npc->getAttackApproachDistance();
 	int chaseLimit = npc->visionRadius * 2;
 	if (approachDistance > chaseLimit)
 	{
@@ -1672,6 +1674,8 @@ void NPCManager::removeNPCOnlyFromList(std::shared_ptr<NPC> npc)
 		{
 			npcList.erase(npcList.begin() + i);
 			npc->removeFromDataMap();
+			if (gm->map) gm->map->spatialIndex.unregisterNPC(*npc);
+			npc->sceneOwner = nullptr;
 			removeChild(npc);
 			break;
 		}
@@ -1719,12 +1723,12 @@ void NPCManager::deleteNPC(int idx)
 	if (idx >= 0 && idx < (int)npcList.size())
 	{
 		auto npc = npcList[idx];
-		npcList.erase(npcList.begin() + idx);
 		if (npc != nullptr)
 		{
 			deleteNPCFromOtherPlace(npc);
 			npc = nullptr;
 		}
+		npcList.erase(npcList.begin() + idx);
 	}
 }
 
@@ -1785,24 +1789,27 @@ void NPCManager::addNPC(std::string iniName, int x, int y, int dir)
 	if (findNPC(npc)) npc->finishPartnerJoin();
 }
 
-void NPCManager::addNPC(std::shared_ptr<NPC> npc)
+void NPCManager::addNPC(std::shared_ptr<NPC> npc, bool preserveAction)
 {
 	if (npc == nullptr)
 	{
 		return;
 	}
+	if (npc == gm->player || npc->sceneOwner != nullptr) return;
 	if (npcList.size() >= static_cast<size_t>(NPCPersistence::MaximumRuntimeNpcCount))
 	{
 		GameLog::write("NPCManager: runtime NPC limit reached\n");
 		return;
 	}
 	addChild(npc);
-	npc->beginStand();
+	npc->sceneOwner = this;
+	if (!preserveAction) npc->beginStand();
 	npcList.push_back(npc);
+	if (gm->map) gm->map->spatialIndex.registerNPC(npc);
 	npc->updateVisibleByVariable();
 	if (npc->isVisibleByVariable && !npc->isHiding())
 	{
-		gm->map->addNPCToDataMap(npc->getPosition(), npc);
+		npc->addToDataMap();
 	}
 }
 
@@ -2321,6 +2328,9 @@ bool NPCManager::save(const std::string & fileName)
 		{
 			auto section = convert::formatString("NPC%03d", npcCount++);
 			npcList[i]->saveToIni(&ini, section);
+			const Point savedPosition = npcList[i]->positionForWorldSave();
+			ini.SetInteger(section, "MapX", savedPosition.x);
+			ini.SetInteger(section, "MapY", savedPosition.y);
 		}
 	}
 	ini.SetInteger("Head", "Count", npcCount);

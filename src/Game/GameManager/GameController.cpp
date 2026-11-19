@@ -6,6 +6,7 @@
 #include <cmath>
 #include "GameController.h"
 #include "GameManager.h"
+#include "../Config/Config.h"
 #include "../Menu/ControllerPromptPresenter.h"
 #include "../Menu/MinimapToggleButton.h"
 #include "../Menu/MapThumbnailMenu.h"
@@ -21,8 +22,13 @@ bool shouldUseFastInteractionRightScript(const NPC& npc)
 	return npc.scriptFile.empty() && !npc.scriptFileRight.empty();
 }
 
-NextDest resolveFastInteractionNPCDestinationKind(const NPC& npc)
+NextDest resolveFastInteractionNPCDestinationKind(const NPC& npc, const NPC& actionActor)
 {
+	if (!Config::showEnemyButtonsInCombat && actionActor.fightState.get() && npc.isEnemy()
+		&& npc.scriptFile.empty() && npc.scriptFileRight.empty())
+	{
+		return ndNone;
+	}
 	const bool rightOnlyScript =
 		shouldUseFastInteractionRightScript(npc);
 	return (npc.isEnemy() || npc.isNoneFighter()) && !rightOnlyScript
@@ -344,15 +350,8 @@ void GameController::handlePhysicalMovement(
 			continue;
 		}
 
-		bool actorAlreadyOccupiesStep = false;
-		for (const auto& stepNPC : gm->map->dataMap.tile[step.y][step.x].stepNPCList)
-		{
-			if (stepNPC == actionActor)
-			{
-				actorAlreadyOccupiesStep = true;
-				break;
-			}
-		}
+        const bool actorAlreadyOccupiesStep = actionActor != nullptr
+            && gm->map->spatialIndex.containsReservation(*actionActor, step);
 		if (actorAlreadyOccupiesStep)
 		{
 			break;
@@ -646,7 +645,9 @@ bool GameController::tryToggleLegacySit()
 	{
 		gm->player->beginSit();
 	}
-	if (gm->player->isSitting() == wasSitting)
+	const bool queuedSit = !wasSitting && gm->player->nextAction != nullptr
+		&& gm->player->nextAction->action == acSit;
+	if (gm->player->isSitting() == wasSitting && !queuedSit)
 	{
 		return false;
 	}
@@ -654,13 +655,13 @@ bool GameController::tryToggleLegacySit()
 	return true;
 }
 
-bool GameController::submitLegacyWorldAction(NextAction& action)
+bool GameController::submitLegacyWorldAction(NextAction& action, bool touchMovement)
 {
 	if (gm == nullptr || gm->player == nullptr)
 	{
 		return false;
 	}
-	if (!gm->player->addNextAction(action))
+	if (!(touchMovement ? gm->player->addTouchNextAction(action) : gm->player->addNextAction(action)))
 	{
 		return false;
 	}
@@ -678,6 +679,7 @@ void GameController::handleLegacyHeldMouseMovement(
 	}
 	if (!leftMousePressed
 		|| pointerInputOwnedByUI
+		|| (gm->player->nextAction != nullptr && gm->player->nextAction->action == acSit)
 		|| (gm->menu != nullptr && gm->menu->blocksWorldPointerInput()))
 	{
 		return;
@@ -787,6 +789,10 @@ void GameController::handleLegacyKeyboardMovement(
 	{
 		return;
 	}
+	if (gm->player->nextAction != nullptr && gm->player->nextAction->action == acSit)
+	{
+		return;
+	}
 
 	auto actionActor = gm->player->getActionActor();
 	Point destination = actionActor != nullptr
@@ -887,14 +893,7 @@ void GameController::dispatchPhysicalWorldAction(
 	case GameInput::InputAction::ToggleSit:
 		if (!gm->player->isControllingCharacter())
 		{
-			if (gm->player->isSitting())
-			{
-				gm->player->beginStand();
-			}
-			else
-			{
-				gm->player->beginSit();
-			}
+			tryToggleLegacySit();
 		}
 		break;
 	default:
@@ -1204,6 +1203,9 @@ void GameController::onChildCallBack(PElement child)
 			FastInteractionPressBinding& binding =
 				fastInteractionPressBindings[index];
 			binding = {};
+			const auto button = skillPanel->fastBtn[index];
+			binding.touchMovement = button && button->touchingDownID != TOUCH_MOUSEID
+				&& button->touchingDownID != TOUCH_UNTOUCHEDID;
 			if (gm->fastSelectingList.size()
 				> static_cast<std::size_t>(index))
 			{
@@ -1411,10 +1413,8 @@ void GameController::onChildCallBack(PElement child)
 								binding.destinationKind);
 							auto actionActor =
 								gm->player->getActionActor();
-							const Point actorPosition =
-								actionActor != nullptr
-									? actionActor->getPosition()
-									: gm->player->getPosition();
+							const NPC& actor = actionActor ? *actionActor : *gm->player;
+							const Point actorPosition = actor.getPosition();
 							bool valid = false;
 							if (act.destKind == ndTalk || act.destKind == ndAttack)
 							{
@@ -1433,7 +1433,7 @@ void GameController::onChildCallBack(PElement child)
 								{
 									valid =
 										resolveFastInteractionNPCDestinationKind(
-											*destNPC)
+											*destNPC, actor)
 											== act.destKind
 										&& shouldUseFastInteractionRightScript(
 											*destNPC)
@@ -1468,7 +1468,7 @@ void GameController::onChildCallBack(PElement child)
 							act.destGE = binding.target;
 							act.useRightScript =
 								binding.useRightScript;
-							submitLegacyWorldAction(act);
+							submitLegacyWorldAction(act, binding.touchMovement);
 						}
 					}
 					break;
@@ -1568,15 +1568,8 @@ void GameController::onEvent()
 			{
 				continue;
 			}
-			bool breakOut = false;
-			for (auto iter = gm->map->dataMap.tile[step.y][step.x].stepNPCList.begin(); iter != gm->map->dataMap.tile[step.y][step.x].stepNPCList.end(); iter++)
-			{
-				if ((*iter) == actionActor)
-				{
-                    breakOut = true;
-                    break;
-				}
-			}
+            const bool breakOut = actionActor != nullptr
+                && gm->map->spatialIndex.containsReservation(*actionActor, step);
             if (!breakOut && actionActor != nullptr && gm->map->canWalkDirectlyTo(actionActor->getPosition(), dirList[i]))
 			{
 				act.dest = step;
@@ -1608,7 +1601,8 @@ void GameController::onEvent()
 		gm->fastSelectingList.resize(0);
 		const int radius = FastInteractionTileDistance;
 		auto actionActor = gm->player->getActionActor();
-		Point playerPos = actionActor != nullptr ? actionActor->getPosition() : gm->player->getPosition();
+		const NPC& actor = actionActor ? *actionActor : *gm->player;
+		const Point playerPos = actor.getPosition();
 		auto tempObjList = gm->objectManager->findRadiusScriptViewObj(playerPos, radius);
 		for (int i = 0; i < tempObjList.size(); ++i)
 		{
@@ -1620,19 +1614,18 @@ void GameController::onEvent()
 			action.useRightScript = tempObjList[i]->shouldUseRightScriptForPrimaryInteraction();
 			gm->fastSelectingList.push_back(action);
 		}
-		auto tempNPCList = gm->npcManager->findRadiusFastSelectionNPC(playerPos, radius);
-		for (int i = 0; i < tempNPCList.size(); ++i)
+		for (const auto& npc : gm->npcManager->findRadiusFastSelectionNPC(playerPos, radius))
 		{
 			NextAction action;
-			action.destKind =
-				resolveFastInteractionNPCDestinationKind(*tempNPCList[i]);
-			action.destGE = tempNPCList[i];
-			// NPC::position 为 protected，必须使用 public getPosition() 访问。
-			action.dest = tempNPCList[i]->getPosition();
-			action.distance = gm->map->calDistance(playerPos, tempNPCList[i]->getPosition());
-			action.useRightScript =
-				shouldUseFastInteractionRightScript(*tempNPCList[i]);
-
+			action.destKind = resolveFastInteractionNPCDestinationKind(*npc, actor);
+			if (action.destKind == ndNone)
+			{
+				continue;
+			}
+			action.destGE = npc;
+			action.dest = npc->getPosition();
+			action.distance = gm->map->calDistance(playerPos, action.dest);
+			action.useRightScript = shouldUseFastInteractionRightScript(*npc);
 			gm->fastSelectingList.push_back(action);
 		}
 
@@ -2200,8 +2193,7 @@ bool GameController::onHandleEvent(AEvent & e)
 		if (actionActor != nullptr && actionActor->nowAction != acDeath && actionActor->nowAction != acHide)
 		{
 			NextAction act;
-			if (!player->isControllingCharacter() && !player->isRunDisabled()
-				&& player->canPayRunThewCost())
+			if (!player->isControllingCharacter() && !player->isRunDisabled())
 			{
 				act.action = acRun;
 			}
@@ -2210,9 +2202,10 @@ bool GameController::onHandleEvent(AEvent & e)
 				act.action = acWalk;
 			}
 			Point pos = gm->getMousePoint(e.eventX, e.eventY);
+			act.evaluateRunThewForPath = !player->isControllingCharacter();
 			act.destGE.reset();
 			act.dest = pos;
-			submitLegacyWorldAction(act);
+			submitLegacyWorldAction(act, true);
 		}
 		return true;
 	}

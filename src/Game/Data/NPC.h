@@ -6,6 +6,7 @@
 #include "Effect.h"
 #include "NPCAction/NPCActionType.h"
 #include "NPCAction/NPCActionManager.h"
+#include "SpatialOccupancy.h"
 #include <deque>
 #include <climits>
 #include <cstdint>
@@ -17,6 +18,7 @@
 #define NPC_PATH_FIND_FAIL_COOLDOWN 80
 
 class Goods;
+class NPCManager;
 
 // ===================== 枚举类型 =====================
 
@@ -401,6 +403,7 @@ struct NPCMagicForcedMoveState
 	Point destination = { 0, 0 };
 	float speed = 32.0f;
 	std::weak_ptr<GameElement> caster;
+	std::shared_ptr<GameElement> retainedCasterSnapshot;
 	std::shared_ptr<Magic> endMagic = nullptr;
 	int level = 1;
 	int launcherKind = lkNeutral;
@@ -580,7 +583,6 @@ public:
 	UTime scriptSpecialActionOverlayDuration = 0;
 	int scriptSpecialActionOverlayDirection = 0;
 	uint64_t scriptSpecialActionUnderlyingActionRevision = 0;
-	bool eventRunUntilScriptSpecialActionEnds = false;
 	NPCFightState fightState;
 
 	// ---- 步进系统 ----
@@ -597,7 +599,7 @@ public:
 	int savedDirection = 0;
 	UTime hurtBeginStepTime = 0;
 	unsigned int savedStepState = 0;
-	std::vector<Point> savedStepPositions;
+	std::optional<Point> savedReservedPosition;
 
 	// ---- 时间 ----
 	UTime lastPathFindFailTime = 0;
@@ -777,6 +779,7 @@ public:
 	int bounceCollisionHurt = 0;
 	int bounceCollisionLauncherKind = lkNeutral;
 	std::weak_ptr<GameElement> bounceCollisionLauncher;
+	std::shared_ptr<GameElement> bounceCollisionLauncherSnapshot;
 	bool lastBounceBlockedByCharacter = false;
 	Point lastBounceBlockedCharacterPosition = { 0, 0 };
 	Point lastBounceEndPosition = { 0, 0 };
@@ -821,6 +824,21 @@ public:
 	std::weak_ptr<Effect> temporaryFlyIniChangeEffect;
 	std::weak_ptr<Effect> hiddenByCarryEffect;
 	std::weak_ptr<Effect> transportEffect;
+	std::vector<std::weak_ptr<Effect>> displacementEffects;
+	NPCManager* sceneOwner = nullptr;
+	bool isSceneOwned() const;
+	NPCSpatialFootprint collectSpatialFootprint() const;
+	void synchronizeSpatialFootprint();
+	void commitDisplacement(const NPCMotionSubmission& next, DisplacementContinuity continuity);
+	void cancelPlannedMovement();
+	void cancelExternalDisplacement();
+	void cancelScriptMovement();
+	void cancelEventWaits();
+	void relocateTo(Point destination, NPCRelocationReason reason);
+	Point positionForWorldSave() const;
+	void registerDisplacementEffect(const std::shared_ptr<Effect>& effect);
+	void unregisterDisplacementEffect(const Effect& effect);
+	bool hasExternalDisplacement() const;
 	std::weak_ptr<Effect> summonedByMagicEffect;
 	// Outstanding attacks retain this owner after the summon effect is removed.
 	std::shared_ptr<NPC> summonExperienceOwner;
@@ -1078,7 +1096,7 @@ public:
 	int getAttackOptionShapeRange(int moveKind, int region, int level) const;
 	int estimatePhysicalReach(const Magic& magic, int level) const;
 	int calcEffectiveUseDistance(const NPCAttackOption& option) const;
-	int getMaxAttackOptionDistance() const;
+	int getAttackApproachDistance() const;
 	std::vector<AttackCandidateInfo> buildAttackCandidates(Point targetPosition) const;
 	bool getFallbackApproachInfo(Point targetPosition, Point& outPosition, int& outDistance) const;
 	void rememberCombatTargetPosition(std::shared_ptr<GameElement> target);
@@ -1148,7 +1166,6 @@ public:
 	bool releaseAttackMagic(std::shared_ptr<Magic> selectedMagic, Point dest, std::shared_ptr<GameElement> target, bool applyAdditionalEffect, int learnedLevel = 0);
 	bool isCrossHit(Point casterPosition, Point targetPosition, int crossRange) const;
 	bool isTooCloseForAttackOption(const NPCAttackOption& option, Point casterPosition, Point targetPosition) const;
-	int getMinEngageDistance() const;
 	bool skillRequiresLineOfSight(const NPCAttackOption& option) const;
 	std::optional<Point> findBestAttackPosition(const NPCAttackOption& option, Point casterPosition, Point targetPosition, int level) const;
 	bool evaluateAndPlan(std::shared_ptr<GameElement> target);
@@ -1163,7 +1180,7 @@ public:
 	bool isWalking();
 	bool isJumping();
 	bool isDying();
-	bool isHiding();
+	bool isHiding() const;
 	bool isHurting();
 	bool isBouncing() const;
 	bool isDoingSpecialAction();
@@ -1281,7 +1298,13 @@ public:
 	void limitDir();
 
 	// ---- 脚本调用接口（供外部脚本触发动作） ----
-	virtual unsigned int eventRun();
+	enum class EventWaitMode
+	{
+		Action,
+		ScriptMovement,
+		SpecialActionOverlay
+	};
+	virtual unsigned int eventRun(EventWaitMode mode = EventWaitMode::Action);
 	virtual void jumpTo(Point dest);
 	virtual void runTo(Point dest);
 	virtual void goTo(Point dest);
@@ -1294,10 +1317,13 @@ public:
 	bool restorePartnerAttributes(bool joining = false);
 	bool characterEquipmentSynchronized = true;
 	int getPartnerCharacterIndex();
+	bool hasPartnerCharacterRecord();
 	const std::vector<MagicInfo>& getPartnerMagicList();
 	void reloadPartnerMagic();
 	bool isLivingPartner();
 	bool canViewPartnerDetails();
+	bool canSelectPartnerDetails();
+	bool canSelectPartnerEquipment();
 	bool canChangePartnerEquipment();
 	bool setKindAndRelation(int newKind, int newRelation, bool changeRelation = true);
 	void finishPartnerJoin();
@@ -1356,6 +1382,14 @@ public:
 private:
 	std::optional<Point> scriptMoveDestination;
 	std::optional<UTime> scriptMoveRetryUntil;
+	std::uint64_t scriptMoveCancellationRevision = 0;
+	struct EventWaitContext
+	{
+		EventWaitContext* previous;
+		EventWaitMode mode;
+		bool running = true;
+	};
+	EventWaitContext* currentEventWait = nullptr;
 	std::deque<Point> findPathByTypeFrom(Point from, Point dest, int pathType, bool temporaryDisableRestrict) const;
 	void updateMovePathAfterCurrentStep(Point destination);
 	void moveToForScript(Point dest, bool isRun);
@@ -1430,6 +1464,7 @@ protected:
 	_channel standingSoundChannel = nullptr;
 	std::string registeredPartnerName;
 	int registeredPartnerIndex = -1;
+	bool registeredPartnerHasCharacterRecord = false;
 	int partnerMagicCharacterIndex = -1;
 	std::vector<MagicInfo> partnerMagicList;
 	bool partnerMagicUsedForCombat = false;

@@ -4,6 +4,7 @@
 #include "AttributePoints.h"
 #include <cstdint>
 #include <map>
+#include <optional>
 
 // ===================== 玩家属性与升级结构体 =====================
 
@@ -58,6 +59,7 @@ struct NextAction
 	bool useRightScript = false;
 	bool strictWorldInteraction = false;
 	bool requiresFriendlyMagicTarget = false;
+	bool evaluateRunThewForPath = false;
 };
 
 // ===================== 常量定义 =====================
@@ -140,7 +142,7 @@ public:
 	virtual void levelUp();
 	std::string levelIni = "";
 	std::vector<LevelInfo> levelList;
-	void loadLevel(const std::string& fileName);
+	void loadLevel(const std::string& fileName, std::optional<int> characterIndex = std::nullopt);
 	void limitAttribute();
 
 	// ---- 动作队列 ----
@@ -150,6 +152,9 @@ public:
 	bool nextDestStrictWorldInteraction = false;
 	bool nextDestRequestedRunning = false;
 	bool addNextAction(NextAction& act);
+	bool addTouchNextAction(NextAction& act);
+	bool moveToWithRunThewBudget(Point dest, bool isRetarget = false);
+	bool continueMapMoveByWalking();
 	void cancelQueuedInteraction(bool strictOnly = false, bool stopCurrentMovement = true);
 	bool handleQueuedInteractionAtCurrentPosition();
 
@@ -160,6 +165,7 @@ public:
 	virtual void beginWalk(Point dest);
 	virtual void beginRun(Point dest, bool scripted = false);
 	virtual void beginJump(Point dest, bool scripted = false);
+	void beginSit() override;
 	// change 系列：移动中切换目标（保持动作时间，通过 action retarget）
 	virtual bool changeWalk(Point dest);
 	virtual bool changeRun(Point dest);
@@ -194,10 +200,12 @@ public:
 	virtual void talkTo(std::shared_ptr<NPC> npc, bool useRightScript = false);
 	void partnerAvoidBlockingPlayer(Point dest);
 	std::shared_ptr<NPC> getControlledCharacter() const;
+	void clearQueuedActionFor(const NPC& actor);
 	std::shared_ptr<NPC> getActionActor() const;
 	bool isControllingCharacter() const;
 	void beginControlCharacter(std::shared_ptr<NPC> target, std::shared_ptr<Effect> effect);
 	void endControlCharacter(const Effect* effect = nullptr);
+	void endControlCharacterFor(const NPC& actor);
 
 	// ---- 能力开关 ----
 	bool canRun = true;
@@ -206,7 +214,7 @@ public:
 	bool canUseMana = true;
 	int walkIsRun = 0;
 	bool isRunDisabled() const;
-	bool isJumpDisabled() const { return !canJump; }
+	bool isJumpDisabled() const;
 	bool isFightDisabled() const { return !canFight; }
 	void setRunDisabled(bool disabled) { canRun = !disabled; }
 	void setJumpDisabled(bool disabled) { canJump = !disabled; }
@@ -255,9 +263,14 @@ public:
 	void freeResource();
 
 private:
+	// Missing in legacy records, zero after a level has been applied from a table.
+	int openingGrowthLevel = -1;
+	std::optional<LevelInfo> openingGrowthBase;
+	void loadOpeningGrowthBase(const std::string& levelFile, int characterIndex);
 	bool loadFromFile(
 		const std::string& fileName,
 		const std::string& displayName,
+		int characterIndex,
 		std::string* failureReason);
 	bool usesStrictLevelUpThreshold() const;
 	void recordActualDamageForRage(int damage);
@@ -269,7 +282,9 @@ private:
 	void controlActorTriggerObject(std::shared_ptr<NPC> actor, std::shared_ptr<Object> obj, bool useRightScript);
 	void triggerTouchObjects();
 	// 移动的统一内部实现，begin 和 change 系列最终都走这里
-	bool startMoveInternal(Point dest, bool running, bool isRetarget, bool scripted = false);
+	bool startMoveInternal(Point dest, bool running, bool isRetarget, bool scripted = false,
+		bool evaluateRunThewForPath = false);
+	bool mapMoveUsesPathThewBudget = false;
 	bool equipmentIgnoresRunThewCost = false;
 	bool runThewLowMessageShown = false;
 	UTime lastRunThewLowMessageTime = 0;

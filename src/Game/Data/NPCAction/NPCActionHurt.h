@@ -11,6 +11,7 @@ public:
     void enter() override;
     void update(UTime frameTime) override;
     void exit() override;
+    void cancelSavedMovement();
 
     NPCActionType getActionType() const override { return NPCActionType::acHurt; }
     bool canTransitionTo(NPCActionType type) const override;

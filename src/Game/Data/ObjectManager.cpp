@@ -2,12 +2,14 @@
 #include "../../Engine/Engine.h"
 #include "ObjectPersistence.h"
 #include "Map.h"
+#include "MediaPathResolver.h"
 #include "TimeStopUpdateGate.h"
 #include "../GameManager/GameManager.h"
 #include "../../File/File.h"
 
 #include <algorithm>
 #include <cstring>
+#include <map>
 #include <utility>
 
 
@@ -150,6 +152,8 @@ void ObjectManager::deleteObjectFromOtherPlace(std::shared_ptr<Object> obj)
 		return;
 	}
 	obj->removeFromDataMap();
+	engine->stopMusic(obj->channel);
+	obj->channel = nullptr;
 	removeChild(obj);
 	tryCleanObjectImageList();
 }
@@ -222,7 +226,8 @@ std::shared_ptr<Object> ObjectManager::addObject(std::string iniName, int x, int
 	// New objects need an index entry even when their template position is unchanged.
 	if (gm != nullptr && gm->map != nullptr)
 	{
-		gm->map->addObjectToDataMap(obj->getPosition(), obj);
+		gm->map->spatialIndex.registerObject(obj);
+		gm->map->spatialIndex.synchronizeObject(*obj, obj->getPosition());
 	}
 	return obj;
 }
@@ -626,7 +631,8 @@ bool ObjectManager::commitPreparedLoad(
 		objectList.push_back(obj);
 		if (gm != nullptr && gm->map != nullptr)
 		{
-			gm->map->addObjectToDataMap(obj->getPosition(), obj);
+			gm->map->spatialIndex.registerObject(obj);
+			gm->map->spatialIndex.synchronizeObject(*obj, obj->getPosition());
 		}
 	}
 	tryCleanObjectImageList();
@@ -708,5 +714,98 @@ void ObjectManager::onEvent()
 
 void ObjectManager::onUpdate()
 {
-
+	if (gm == nullptr || gm->camera == nullptr || !shouldUpdateChild(nullptr))
+	{
+		return;
+	}
+	struct SoundSelection
+	{
+		Object* playing = nullptr;
+		Object* nearest = nullptr;
+		PointEx position = { 0.0f, 0.0f };
+		float distanceSquared = 0.0f;
+	};
+	std::map<std::string, SoundSelection> sounds;
+	int width, height;
+	engine->getWindowSize(width, height);
+	const Point center = gm->camera->position;
+	const int horizontalRange = width / 2 / TILE_WIDTH + 3;
+	const int verticalRange = height / 2 / TILE_HEIGHT * 2 + 2;
+	for (const auto& object : objectList)
+	{
+		if (object == nullptr || object->sound == nullptr ||
+			(object->kind != okSound && object->kind != okRndSound))
+		{
+			continue;
+		}
+		std::string soundPath = buildSoundAssetPath(object->wavFile);
+		for (char& character : soundPath)
+		{
+			if (character >= 'A' && character <= 'Z')
+			{
+				character += 'a' - 'A';
+			}
+		}
+		auto& selection = sounds[soundPath];
+		if (object->channel != nullptr)
+		{
+			if (engine->getMusicPlaying(object->channel))
+			{
+				selection.playing = object.get();
+			}
+			else
+			{
+				object->channel = nullptr;
+			}
+		}
+		const Point position = object->getPosition();
+		if (position.x < center.x - horizontalRange || position.x >= center.x + horizontalRange ||
+			position.y < center.y - verticalRange || position.y >= center.y + verticalRange + 10)
+		{
+			continue;
+		}
+		const Point pixelPosition = Map::getTilePosition(position, center, { 0, 0 },
+			{ gm->camera->offset.x - object->offset.x, gm->camera->offset.y - object->offset.y });
+		const PointEx soundPosition = { SOUND_FACTOR * pixelPosition.x / TILE_WIDTH,
+			SOUND_FACTOR * pixelPosition.y / TILE_HEIGHT };
+		const float distanceSquared = soundPosition.x * soundPosition.x + soundPosition.y * soundPosition.y;
+		if (selection.nearest == nullptr ||
+			(object->kind == okSound && selection.nearest->kind == okRndSound) ||
+			(object->kind == selection.nearest->kind && distanceSquared < selection.distanceSquared))
+		{
+			selection.nearest = object.get();
+			selection.position = soundPosition;
+			selection.distanceSquared = distanceSquared;
+		}
+	}
+	for (const auto& entry : sounds)
+	{
+		const auto& selection = entry.second;
+		Object* voice = selection.playing;
+		if (selection.nearest != nullptr)
+		{
+			if (voice != nullptr && voice->kind != selection.nearest->kind)
+			{
+				engine->stopMusic(voice->channel);
+				voice->channel = nullptr;
+				voice = nullptr;
+			}
+			if (voice == nullptr)
+			{
+				voice = selection.nearest;
+				if (voice->kind == okSound || voice->getTime() - voice->randSoundTime > SOUND_RAND_INTERVAL)
+				{
+					voice->randSoundTime = voice->getTime();
+					voice->channel = engine->playSound(voice->sound, selection.position.x, selection.position.y);
+				}
+			}
+		}
+		if (voice != nullptr && voice->channel != nullptr)
+		{
+			const PointEx position = selection.nearest != nullptr
+				? selection.position : PointEx{ SOUND_FAREST, SOUND_FAREST };
+			engine->setMusicPosition(voice->channel, position.x, position.y);
+			engine->setMusicVolume(voice->channel, engine->getSoundVolume());
+		}
+	}
 }

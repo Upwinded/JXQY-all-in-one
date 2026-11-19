@@ -648,12 +648,39 @@ Point MapThumbnailMenu::tileToThumbnailPixel(Point tile, PointEx offset)
 	return { pixelX, pixelY };
 }
 
-void MapThumbnailMenu::drawMarker(int pixelX, int pixelY, int radius, float r, float g, float b, float a)
+void MapThumbnailMenu::drawMarker(int pixelX, int pixelY, int radius, float a, MarkerKind kind)
 {
-	if (a <= 0.0f)
+	if (a <= 0.0f || radius <= 0)
 	{
 		return;
 	}
+	if (!markerImagesLoaded)
+	{
+		markerImagesLoaded = true;
+		constexpr std::array<const char*, 5> paths = {
+			"asf/ui/littlemap/marker-player.asf", "asf/ui/littlemap/marker-friendly.asf",
+			"asf/ui/littlemap/marker-hostile.asf", "asf/ui/littlemap/marker-neutral.asf",
+			"asf/ui/littlemap/marker-other.asf",
+		};
+		for (size_t index = 0; index < paths.size(); index++)
+		{
+			std::unique_ptr<char[]> data;
+			int length = 0;
+			if (File::readCommonResourceFile(paths[index], data, length))
+			{
+				markerImages[index] = IMP::createIMPImageFromMem(data, length);
+			}
+		}
+	}
+	const size_t index = static_cast<size_t>(kind);
+	auto image = IMP::loadImageForTime(markerImages[index], getTime());
+	constexpr std::array<SDL_FColor, 5> fallbackColors = {{
+		{ 0.0f, 1.0f, 0.0f, 1.0f }, { 0.0f, 0.8f, 1.0f, 1.0f },
+		{ 1.0f, 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 0.0f, 1.0f },
+		{ 0.7f, 0.7f, 0.7f, 1.0f },
+	}};
+	const SDL_FColor color = image ? SDL_FColor{ 1.0f, 1.0f, 1.0f, a }
+		: SDL_FColor{ fallbackColors[index].r, fallbackColors[index].g, fallbackColors[index].b, a };
 
 	Vertex vertices[4];
 	SDL_FPoint positions[4] =
@@ -666,12 +693,12 @@ void MapThumbnailMenu::drawMarker(int pixelX, int pixelY, int radius, float r, f
 	for (int k = 0; k < 4; k++)
 	{
 		vertices[k].position = positions[k];
-		vertices[k].tex_coord = { 0, 0 };
-		vertices[k].color = { r, g, b, a };
+		vertices[k].tex_coord = { k == 1 || k == 2 ? 1.0f : 0.0f, k >= 2 ? 1.0f : 0.0f };
+		vertices[k].color = color;
 	}
 	std::vector<Vertex> vertexVec(vertices, vertices + 4);
 	std::vector<int> indices = { 0, 1, 2, 0, 2, 3 };
-	engine->drawGeometry(nullptr, vertexVec, indices);
+	engine->drawGeometry(image, vertexVec, indices);
 }
 
 float MapThumbnailMenu::getMarkerEdgeAlpha(int pixelX, int pixelY) const
@@ -754,8 +781,8 @@ void MapThumbnailMenu::drawEntityMarkers()
 	if (gm->player != nullptr)
 	{
 		Point playerPos = tileToThumbnailPixel(gm->player->getPosition(), gm->player->getOffset());
-		drawMarker(playerPos.x, playerPos.y, 4, 0.0f, 1.0f, 0.0f,
-			getMarkerEdgeAlpha(playerPos.x, playerPos.y));
+		drawMarker(playerPos.x, playerPos.y, 4,
+			getMarkerEdgeAlpha(playerPos.x, playerPos.y), MarkerKind::Player);
 	}
 
 	if (gm->npcManager != nullptr)
@@ -773,16 +800,16 @@ void MapThumbnailMenu::drawEntityMarkers()
 			switch (npc->relation)
 			{
 			case nrFriendly:
-				drawMarker(npcPos.x, npcPos.y, 3, 0.0f, 0.8f, 1.0f, markerAlpha);
+				drawMarker(npcPos.x, npcPos.y, 3, markerAlpha, MarkerKind::Friendly);
 				break;
 			case nrHostile:
-				drawMarker(npcPos.x, npcPos.y, 3, 1.0f, 0.0f, 0.0f, markerAlpha);
+				drawMarker(npcPos.x, npcPos.y, 3, markerAlpha, MarkerKind::Hostile);
 				break;
 			case nrNeutral:
-				drawMarker(npcPos.x, npcPos.y, 3, 1.0f, 1.0f, 0.0f, markerAlpha);
+				drawMarker(npcPos.x, npcPos.y, 3, markerAlpha, MarkerKind::Neutral);
 				break;
 			default:
-				drawMarker(npcPos.x, npcPos.y, 3, 0.7f, 0.7f, 0.7f, markerAlpha);
+				drawMarker(npcPos.x, npcPos.y, 3, markerAlpha, MarkerKind::Other);
 				break;
 			}
 		}
@@ -796,5 +823,7 @@ void MapThumbnailMenu::freeResource()
 	thumbnailContainer = nullptr;
 	mapNameLabel = nullptr;
 	closeButton = nullptr;
+	markerImages.fill(nullptr);
+	markerImagesLoaded = false;
 	ConfigDrivenPanel::freeResource();
 }

@@ -25,6 +25,7 @@ public:
     uint64_t getActionRevision() const { return _actionRevision; }
     NPCActionType getCurrentActionType() const;
     std::vector<Point> getStepPositions() const;
+    std::optional<Point> getReservedPosition() const;
 
     _shared_image getActionImage(int* offsetx, int* offsety);
     _shared_image getActionShadow(int* offsetx, int* offsety);

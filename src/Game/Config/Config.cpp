@@ -16,6 +16,11 @@ bool Config::loadAsync = true;
 bool Config::externalResourcesEnabled = false;
 bool Config::useQingyuUi = false;
 bool Config::automaticSaveEnabled = false;
+Config::TouchMoveMode Config::touchMoveMode = Config::TouchMoveMode::Automatic;
+bool Config::showCombatStance = true;
+bool Config::showEnemyButtonsInCombat = false;
+bool Config::ignoreRunDisabled = false;
+bool Config::ignoreJumpDisabled = false;
 int Config::experienceMultiplier = 2;
 std::string Config::fontId = "default";
 int Config::windowWidth = DEFAULT_WINDOW_WIDTH;
@@ -67,6 +72,13 @@ void Config::load()
 	externalResourcesEnabled = ini.GetBoolean("game", "externalresources", externalResourcesEnabled);
 	useQingyuUi = ini.GetBoolean("game", "qingyuui", false);
 	automaticSaveEnabled = ini.GetBoolean("game", "automaticsave", false);
+	const std::string pointMove = ini.Get("game", "touchmovemode", "automatic");
+	touchMoveMode = pointMove == "walk" ? TouchMoveMode::Walk
+		: pointMove == "run" ? TouchMoveMode::Run : TouchMoveMode::Automatic;
+	showCombatStance = ini.GetBoolean("game", "showcombatstance", true);
+	showEnemyButtonsInCombat = ini.GetBoolean("game", "showenemybuttonsincombat", false);
+	ignoreRunDisabled = ini.GetBoolean("game", "ignorerundisabled", false);
+	ignoreJumpDisabled = ini.GetBoolean("game", "ignorejumpdisabled", false);
 	const std::string multiplier = ini.Get("game", "experiencemultiplier", "2");
 	experienceMultiplier = multiplier == "1" ? 1 : multiplier == "3" ? 3 : 2;
 	fontId = ini.Get("game", "font", "default");
@@ -110,6 +122,12 @@ void Config::save()
 	ini.SetBoolean("game", "externalresources", externalResourcesEnabled);
 	ini.SetBoolean("game", "qingyuui", useQingyuUi);
 	ini.SetBoolean("game", "automaticsave", automaticSaveEnabled);
+	ini.Set("game", "touchmovemode", touchMoveMode == TouchMoveMode::Walk ? "walk"
+		: touchMoveMode == TouchMoveMode::Run ? "run" : "automatic");
+	ini.SetBoolean("game", "showcombatstance", showCombatStance);
+	ini.SetBoolean("game", "showenemybuttonsincombat", showEnemyButtonsInCombat);
+	ini.SetBoolean("game", "ignorerundisabled", ignoreRunDisabled);
+	ini.SetBoolean("game", "ignorejumpdisabled", ignoreJumpDisabled);
 	if (experienceMultiplier < 1 || experienceMultiplier > 3)
 	{
 		experienceMultiplier = 2;

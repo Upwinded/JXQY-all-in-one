@@ -85,6 +85,9 @@ constexpr int MobilePanelListAndFooterHeight = 346;
 constexpr int DetailGap = 12;
 constexpr int MinimumListHeight = 104;
 constexpr int NarrowDetailHeight = 96;
+constexpr int DetailTitleRows = 2;
+constexpr int DetailTitlePageDuration = 3500;
+constexpr char MoonShadowRevisionId[] = "yycs_player_revision";
 // Four 108 px actions, one 128 px update action, four 10 px gaps and the
 // regular 32 px panel padding on each side need 664 px in total.
 constexpr int HeaderActionCompactPanelWidth = 664;
@@ -491,7 +494,7 @@ int resourceSeriesDisplayPriority(const std::string& gameId)
 	{
 		return 2;
 	}
-	return 3;
+	return foldedGameId == MoonShadowRevisionId ? 3 : 4;
 }
 
 const char* catalogDownloadFailureText(
@@ -1470,7 +1473,8 @@ std::string resourceTransactionFailureText(
 
 }
 
-ResourceSelectScene::ResourceSelectScene()
+ResourceSelectScene::ResourceSelectScene(const std::string& preferredGameId)
+	: preferredGameId(preferredGameId)
 {
 	name = "ResourceSelectScene";
 	drawFullScreen = true;
@@ -1573,6 +1577,7 @@ void ResourceSelectScene::freeResource()
 	externalResourceCancelButton = nullptr;
 	resourceInstallPrimaryButton = nullptr;
 	resourceInstallSecondaryButton = nullptr;
+	resourceInstallBackButton = nullptr;
 	resourceInstallPreviousPageButton = nullptr;
 	resourceInstallNextPageButton = nullptr;
 	enableExternalButton = nullptr;
@@ -1631,6 +1636,8 @@ void ResourceSelectScene::freeResource()
 	detailCoverImage = nullptr;
 	resourceListArea = { 0, 0, 0, 0 };
 	detailArea = { 0, 0, 0, 0 };
+	detailTitleArea = { 0, 0, 0, 0 };
+	detailBodyArea = { 0, 0, 0, 0 };
 	coverArea = { 0, 0, 0, 0 };
 	selectedDetails = {};
 }
@@ -1836,6 +1843,15 @@ void ResourceSelectScene::createControls()
 	resourceInstallSecondaryButton->activated = false;
 	addChild(resourceInstallSecondaryButton);
 
+	resourceInstallBackButton = std::make_shared<FlatTextButton>();
+	resourceInstallBackButton->name = "resource-select-install-back";
+	resourceInstallBackButton->setFontSize(19);
+	resourceInstallBackButton->setUTF8Str(u8"返回");
+	resourceInstallBackButton->setStyle(makeHeaderActionButtonStyle());
+	resourceInstallBackButton->visible = false;
+	resourceInstallBackButton->activated = false;
+	addChild(resourceInstallBackButton);
+
 	resourceInstallPreviousPageButton = std::make_shared<FlatTextButton>();
 	resourceInstallPreviousPageButton->name = "resource-select-install-previous";
 	resourceInstallPreviousPageButton->setFontSize(16);
@@ -1923,6 +1939,10 @@ void ResourceSelectScene::buildResourceList()
 	{
 		previouslySelectedGameId =
 			OnlineUpdate::foldGameId(resourceEntries[previousIndex].gameId);
+	}
+	else
+	{
+		previouslySelectedGameId = OnlineUpdate::foldGameId(preferredGameId);
 	}
 	rebuildResourceEntries();
 	updateLayout(rect.w, rect.h);
@@ -2067,7 +2087,7 @@ void ResourceSelectScene::rebuildResourceEntries()
 		}
 		resourceEntries.push_back(std::move(entry));
 	}
-	sortLocalResourceEntries(resourceEntries.size());
+	sortResourceEntriesByDisplayOrder(0);
 
 	for (const RuntimeResource::CatalogDiagnostic& diagnostic : diagnostics)
 	{
@@ -2147,21 +2167,19 @@ void ResourceSelectScene::rebuildResourceEntries()
 			OnlineUpdate::ResourcePlanStatus::RequiresNewerEngine;
 		resourceEntries.push_back(std::move(entry));
 	}
-	sortOnlineOnlyResourceEntries(firstOnlineEntry);
+	sortResourceEntriesAfterCatalogMerge(firstOnlineEntry);
 }
 
-void ResourceSelectScene::sortLocalResourceEntries(
-	std::size_t localEntryCount)
+void ResourceSelectScene::sortResourceEntriesByDisplayOrder(std::size_t firstEntry)
 {
-	localEntryCount = std::min(localEntryCount, resourceEntries.size());
-	if (localEntryCount < 2)
+	if (firstEntry >= resourceEntries.size())
 	{
 		return;
 	}
 
 	std::stable_sort(
-		resourceEntries.begin(),
-		resourceEntries.begin() + localEntryCount,
+		resourceEntries.begin() + firstEntry,
+		resourceEntries.end(),
 		[](const ResourceSelectionEntry& left,
 			const ResourceSelectionEntry& right)
 		{
@@ -2174,7 +2192,7 @@ void ResourceSelectScene::sortLocalResourceEntries(
 		});
 }
 
-void ResourceSelectScene::sortOnlineOnlyResourceEntries(
+void ResourceSelectScene::sortResourceEntriesAfterCatalogMerge(
 	std::size_t firstOnlineEntry)
 {
 	if (firstOnlineEntry >= resourceEntries.size())
@@ -2182,15 +2200,14 @@ void ResourceSelectScene::sortOnlineOnlyResourceEntries(
 		return;
 	}
 
-	std::stable_sort(
-		resourceEntries.begin() + firstOnlineEntry,
-		resourceEntries.end(),
-		[](const ResourceSelectionEntry& left,
-			const ResourceSelectionEntry& right)
+	// A newly published revision belongs after the trilogy even on devices
+	// that have already installed other MODs. Keep their relative order.
+	const bool hasRevision = std::any_of(resourceEntries.begin(), resourceEntries.end(),
+		[](const ResourceSelectionEntry& entry)
 		{
-			return resourceSeriesDisplayPriority(left.gameId)
-				< resourceSeriesDisplayPriority(right.gameId);
+			return OnlineUpdate::foldGameId(entry.gameId) == MoonShadowRevisionId;
 		});
+	sortResourceEntriesByDisplayOrder(hasRevision ? 0 : firstOnlineEntry);
 }
 
 void ResourceSelectScene::updateSelectedResourceDetails(int selectedIndex)
@@ -5883,6 +5900,7 @@ void ResourceSelectScene::refreshResourceInstallDialogControls()
 {
 	if (resourceInstallPrimaryButton == nullptr ||
 		resourceInstallSecondaryButton == nullptr ||
+		resourceInstallBackButton == nullptr ||
 		resourceInstallPreviousPageButton == nullptr ||
 		resourceInstallNextPageButton == nullptr)
 	{
@@ -5901,6 +5919,12 @@ void ResourceSelectScene::refreshResourceInstallDialogControls()
 		button->visible = visible;
 		button->activated = activated;
 	};
+	const bool entryBackAvailable =
+		resourceInstallDialogState == ResourceInstallDialogState::Confirming &&
+		resourceInstallOperation == ResourceInstallOperation::OnlineDownload &&
+		resourceUpdatePromptedByEntry &&
+		!(pendingDownloadUsesMeteredNetwork && pendingMeteredDownloadConfirmed);
+	setButtonAvailability(resourceInstallBackButton, entryBackAvailable, entryBackAvailable);
 	if (saveExportButton && saveImportButton)
 	{
 		bool browsing = resourceInstallDialogState == ResourceInstallDialogState::BrowsingSaves;
@@ -6168,6 +6192,8 @@ void ResourceSelectScene::refreshResourceInstallDialogControls()
 		getResourceInstallPrimaryButtonRect();
 	resourceInstallSecondaryButton->rect =
 		getResourceInstallSecondaryButtonRect();
+	resourceInstallBackButton->rect =
+		getResourceInstallBackButtonRect();
 	resourceInstallPreviousPageButton->rect =
 		getResourceInstallPreviousPageButtonRect();
 	resourceInstallNextPageButton->rect =
@@ -6601,11 +6627,33 @@ void ResourceSelectScene::configureFocus()
 			{
 				return focusManager.focusNode("install-primary");
 			}
+			if (direction == UIFocusDirection::Right)
+			{
+				return focusManager.focusNode("install-back");
+			}
 			if (direction == UIFocusDirection::Up)
 			{
 				if (resourceInstallDialogState == ResourceInstallDialogState::BrowsingSaves)
 					return focusManager.focusNode("install-next") || focusManager.focusNode("save-import");
 				return focusManager.focusNode("install-next");
+			}
+			return false;
+		});
+	focusManager.addNode(
+		"install-back",
+		resourceInstallBackButton,
+		{ "resource-install-actions", 2, 0 },
+		[this]() { dismissResourceInstallDialog(); },
+		[this]() { dismissResourceInstallDialog(); },
+		[this](UIFocusDirection direction)
+		{
+			if (direction == UIFocusDirection::Left)
+			{
+				return focusManager.focusNode("install-secondary");
+			}
+			if (direction == UIFocusDirection::Up)
+			{
+				return focusManager.focusNode("install-next") || focusManager.focusNode("install-previous");
 			}
 			return false;
 		});
@@ -6863,6 +6911,11 @@ void ResourceSelectScene::hideCheatHelp(bool keepSemanticFocus)
 	{
 		updateFocusPresentation();
 	}
+}
+
+bool ResourceSelectScene::canExitFromMainList() const
+{
+	return Element::isCurrentRunOwner(this) && exitButton && exitButton->visible && exitButton->activated;
 }
 
 void ResourceSelectScene::setMainControlsAvailable(bool available)
@@ -7577,7 +7630,7 @@ void ResourceSelectScene::clearDownloadCache()
 	}
 	cleared = cleanupProgramUpdateCache() && cleared;
 	displaySettingsStatusText = cleared
-		? u8"缓存已清理，下载将重新开始"
+		? u8"缓存已清理"
 		: u8"部分缓存清理失败，请结束更新后重试";
 }
 
@@ -7686,6 +7739,9 @@ void ResourceSelectScene::updateLayout(int width, int height)
 		? CompactMobileResourcePackItemHeight : ResourcePackItemHeight;
 	const int desiredListHeight = packCount * resourcePackItemHeight;
 	wideDetailLayout = panelWidth >= 620 && contentWidth >= 556;
+	const int listColumnWidth = clampInt(contentWidth * 45 / 100, 260, 330);
+	const int detailPadding = wideDetailLayout ? 12 : 8;
+	const int verticalPadding = compactVerticalLayout ? 4 : detailPadding;
 	minimumListHeight = compactMobileLayout
 		? CompactMobileResourcePackItemHeight
 		: compactVerticalLayout ? 64 : MinimumListHeight;
@@ -7693,10 +7749,15 @@ void ResourceSelectScene::updateLayout(int width, int height)
 	detailGap = compactVerticalLayout ? 8 : DetailGap;
 	if (compactMobileLayout && !wideDetailLayout && height < 400)
 	{
-		// 极矮的窄屏仍保留一张完整资源卡；详情区只显示两行摘要。
 		narrowDetailHeight = 48;
 		detailGap = 5;
 	}
+	const int detailWidth = wideDetailLayout
+		? contentWidth - listColumnWidth - detailGap : contentWidth;
+	const int titleHeight = layoutDetailTitle(detailWidth - 2 * detailPadding);
+	const int titleSpace = titleHeight > 0 ? titleHeight + 4 : 0;
+	narrowDetailHeight = std::max(narrowDetailHeight,
+		verticalPadding * 2 + titleSpace + ActionButtonHeight);
 	const int desiredContentHeight = wideDetailLayout
 		? std::max(desiredListHeight, 220)
 		: desiredListHeight + narrowDetailHeight + detailGap;
@@ -7736,6 +7797,52 @@ void ResourceSelectScene::updateLayout(int width, int height)
 	startX = panelX + panelPadding;
 	startY = panelY + (compactMobileLayout
 		? CompactMobilePanelListTopOffset : PanelListTopOffset);
+	if (wideDetailLayout)
+	{
+		resourceListArea =
+			{ startX, startY, listColumnWidth, listHeight };
+		detailArea =
+		{
+			startX + listColumnWidth + detailGap,
+			startY,
+			std::max(1, contentWidth - listColumnWidth - detailGap),
+			listHeight
+		};
+	}
+	else
+	{
+		detailArea =
+			{ startX, startY, contentWidth, narrowDetailHeight };
+		resourceListArea =
+		{
+			startX,
+			startY + narrowDetailHeight + detailGap,
+			contentWidth,
+			listHeight
+		};
+	}
+
+	detailTitleArea =
+	{
+		detailArea.x + detailPadding, detailArea.y + verticalPadding,
+		detailArea.w - 2 * detailPadding, titleHeight
+	};
+	detailBodyArea =
+	{
+		detailTitleArea.x, detailTitleArea.y + titleSpace, detailTitleArea.w,
+		std::max(1, detailArea.h - 2 * verticalPadding - titleSpace)
+	};
+	const int maximumCoverSize = wideDetailLayout ? 132 : 80;
+	int coverWidth = detailBodyArea.w / 3;
+	if (resourceRemoveButton != nullptr && resourceRemoveButton->visible)
+	{
+		coverWidth = std::min(coverWidth,
+			getResourceRemoveButtonRect().x - detailBodyArea.x - 8);
+	}
+	const int coverSize = std::max(1,
+		std::min({ maximumCoverSize, coverWidth, detailBodyArea.h }));
+	coverArea = { detailBodyArea.x, detailBodyArea.y, coverSize, coverSize };
+
 	updateControlLayout();
 }
 
@@ -7768,54 +7875,11 @@ void ResourceSelectScene::updateControlLayout()
 	}
 	refreshCheckUpdatesButton();
 
-	if (wideDetailLayout)
-	{
-		const int listColumnWidth = clampInt(
-			contentWidth * 45 / 100, 260, 330);
-		resourceListArea =
-			{ startX, startY, listColumnWidth, listHeight };
-		detailArea =
-		{
-			startX + listColumnWidth + detailGap,
-			startY,
-			std::max(1, contentWidth - listColumnWidth - detailGap),
-			listHeight
-		};
-	}
-	else
-	{
-		detailArea =
-			{ startX, startY, contentWidth, narrowDetailHeight };
-		resourceListArea =
-		{
-			startX,
-			startY + narrowDetailHeight + detailGap,
-			contentWidth,
-			listHeight
-		};
-	}
-
-	const int detailPadding = wideDetailLayout ? 12 : 8;
-	const int maximumCoverSize = wideDetailLayout ? 132 : 80;
-	const int coverSize = std::max(1, std::min(
-		{
-			maximumCoverSize,
-			std::max(1, detailArea.w - detailPadding * 2),
-			std::max(1, detailArea.h - detailPadding * 2)
-		}));
-	coverArea =
-	{
-		detailArea.x + detailPadding,
-		detailArea.y + detailPadding,
-		coverSize,
-		coverSize
-	};
-
 	if (resourceList != nullptr)
 	{
-		resourceList->setItemMetrics(
-			compactMobileLayout
-				? CompactMobileResourcePackItemHeight : ResourcePackItemHeight,
+		const int resourcePackItemHeight = compactMobileLayout
+			? CompactMobileResourcePackItemHeight : ResourcePackItemHeight;
+		resourceList->setItemMetrics(std::min(resourcePackItemHeight, listHeight),
 			compactMobileLayout ? CompactMobileItemGap : 10);
 		resourceList->setLayout(
 			resourceListArea,
@@ -8114,16 +8178,15 @@ Rect ResourceSelectScene::getHeaderTitleRect() const
 
 Rect ResourceSelectScene::getOnlineActionButtonRect() const
 {
-	const int horizontalInset = wideDetailLayout ? 12 : 8;
 	const int buttonWidth = std::max(1, std::min(
-		detailArea.w - horizontalInset * 2,
+		detailBodyArea.w,
 		detailArea.w < 340 ? 82 : 96));
 	const int buttonHeight = std::max(1, std::min(
-		36, detailArea.h - horizontalInset * 2));
+		ActionButtonHeight, detailBodyArea.h));
 	return
 	{
-		detailArea.x + detailArea.w - horizontalInset - buttonWidth,
-		detailArea.y + horizontalInset,
+		detailBodyArea.x + detailBodyArea.w - buttonWidth,
+		detailBodyArea.y,
 		buttonWidth,
 		buttonHeight
 	};
@@ -8228,8 +8291,9 @@ Rect ResourceSelectScene::getResourceInstallPrimaryButtonRect() const
 {
 	const Rect dialog = getResourceInstallDialogRect();
 	const int gap = 12;
+	const int actionCount = resourceInstallBackButton != nullptr && resourceInstallBackButton->visible ? 3 : 2;
 	const int buttonWidth = std::max(1, std::min(
-		160, (dialog.w - 48 - gap) / 2));
+		160, (dialog.w - 48 - gap * (actionCount - 1)) / actionCount));
 	const int buttonHeight = std::max(1, std::min(42, dialog.h - 16));
 	const bool centered = resourceInstallSecondaryButton == nullptr ||
 		!resourceInstallSecondaryButton->visible;
@@ -8237,7 +8301,7 @@ Rect ResourceSelectScene::getResourceInstallPrimaryButtonRect() const
 	{
 		centered
 			? dialog.x + (dialog.w - buttonWidth) / 2
-			: dialog.x + dialog.w / 2 - gap / 2 - buttonWidth,
+			: dialog.x + (dialog.w - buttonWidth * actionCount - gap * (actionCount - 1)) / 2,
 		dialog.y + dialog.h - buttonHeight - 14,
 		buttonWidth,
 		buttonHeight
@@ -8246,6 +8310,12 @@ Rect ResourceSelectScene::getResourceInstallPrimaryButtonRect() const
 
 Rect ResourceSelectScene::getResourceInstallSecondaryButtonRect() const
 {
+	if (resourceInstallBackButton != nullptr && resourceInstallBackButton->visible)
+	{
+		Rect area = getResourceInstallPrimaryButtonRect();
+		area.x += area.w + 12;
+		return area;
+	}
 	const Rect dialog = getResourceInstallDialogRect();
 	const int gap = 12;
 	const int buttonWidth = std::max(1, std::min(
@@ -8258,6 +8328,13 @@ Rect ResourceSelectScene::getResourceInstallSecondaryButtonRect() const
 		buttonWidth,
 		buttonHeight
 	};
+}
+
+Rect ResourceSelectScene::getResourceInstallBackButtonRect() const
+{
+	Rect area = getResourceInstallSecondaryButtonRect();
+	area.x += area.w + 12;
+	return area;
 }
 
 Rect ResourceSelectScene::getResourceInstallPreviousPageButtonRect() const
@@ -8407,8 +8484,8 @@ void ResourceSelectScene::openExternalLink(int index)
 
 Rect ResourceSelectScene::getScrollbarRect() const
 {
-	const int resourcePackItemHeight = compactMobileLayout
-		? CompactMobileResourcePackItemHeight : ResourcePackItemHeight;
+	const int resourcePackItemHeight = std::max(1, std::min(listHeight, compactMobileLayout
+		? CompactMobileResourcePackItemHeight : ResourcePackItemHeight));
 	const int visibleCount =
 		std::max(1, listHeight / resourcePackItemHeight);
 	const int trackHeight = std::max(
@@ -8769,7 +8846,7 @@ void ResourceSelectScene::drawPanel()
 				creditsRect.w,
 				10);
 			drawCenteredText(
-				u8"铁血丹心论坛、剑侠情缘贴吧",
+				u8"铁血丹心论坛、剑侠情缘贴吧、目为思之眼",
 				centerX,
 				creditsRect.y + 20,
 				11,
@@ -8823,7 +8900,7 @@ void ResourceSelectScene::drawPanel()
 				hasExternalResourceControls ? 14 : 16,
 				0xFFB9AA87, contentWidth,
 				14);
-			drawCenteredText("铁血丹心论坛、剑侠情缘贴吧",
+			drawCenteredText("铁血丹心论坛、剑侠情缘贴吧、目为思之眼",
 				centerX, panelY + panelHeight - communityThanksOffset,
 				hasExternalResourceControls ? 14 : 16,
 				0xFFB9AA87, contentWidth,
@@ -9823,6 +9900,37 @@ void ResourceSelectScene::drawResourceInstallOverlay()
 			? 0xFFFFB0A0 : 0xFFFFFFFF);
 }
 
+int ResourceSelectScene::layoutDetailTitle(int width)
+{
+	if (selectedDetails.name.empty() || width <= 0)
+	{
+		return 0;
+	}
+	const int fontSize = wideDetailLayout ? 20 : 16;
+	if (selectedDetails.titleWidth != width || selectedDetails.titleFontSize != fontSize)
+	{
+		selectedDetails.titleWidth = width;
+		selectedDetails.titleFontSize = fontSize;
+		selectedDetails.titleStartTime = getTime();
+		int lineHeight = fontSize;
+		selectedDetails.titleLines = TextLayout::wrapUtf8Text(
+			selectedDetails.name, width, [&](const std::string& run)
+			{
+				int measuredWidth = 0;
+				int measuredHeight = 0;
+				if (engine != nullptr && engine->measureText(run, fontSize, measuredWidth, measuredHeight))
+				{
+					lineHeight = std::max(lineHeight, measuredHeight);
+					return measuredWidth;
+				}
+				return static_cast<int>(TextLayout::countUtf8Characters(run)) * fontSize;
+			});
+		selectedDetails.titleLineHeight = lineHeight;
+	}
+	const int rows = std::min(DetailTitleRows, static_cast<int>(selectedDetails.titleLines.size()));
+	return rows * selectedDetails.titleLineHeight;
+}
+
 void ResourceSelectScene::drawResourceDetails()
 {
 	if (detailArea.w <= 0 || detailArea.h <= 0
@@ -9835,14 +9943,27 @@ void ResourceSelectScene::drawResourceDetails()
 		detailArea.w + 2, detailArea.h + 2, 152, 126, 78, 120);
 	engine->fillRect(detailArea.x, detailArea.y,
 		detailArea.w, detailArea.h, 24, 20, 18, 226);
+	const int lineCount = static_cast<int>(selectedDetails.titleLines.size());
+	if (lineCount > 0)
+	{
+		const int pages = (lineCount + DetailTitleRows - 1) / DetailTitleRows;
+		const int firstLine = static_cast<int>(
+			((getTime() - selectedDetails.titleStartTime) / DetailTitlePageDuration) % pages) * DetailTitleRows;
+		for (int row = 0; row < DetailTitleRows && firstLine + row < lineCount; ++row)
+		{
+			drawTextLine(selectedDetails.titleLines[firstLine + row], detailTitleArea.x,
+				detailTitleArea.y + row * selectedDetails.titleLineHeight,
+				selectedDetails.titleFontSize, 0xFFFFF2C8, 0, selectedDetails.titleFontSize);
+		}
+	}
 	drawCover();
 
-	const int detailPadding = wideDetailLayout ? 12 : 8;
 	const int textX = coverArea.x + coverArea.w
 		+ (wideDetailLayout ? 12 : 10);
-	const int metadataTextRight =
-		detailArea.x + detailArea.w - detailPadding;
-	int titleTextRight = metadataTextRight;
+	const int textRight = detailBodyArea.x + detailBodyArea.w;
+	const int bodyBottom = detailBodyArea.y + detailBodyArea.h;
+	int actionLeft = textRight;
+	int actionBottom = detailBodyArea.y;
 	const std::array<std::shared_ptr<FlatTextButton>, 2> detailButtons =
 	{
 		onlineActionButton,
@@ -9852,11 +9973,10 @@ void ResourceSelectScene::drawResourceDetails()
 	{
 		if (button != nullptr && button->visible)
 		{
-			titleTextRight = std::min(titleTextRight, button->rect.x - 8);
+			actionLeft = std::min(actionLeft, button->rect.x - 8);
+			actionBottom = std::max(actionBottom, button->rect.y + button->rect.h + 4);
 		}
 	}
-	const int titleTextWidth = std::max(1, titleTextRight - textX);
-	const int metadataTextWidth = std::max(1, metadataTextRight - textX);
 	const std::string author = selectedDetails.author.empty()
 		? std::string(u8"作者：未声明") : selectedDetails.author;
 	std::string versionComparison;
@@ -9882,62 +10002,37 @@ void ResourceSelectScene::drawResourceDetails()
 	const std::string statusMetadata =
 		u8"状态：" + selectedDetails.runStatus;
 
+	int lineY = wideDetailLayout ? actionBottom : detailBodyArea.y;
+	const auto drawMetadata = [&](const std::string& text, int fontSize, unsigned int color)
+	{
+		const int width = (lineY < actionBottom ? actionLeft : textRight) - textX;
+		if (width > 0 && lineY + fontSize + 2 <= bodyBottom)
+		{
+			drawTextLine(text, textX, lineY, fontSize, color, width, 14);
+		}
+		lineY += fontSize + 4;
+	};
 	if (!wideDetailLayout)
 	{
-		int lineY = detailArea.y + detailPadding;
-		drawTextLine(
-			u8"简介：" + singleLineText(selectedDetails.description),
-			textX, lineY, 15, 0xFFFFF2C8, titleTextWidth, 14);
-		lineY += 20;
-		if (detailArea.h < 60)
+		drawMetadata(u8"简介：" + singleLineText(selectedDetails.description), 15, 0xFFFFF2C8);
+		if (detailBodyArea.h >= 56)
 		{
-			drawTextLine(statusMetadata,
-				textX, lineY, 14, 0xFFAAA28E, metadataTextWidth, 14);
-			return;
+			drawMetadata(releaseMetadata, 14, 0xFFC4B48E);
 		}
-		drawTextLine(releaseMetadata,
-			textX, lineY, 14, 0xFFC4B48E, titleTextWidth, 14);
-		lineY += 19;
-		drawTextLine(statusMetadata,
-			textX, lineY, 14, 0xFFAAA28E, metadataTextWidth, 14);
+		drawMetadata(statusMetadata, 14, 0xFFAAA28E);
 		return;
 	}
-
-	int lineY = detailArea.y + detailPadding;
-	drawTextLine(selectedDetails.name,
-		textX, lineY, 20, 0xFFFFF2C8, titleTextWidth, 13);
-	lineY += 24;
-	for (const auto& button : detailButtons)
-	{
-		if (button != nullptr && button->visible)
-		{
-			lineY = std::max(
-				lineY,
-				button->rect.y + button->rect.h + 6);
-		}
-	}
-	drawTextLine(author,
-		textX, lineY, 15, 0xFFD8C59A, metadataTextWidth, 14);
-	lineY += 20;
-	drawTextLine(versionComparison,
-		textX, lineY, 15, 0xFFD8C59A, metadataTextWidth, 14);
-	lineY += 20;
-	drawTextLine(releaseMetadata,
-		textX, lineY, 14, 0xFFC4B48E, metadataTextWidth, 14);
-	lineY += 19;
-	drawTextLine(statusMetadata,
-		textX, lineY, 14, 0xFFAAA28E, metadataTextWidth, 14);
-	lineY += 19;
+	drawMetadata(author, 15, 0xFFD8C59A);
+	drawMetadata(versionComparison, 15, 0xFFD8C59A);
+	drawMetadata(releaseMetadata, 14, 0xFFC4B48E);
+	drawMetadata(statusMetadata, 14, 0xFFAAA28E);
 
 	const int descriptionY = std::max(
 		coverArea.y + coverArea.h + 8, lineY);
 	const Rect descriptionArea =
 	{
-		detailArea.x + detailPadding,
-		descriptionY,
-		std::max(1, detailArea.w - detailPadding * 2),
-		std::max(0,
-			detailArea.y + detailArea.h - detailPadding - descriptionY)
+		detailBodyArea.x, descriptionY, detailBodyArea.w,
+		std::max(0, bodyBottom - descriptionY)
 	};
 	drawWrappedDescription(
 		u8"简介：" + selectedDetails.description,
@@ -10266,6 +10361,11 @@ void ResourceSelectScene::onChildCallBack(PElement child)
 		activateResourceDialogSecondary();
 		return;
 	}
+	if (child == resourceInstallBackButton)
+	{
+		dismissResourceInstallDialog();
+		return;
+	}
 	if (child == resourceInstallPreviousPageButton)
 	{
 		moveResourceInstallConfirmationPage(-1);
@@ -10455,6 +10555,7 @@ void ResourceSelectScene::onWindowResize(int width, int height)
 	rect.w = width;
 	rect.h = height;
 	textCache.clear();
+	selectedDetails.titleWidth = 0;
 	if (displaySettingsVisible && engine != nullptr &&
 		pendingDisplaySettings.fullScreenMode == FullScreenMode::window)
 	{

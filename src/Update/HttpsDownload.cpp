@@ -1,4 +1,5 @@
 #include "HttpsDownload.h"
+#include "NativeFileSystemPath.h"
 
 #include "../File/ResourcePathSafety.h"
 #if defined(__APPLE__)
@@ -41,6 +42,7 @@
 
 namespace
 {
+using OnlineUpdate::fileSystemPathForIo;
 bool startsWithHttps(std::string_view url) noexcept
 {
 	constexpr std::string_view Scheme = "https://";
@@ -221,13 +223,13 @@ bool isSafeWindowsDirectory(const std::filesystem::path& path)
 {
 	std::error_code error;
 	const std::filesystem::file_status status =
-		std::filesystem::symlink_status(path, error);
+		std::filesystem::symlink_status(fileSystemPathForIo(path), error);
 	if (error || !std::filesystem::is_directory(status) ||
 		std::filesystem::is_symlink(status))
 	{
 		return false;
 	}
-	const DWORD attributes = GetFileAttributesW(path.c_str());
+	const DWORD attributes = GetFileAttributesW(fileSystemPathForIo(path).c_str());
 	return attributes != INVALID_FILE_ATTRIBUTES &&
 		(attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
 }
@@ -1040,7 +1042,7 @@ bool isSafePosixDirectory(const std::filesystem::path& path)
 {
 	std::error_code error;
 	const std::filesystem::file_status status =
-		std::filesystem::symlink_status(path, error);
+		std::filesystem::symlink_status(fileSystemPathForIo(path), error);
 	return !error && std::filesystem::is_directory(status) &&
 		!std::filesystem::is_symlink(status);
 }
@@ -1376,7 +1378,7 @@ HttpsDownloadResult downloadHttpsToNewFile(
 		return result;
 	}
 	WindowsFileHandle output(CreateFileW(
-		destinationPath.c_str(),
+		fileSystemPathForIo(destinationPath).c_str(),
 		GENERIC_WRITE,
 		0,
 		nullptr,
@@ -1447,7 +1449,7 @@ HttpsDownloadResult downloadHttpsToNewFile(
 	{
 		// Close the file before deleting the partial download.
 		output.close();
-		if (!DeleteFileW(destinationPath.c_str()))
+		if (!DeleteFileW(fileSystemPathForIo(destinationPath).c_str()))
 		{
 			const DWORD cleanupError = GetLastError();
 			if (cleanupError != ERROR_FILE_NOT_FOUND)

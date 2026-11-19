@@ -68,7 +68,7 @@ bool canReplaceRecordedEquipment(const std::shared_ptr<NPC>& partner, int slot,
 	const std::string& replacement, std::string* message)
 {
 	const int index = partner->getPartnerCharacterIndex();
-	if (index < 0) return true;
+	if (index < 0 || !partner->hasPartnerCharacterRecord()) return true;
 	std::shared_ptr<INIReader> ini;
 	const auto status = readCharacterRecord(std::string(GOODS_INI_NAME)
 		+ std::to_string(index) + GOODS_INI_EXT, ini);
@@ -127,7 +127,7 @@ void PartnerManager::transferPartnerListToNPCManager()
 {
 	for (size_t i = 0; i < tempPartnerList.size(); i++)
 	{
-		gm->npcManager->addNPC(tempPartnerList[i]);
+		gm->npcManager->addNPC(tempPartnerList[i], true);
 	}
 	tempPartnerList.clear();
 }
@@ -204,10 +204,10 @@ bool PartnerManager::restoreCharacterEquipment(NPC& partner, int characterIndex)
 bool PartnerManager::saveCharacterSnapshot(const std::shared_ptr<NPC>& partner)
 {
 	const bool neutralPartner = partner != nullptr && partner->relation == nrNeutral;
-	if (gm == nullptr || !gm->global.feature.restorePartnerAttributes || partner == nullptr
+	if (gm == nullptr || !gm->global.feature.partnerCharacterSystem || partner == nullptr
 		|| !isActivePartner(partner) || (partner->relation != nrFriendly && !neutralPartner)) return true;
 	const int index = partner->getPartnerCharacterIndex();
-	if (index < 0) return true;
+	if (index < 0 || !partner->hasPartnerCharacterRecord()) return true;
 	if (!partner->characterEquipmentSynchronized)
 	{
 		GameLog::write("PartnerManager: unresolved legacy equipment for %s\n", partner->npcName.c_str());
@@ -865,7 +865,7 @@ bool PartnerManager::load(int index, std::string* failureReason)
 	std::vector<std::shared_ptr<NPC>> loadedPartnerList;
 	loadedPartnerList.reserve(static_cast<size_t>(loadCount));
 	bool legacyEquipment = false;
-	if (gm->global.feature.restorePartnerAttributes && loadCount > 0)
+	if (gm->global.feature.partnerCharacterSystem && loadCount > 0)
 	{
 		std::shared_ptr<INIReader> globalIni;
 		const auto globalStatus = SaveIniPersistence::read(SaveFileManager::CurrentPath() + GLOBAL_INI, globalIni);
@@ -882,7 +882,7 @@ bool PartnerManager::load(int index, std::string* failureReason)
 		partner->initFromIni(&ini, section);
 		const int characterIndex = partner->getPartnerCharacterIndex();
 		// Before 1.1.5 these partners could not equip items: goodsN.ini owns their equipment.
-		if (legacyEquipment && characterIndex >= 0 && partner->canEquip <= 0
+		if (legacyEquipment && characterIndex >= 0 && partner->hasPartnerCharacterRecord() && partner->canEquip <= 0
 			&& (partner->relation == nrFriendly || partner->relation == nrNeutral))
 		{
 			partner->characterEquipmentSynchronized = false;
@@ -934,6 +934,9 @@ bool PartnerManager::save(int index)
 	{
 		section = convert::formatString("Partner%03d", i);
 		tempPartnerList[i]->saveToIni(&ini, section);
+		const Point savedPosition = tempPartnerList[i]->positionForWorldSave();
+		ini.SetInteger(section, "MapX", savedPosition.x);
+		ini.SetInteger(section, "MapY", savedPosition.y);
 	}
 	tempPartnerList.resize(0);
 	const bool saved = ini.saveToFile(SaveFileManager::CurrentPath() + fName);

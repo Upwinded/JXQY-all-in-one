@@ -3,6 +3,7 @@
 #include "../../libconvert/libconvert.h"
 #include "MenuResource.h"
 #include "../../Component/TextLayout.h"
+#include "../../Engine/Engine.h"
 #include <algorithm>
 #include <utility>
 
@@ -23,7 +24,77 @@ MagicMenu::~MagicMenu()
 std::shared_ptr<NPC> MagicMenu::getDisplayedPartner() const
 {
 	auto partner = selectedPartner.lock();
-	return partner && gm->partnerManager.isActivePartner(partner) && partner->canViewPartnerDetails() ? partner : nullptr;
+	return partner && gm->partnerManager.isActivePartner(partner) && partner->canSelectPartnerDetails() ? partner : nullptr;
+}
+
+std::shared_ptr<NPC> MagicMenu::getCombatPartner() const
+{
+	const auto partner = getDisplayedPartner();
+	return partner && !partner->hasPartnerCharacterRecord() ? partner : nullptr;
+}
+
+Rect MagicMenu::combatListRect() const
+{
+	if (item.empty()) return {};
+	Rect area = item.front()->rect;
+	for (const auto& slot : item)
+	{
+		const auto& cell = slot->rect;
+		const int right = std::max(area.x + area.w, cell.x + cell.w);
+		const int bottom = std::max(area.y + area.h, cell.y + cell.h);
+		area.x = std::min(area.x, cell.x);
+		area.y = std::min(area.y, cell.y);
+		area.w = right - area.x;
+		area.h = bottom - area.y;
+	}
+	return area;
+}
+
+int MagicMenu::combatPageSize() const
+{
+	return std::max(1, (combatListRect().h - 36) / 26);
+}
+
+void MagicMenu::updateCombatScroll(const NPC& partner)
+{
+	if (!scrollbar) return;
+	const int maximum = std::max(0, static_cast<int>(partner.attackOptions.size()) - combatPageSize());
+	if (scrollbar->max != maximum)
+	{
+		scrollbar->max = maximum;
+		scrollbar->setPosition(std::min(scrollbar->position, maximum));
+	}
+	scrollbar->visible = scrollbar->activated = maximum > 0;
+}
+
+void MagicMenu::onDrawEnd()
+{
+	ConfigDrivenPanel::onDrawEnd();
+	const auto partner = getCombatPartner();
+	if (!partner) return;
+	const auto area = combatListRect();
+	if (area.w <= 12 || area.h <= 0) return;
+	const bool light = gm->global.feature.qingyuUi;
+	const auto ink = light ? 0xFF453A29u : 0xFFEAE5CCu;
+	if (light) engine->fillRect(area.x, area.y, area.w, area.h, 237, 235, 216, 255);
+	else engine->fillRect(area.x, area.y, area.w, area.h, 28, 43, 36, 250);
+	combatHeading.draw(engine, u8"战斗招式", area.x + 10, area.y + 5, 16, ink);
+	engine->fillRect(area.x + 10, area.y + 29, area.w - 20, 1, 150, 141, 107, 255);
+	const int offset = scrollbar ? scrollbar->position : 0;
+	const auto& options = partner->attackOptions;
+	const int count = options.empty() ? 1 : std::min(combatPageSize(), static_cast<int>(options.size()) - offset);
+	if (count <= 0) return;
+	combatRows.resize(count);
+	for (int row = 0; row < count; ++row)
+	{
+		const auto& text = options.empty() ? std::string(u8"暂无战斗招式") : options[offset + row].magic->name;
+		const auto& texture = combatRows[row].get(engine, text, 16, ink);
+		int width = 0, height = 0;
+		if (!texture || !engine->getImageSize(texture, width, height) || width <= 0) continue;
+		const int fit = std::min(width, area.w - 20);
+		Rect dest = { area.x + 10, area.y + 36 + 26 * row, fit, height * fit / width };
+		engine->drawImage(texture, nullptr, &dest);
+	}
 }
 
 const MagicInfo* MagicMenu::displayedMagicInfo(int index) const
@@ -56,11 +127,17 @@ int MagicMenu::detailedMagicIndex() const
 
 bool MagicMenu::showDetails(int listIndex, bool playerMagic)
 {
-	if (playerMagic && showingPartnerMagic) showPartnerMagic(nullptr);
-	const auto* info = displayedMagicInfo(listIndex);
+	const auto* info = playerMagic
+		? (gm->magicManager.magicListExists(listIndex) ? &gm->magicManager.magicList[listIndex] : nullptr)
+		: displayedMagicInfo(listIndex);
 	if (!detailText || !info
 		|| !(isDisplayIndex(listIndex) || gm->magicManager.isStoreIndex(listIndex)
 			|| gm->magicManager.isBottomIndex(listIndex) || gm->magicManager.isPracticeIndex(listIndex))) return false;
+	if (playerMagic && showingPartnerMagic)
+	{
+		if (gm->menu->equipMenu) gm->menu->equipMenu->selectPartner(nullptr);
+		else showPartnerMagic(nullptr);
+	}
 	if (showingTalents && !isDisplayIndex(listIndex)) showTalents(false);
 	if (!visible) gm->menu->toggleMagicView();
 	gm->menu->cancelControllerInteraction();
@@ -79,18 +156,24 @@ bool MagicMenu::showDetails(int listIndex, bool playerMagic)
 
 void MagicMenu::setDetailVisibility()
 {
+	const auto combatPartner = getCombatPartner();
+	for (const auto& slot : item) slot->visible = slot->activated = !showingDetails && !combatPartner;
+	if (scrollbar) scrollbar->visible = scrollbar->activated = !showingDetails;
+	if (combatPartner) updateCombatScroll(*combatPartner);
 	if (!detailText) return;
 	const bool hasTalents = !showingPartnerMagic && gm->global.magicLayout.talentBegin >= 0;
 	for (const auto& entry : componentMap)
 	{
 		if (entry.first.rfind("heading", 0) == 0) continue;
 		const bool detail = entry.first.rfind("detail", 0) == 0;
+		if (combatPartner && (entry.first.rfind("item", 0) == 0 || entry.second == scrollbar)) continue;
 		entry.second->visible = entry.second->activated = detail == showingDetails;
 	}
 	if (magicTab) magicTab->visible = magicTab->activated = !showingDetails && hasTalents;
 	if (talentTab) talentTab->visible = talentTab->activated = !showingDetails && hasTalents;
 	if (auto caption = getComponentByName("listCaption"))
-		caption->visible = caption->activated = !showingDetails && !hasTalents;
+		caption->visible = caption->activated = !showingDetails && !hasTalents && !combatPartner;
+	if (auto hint = getComponentByName("hint"); combatPartner && hint) hint->visible = false;
 	if (auto heading = getComponentByName<Label>("heading"))
 	{
 		auto partner = getDisplayedPartner();
@@ -310,6 +393,11 @@ void MagicMenu::showTalents(bool value)
 
 void MagicMenu::updateMagic()
 {
+	if (const auto partner = getCombatPartner())
+	{
+		updateCombatScroll(*partner);
+		return;
+	}
 	if (scrollbar != nullptr)
 	{
 		const int columns = std::max(1, scrollbar->lineSize);
@@ -359,6 +447,11 @@ void MagicMenu::onUpdate()
 	{
 		if (showingPartnerMagic && !getDisplayedPartner()) showPartnerMagic(nullptr);
 		updateSkillTreeEntry();
+		if (const auto partner = getCombatPartner())
+		{
+			updateCombatScroll(*partner);
+			return;
+		}
 		updateDetails();
 		for (size_t i = 0; i < item.size(); ++i)
 		{
@@ -369,6 +462,7 @@ void MagicMenu::onUpdate()
 
 void MagicMenu::onEvent()
 {
+	if (getCombatPartner()) return;
 	if (skillTreeEntry && skillTreeEntry->visible && skillTreeEntry->getResult(erClick))
 	{
 		gm->menu->openSkillTree();
@@ -561,6 +655,8 @@ void MagicMenu::init()
 
 void MagicMenu::freeResource()
 {
+	combatHeading.clear();
+	combatRows.clear();
 	selectedPartner.reset();
 	showingPartnerMagic = false;
 	skillTreeEntry = nullptr;
@@ -620,6 +716,11 @@ bool MagicMenu::scrollMouseWheel(int steps)
 	{
 		return false;
 	}
+	if (getCombatPartner() && scrollbar)
+	{
+		scrollbar->setPosition(std::clamp(scrollbar->position + steps, 0, scrollbar->max));
+		return true;
+	}
 	if (showingDetails)
 	{
 		changeDetailPage(steps);
@@ -638,6 +739,7 @@ bool MagicMenu::activateControllerFocus(ControllerFocusTarget target)
 bool MagicMenu::focusControllerDefault()
 {
 	deactivateControllerFocus();
+	if (getCombatPartner()) return focusControllerElement(scrollbar);
 	if (showingDetails) return detailFocused = detailFocus.focusDefault();
 	updateSkillTreeEntry();
 	if (skillTreeEntry && skillTreeEntry->visible) return focusControllerElement(skillTreeEntry);
@@ -646,11 +748,13 @@ bool MagicMenu::focusControllerDefault()
 
 bool MagicMenu::isControllerFocusActive() const
 {
+	if (getCombatPartner()) return scrollbar && scrollbar->visible && scrollbar->isFocused();
 	return skillTreeEntryFocused || (showingDetails && detailFocused) || tabFocused || slotController.isActive();
 }
 
 void MagicMenu::deactivateControllerFocus()
 {
+	if (scrollbar) scrollbar->setFocused(false);
 	skillTreeEntryFocused = false;
 	if (skillTreeEntry) skillTreeEntry->setFocused(false);
 	detailFocused = false;
@@ -663,6 +767,7 @@ void MagicMenu::deactivateControllerFocus()
 
 PElement MagicMenu::controllerFocusedElement() const
 {
+	if (getCombatPartner()) return isControllerFocusActive() ? scrollbar : nullptr;
 	if (skillTreeEntryFocused) return skillTreeEntry;
 	if (showingDetails) return detailFocused ? detailFocus.getFocusedElement() : nullptr;
 	if (tabFocused) return showingTalents ? talentTab : magicTab;
@@ -671,6 +776,7 @@ PElement MagicMenu::controllerFocusedElement() const
 
 std::vector<PElement> MagicMenu::controllerFocusCandidates() const
 {
+	if (getCombatPartner()) return scrollbar && scrollbar->visible ? std::vector<PElement>{scrollbar} : std::vector<PElement>{};
 	if (showingDetails) return detailFocus.getAvailableFocusElements();
 	auto candidates = slotController.controllerFocusCandidates();
 	if (skillTreeEntry && skillTreeEntry->visible && skillTreeEntry->activated) candidates.push_back(skillTreeEntry);
@@ -684,6 +790,12 @@ std::vector<PElement> MagicMenu::controllerFocusCandidates() const
 
 bool MagicMenu::focusControllerElement(const PElement& element)
 {
+	if (getCombatPartner())
+	{
+		if (!scrollbar || !scrollbar->visible || element != scrollbar) return false;
+		scrollbar->setFocused(true);
+		return true;
+	}
 	if (element != nullptr && element == skillTreeEntry && element->visible && element->activated)
 	{
 		deactivateControllerFocus();
@@ -806,6 +918,18 @@ void MagicMenu::cancelControllerInteraction()
 
 bool MagicMenu::onHandleUIAction(UIAction action)
 {
+	if (getCombatPartner())
+	{
+		if (!isControllerFocusActive()) return false;
+		switch (action)
+		{
+		case UIAction::NavigateUp: return scrollMouseWheel(-1);
+		case UIAction::NavigateDown: return scrollMouseWheel(1);
+		case UIAction::PagePrevious: return scrollMouseWheel(-combatPageSize());
+		case UIAction::PageNext: return scrollMouseWheel(combatPageSize());
+		default: return false;
+		}
+	}
 	if (skillTreeEntryFocused)
 	{
 		if (action == UIAction::Confirm) return gm->menu->openSkillTree();

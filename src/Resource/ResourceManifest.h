@@ -11,8 +11,12 @@
 enum class DefeatedNpcExperienceMode
 {
 	StoredExperience,
-	LevelProductWithBonus
+	LevelProductWithBonus,
+	MoonShadowLevelDifference,
+	NewSwordLevelDifference
 };
+
+const char* defeatedNpcExperienceModeToString(DefeatedNpcExperienceMode mode);
 
 enum class LevelUpThresholdMode
 {
@@ -84,6 +88,11 @@ struct ResourceManifest
 	LevelUpThresholdMode levelUpThresholdMode =
 		LevelUpThresholdMode::GreaterThanOrEqual;
 	bool levelUpThresholdModeDefined = false;
+
+	// [OpeningGrowth] applies only to the pack that declares it.
+	int openingGrowthPlayerIndex = -1;
+	int openingGrowthLevel = 0;
+	std::string openingGrowthLevelFile;
 
 	// [Gameplay]
 	int partnerFollowRadius = 1;

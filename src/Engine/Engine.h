@@ -8,6 +8,7 @@
 
 #include "EngineBase.h"
 
+#include <array>
 #include <thread>
 
 enum MusicType
@@ -22,9 +23,13 @@ class Engine final : private EngineBase
 {
 #if defined(JXQY_ENABLE_TEST_HOOKS)
 	friend class GameplayAutomationTestAccess;
+	friend class OriginalMovementRuntimeTestAccess;
+	inline static thread_local std::array<int, 3> lastRandomDrawForTests{};
 #endif
 	friend class CoreLifecycleTestAccess;
+	friend class SpatialCoverageTestAccess;
 	friend class GamepadEssentialUITestAccess;
+	friend class GambleMenuTestAccess;
 	friend class FontSelectionTestAccess;
 	friend class GamepadWorldRuntimeTestAccess;
 	friend class MobileExternalInputRuntimeTestAccess;

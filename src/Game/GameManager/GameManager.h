@@ -97,6 +97,7 @@ public:
 	enum class CheatAction
 	{
 		ToggleInvincibility,
+		ToggleRunWithoutThewCost,
 		RestorePlayerResources,
 		IncreasePracticeMagicLevel,
 		IncreasePlayerLevel,
@@ -115,6 +116,7 @@ public:
 
 	bool isCheatModeEnabled() const noexcept;
 	bool isCheatInvincibilityEnabled() const noexcept;
+	bool isCheatRunWithoutThewCostEnabled() const noexcept;
 	bool shouldProtectPlayerFromCheatDamage() const noexcept;
 	CheatOperationResult setCheatModeEnabled(bool enabled);
 	CheatOperationResult toggleCheatMode();
@@ -216,8 +218,8 @@ public:
 	int lastScriptSoundMapY = 0;
 	int lastScriptSoundOffsetX1000 = 0;
 	int lastScriptSoundOffsetY1000 = 0;
-	bool queueObjectInteraction(std::shared_ptr<Object> obj, bool useRightScript = false, bool running = false);
-	bool queueNPCInteraction(std::shared_ptr<NPC> npc, bool useRightScript = false, bool running = false);
+	bool queueObjectInteraction(std::shared_ptr<Object> obj, bool useRightScript = false, bool running = false, bool touchMovement = false);
+	bool queueNPCInteraction(std::shared_ptr<NPC> npc, bool useRightScript = false, bool running = false, bool touchMovement = false);
 	bool queueNearestObjectInteraction(bool useRightScript = false, bool running = false, int radius = 2);
 	bool queueNearestNPCInteraction(bool useRightScript = false, bool running = false, int radius = 2);
 	bool queueObjectScriptInteraction(std::shared_ptr<Object> obj,
@@ -348,6 +350,7 @@ private:
 	bool applyCheatPracticeMagicLevelIncrease();
 	bool cheatMode = false;
 	bool cheatInvincibilityEnabled = false;
+	bool cheatRunWithoutThewCostEnabled = false;
 
 private:
 	bool writeCurrentSave(

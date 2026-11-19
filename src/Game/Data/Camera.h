@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 
+class NPC;
+
 class Camera :
 	public GameElement
 {
@@ -22,6 +24,8 @@ private:
 	int directionalMoveSpeed = 0;
 	PointBase<double> directionalMoveRemainder = { 0.0, 0.0 };
 	bool csharpDirectionalMove = false;
+	std::weak_ptr<NPC> scriptPlacementFollowTarget;
+	PointEx scriptPlacementLastWorldPosition = { 0.0, 0.0 };
 
 public:
 	struct DirectionalFrameMoveStep
@@ -34,11 +38,12 @@ public:
 	bool followPlayer = true;
 	void flyTo(int dir, int distance, int speed);
 	void flyToEx(int dir, int distance, int speed);
-	void flyToPosition(int x, int y, int speed);
+	bool flyToPosition(int x, int y, int speed);
 	void moveForFrameCount(int dir, int frameCount, int speed);
 
 	void setFlyTo(int dir, int distance, int speed);
-	void setFollowPlayer();
+	void setFollowPlayer(bool enabled = true);
+	void preserveViewForScriptPosition(const std::shared_ptr<NPC>& character);
 
 	// Recalculate position/offset from the current follow target and map bounds.
 	// Does not change followPlayer/flying or clear differencePosition.
@@ -124,6 +129,10 @@ public:
 		double frameCount = 1.0,
 		bool csharpProtocol = false)
 	{
+		if (!csharpProtocol && (direction < 0 || direction > 7))
+		{
+			return { {}, remainder };
+		}
 		const int normalizedDirection =
 			direction >= 0 && direction <= 7 ? direction : 0;
 		const PointBase<double> directions[8] =
@@ -192,6 +201,8 @@ private:
 	void clearDirectionalFrameMove();
 	void setDirectionalFrameMove(int direction, double frames, int speed, bool csharpProtocol);
 	void updateDirectionalFrameMove(UTime frameTime);
+	std::shared_ptr<NPC> resolveFollowTarget();
+	void updateFollowTarget();
 	virtual void onUpdate();
 	virtual void onEvent();
 	void onWindowResize(int width, int height) override;

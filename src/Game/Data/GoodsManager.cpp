@@ -638,6 +638,7 @@ bool GoodsManager::addItem(const std::string & itemName, int num)
 	{
 		if (countFreeBagSlots(*this) < num)
 		{
+			gm->showMessage(u8"物品栏已满！！");
 			return false;
 		}
 
@@ -656,8 +657,12 @@ bool GoodsManager::addItem(const std::string & itemName, int num)
 		for (const Goods& instance : instances)
 		{
 			const int freeIndex = findFreeBagIndex(*this);
-			if (freeIndex < 0 ||
-				!setGoodsListSlot(goodsList[freeIndex], instance.sourceFileName, instance, 1))
+			if (freeIndex < 0)
+			{
+				gm->showMessage(u8"物品栏已满！！");
+				return false;
+			}
+			if (!setGoodsListSlot(goodsList[freeIndex], instance.sourceFileName, instance, 1))
 			{
 				return false;
 			}
@@ -691,6 +696,7 @@ bool GoodsManager::addItem(const std::string & itemName, int num)
 	{
 		if (countFreeBagSlots(*this) < num)
 		{
+			gm->showMessage(u8"物品栏已满！！");
 			return false;
 		}
 		int lastIndex = -1;
@@ -699,6 +705,7 @@ bool GoodsManager::addItem(const std::string & itemName, int num)
 			int freeIndex = findFreeBagIndex(*this);
 			if (freeIndex < 0)
 			{
+				gm->showMessage(u8"物品栏已满！！");
 				return false;
 			}
 			if (!setGoodsListSlot(goodsList[freeIndex], itemName, templateGoods, 1))
@@ -728,6 +735,7 @@ bool GoodsManager::addItem(const std::string & itemName, int num)
 		gm->showMessage(convert::formatString("得到%s!", goodsList[freeIndex].goods->name.c_str()));
 		return true;
 	}
+	gm->showMessage(u8"物品栏已满！！");
 	return false;
 }
 
@@ -901,7 +909,7 @@ bool GoodsManager::useItem(int itemIndex)
 				shareDrug(partner, true);
 			}
 		}
-		if (gm->global.feature.restorePartnerAttributes)
+		if (gm->global.feature.sharePartnerDrugEffects)
 		{
 			for (const auto& partner : gm->partnerManager.findPartnersFromNPCManager())
 			{

@@ -4,6 +4,7 @@
 #include "ControllerPromptPresenter.h"
 #include "UIFocusManager.h"
 #include "OptionLayout.h"
+#include "MoreSettingsLayout.h"
 
 #include <vector>
 
@@ -12,7 +13,7 @@ class Option :
 {
 	friend class CoreLifecycleTestAccess;
 public:
-	Option();
+	explicit Option(bool moreSettings = false);
 	virtual ~Option();
 	virtual void init() override;
 
@@ -38,6 +39,16 @@ public:
 	std::shared_ptr<FlatTextButton> experienceMultiplierButton = nullptr;
 	std::shared_ptr<FlatTextButton> themeButton = nullptr;
 	std::shared_ptr<FlatTextButton> automaticSaveButton = nullptr;
+	std::shared_ptr<FlatTextButton> moreSettingsButton = nullptr;
+	bool isMoreSettings() const
+	{
+		return moreSettingsMode;
+	}
+	int getSettingsPage() const
+	{
+		return settingsPage;
+	}
+	void selectSettingsPage(int page);
 
 private:
 	struct ElementPresentationState
@@ -48,6 +59,25 @@ private:
 	};
 
 	void freeResource();
+	void initializeMoreSettings();
+	void layoutMoreSettings();
+	void syncMoreSettings();
+	void configureMoreSettingsFocus(const std::string& preferredFocusId);
+	void activateMoreSetting(const std::string& name);
+	void openMoreSettings();
+	void syncConfigControls();
+	bool usesManagedSettings() const
+	{
+		return moreSettingsMode || moreSettingsButton != nullptr;
+	}
+	bool moreSettingsMode = false;
+	int settingsPage = 0;
+	std::array<int, 3> settingsOffsets{};
+	std::array<std::shared_ptr<FlatTextButton>, 3> settingsTabs;
+	std::array<std::shared_ptr<FlatTextButton>, 3> movementChoices;
+	FlatTextButtonStyle settingsButtonStyle;
+	std::map<std::string, FlatTextButtonStyle> settingsButtonStyles;
+	std::shared_ptr<Label> settingsHelp;
 	void configureFocus(const std::string& preferredFocusId);
 	void configureCheatPanelFocus(const std::string& preferredFocusId);
 	void closeMenu();
@@ -84,12 +114,14 @@ private:
 	void closeCheatPanel();
 	void toggleCheatModeOption();
 	void toggleInvincibilityOption();
+	void toggleRunWithoutThewCostOption();
 	Rect getCheatPanelRect() const;
 
 	std::shared_ptr<Label> cheatPanelTitle = nullptr;
 	std::shared_ptr<Label> cheatResultLabel = nullptr;
 	std::shared_ptr<FlatTextButton> cheatModeButton = nullptr;
 	std::shared_ptr<FlatTextButton> invincibilityButton = nullptr;
+	std::shared_ptr<FlatTextButton> runWithoutThewCostButton = nullptr;
 	std::shared_ptr<FlatTextButton> restoreResourcesButton = nullptr;
 	std::shared_ptr<FlatTextButton> increaseMagicLevelButton = nullptr;
 	std::shared_ptr<FlatTextButton> increasePlayerLevelButton = nullptr;

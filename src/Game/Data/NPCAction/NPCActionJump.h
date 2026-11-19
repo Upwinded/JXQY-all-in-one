@@ -20,7 +20,8 @@ public:
     UTime getActionTime() const override;
     void playSound() override;
 
-    std::vector<Point> getStepPositions() const override;
+    std::optional<Point> getReservedPosition() const override;
+    Point positionForWorldSave() const;
 
 private:
     void updateJumpDownPhase();
@@ -30,8 +31,13 @@ private:
     UTime getElapsedTime() const;
     bool canJumpToDest() const;
     void clearJumpDest();
+    void finalizePlacement(bool naturalLanding);
     
     float _jumpSpeed = 10.0f;
+    float _jumpGameSpeed = 0.0f;
     bool _stepAdded = false;
+    Point _origin = { 0, 0 };
+    Point _landing = { 0, 0 };
+    bool _departed = false;
     NPCActionType _lockedJumpAction = NPCActionType::acJump;
 };

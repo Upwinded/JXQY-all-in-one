@@ -115,7 +115,7 @@ void PartnerEquipMenu::setPartner(std::shared_ptr<NPC> value)
 		cancelControllerInteraction();
 	}
 	partner = value;
-	visible = (partner != nullptr && partner->canChangePartnerEquipment());
+	visible = partner != nullptr && partner->canSelectPartnerDetails() && partner->canChangePartnerEquipment();
 	updateGoods();
 	if (visible)
 	{

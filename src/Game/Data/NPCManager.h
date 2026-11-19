@@ -231,7 +231,7 @@ public:
 	void removeNPCOnlyFromList(std::shared_ptr<NPC> npc);
 
 	void addNPC(std::string iniName, int x, int y, int dir);
-	void addNPC(std::shared_ptr<NPC> npc);
+	void addNPC(std::shared_ptr<NPC> npc, bool preserveAction = false);
 
 	void freeResource();
 

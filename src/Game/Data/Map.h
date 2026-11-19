@@ -8,6 +8,7 @@
 #include "NPC.h"
 #include "Object.h"
 #include "WaterEffect.h"
+#include "MapSpatialIndex.h"
 
 /*
 运行时只接受结构完整的 MAP File Ver3.0。Ver2.0 只是编辑器/CLI 的迁移输入。
@@ -38,18 +39,6 @@ mpcCount。基础头后依次是扩展 MPC 路径、MPC 信息块和 10 字节�
 1byte ：陷阱 : 01 - 19（陷阱索引）
 2bytes : 0x00 0x1F"
 */
-
-struct DataTile
-{
-	std::list<std::shared_ptr<Object>> objList;
-	std::list<std::shared_ptr<NPC>> npcList;
-	std::list<std::shared_ptr<NPC>> stepNPCList;
-};
-
-struct DataMap
-{
-	std::vector<std::vector<DataTile>> tile;
-};
 
 struct LinePathPoint
 {
@@ -106,7 +95,7 @@ public:
 
 	private:
 		std::shared_ptr<MapData> parsedData;
-		DataMap preparedDataMap;
+		MapSpatialIndex preparedSpatialIndex;
 		std::shared_ptr<MapMpc> preparedMapMpc;
 		bool mapMpcPrepared = false;
 
@@ -197,7 +186,7 @@ public:
 
 	static int calDistance(Point from, Point to);
 
-	DataMap dataMap;
+	MapSpatialIndex spatialIndex;
 
 	void drawMap();
 	bool warmVisibleTextures(
@@ -211,14 +200,7 @@ public:
 
 	void createDataMap();
 
-	void deleteObjectFromDataMap(Point pos, std::shared_ptr<Object> obj);
-	void addObjectToDataMap(Point pos, std::shared_ptr<Object> obj);
-
-	void deleteStepFromDataMap(Point pos, std::shared_ptr<NPC> npc);
-	void addStepToDataMap(Point pos, std::shared_ptr<NPC> npc);
-
-	void deleteNPCFromDataMap(Point pos, std::shared_ptr<NPC> npc);
-	void addNPCToDataMap(Point pos, std::shared_ptr<NPC> npc);
+	bool hasCharacterObstacleAt(Point position, const NPC* ignoredActor = nullptr) const;
 
 	virtual void freeResource() override;
 	void freeMpc();
@@ -236,6 +218,11 @@ public:
 
 private:
 	_shared_image loadTileImage(int layer, Point tile, int& xOffset, int& yOffset);
+#if defined(JXQY_ENABLE_TEST_HOOKS)
+	friend class CoreLifecycleTestAccess;
+	inline static bool failFullThumbnailCanvasForTests = false;
+	inline static bool lastThumbnailUsedChunksForTests = false;
+#endif
 	std::shared_ptr<MapMpc> createMapMpc(
 		const std::shared_ptr<MapData>& mapData,
 		const std::function<bool()>& preparationCheckpoint = {});

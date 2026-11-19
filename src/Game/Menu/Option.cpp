@@ -66,10 +66,22 @@ FlatTextButtonStyle makeUnavailableCheatActionStyle()
 	style.pressed = { { 165, 135, 92, 210 }, { 64, 52, 42, 230 }, 0xFFFFFFFF };
 	return style;
 }
+
+bool needsFooterOptions(const std::shared_ptr<FlatTextButton>& touchControls,
+	const std::shared_ptr<FlatTextButton>& cheatSettings,
+	const std::shared_ptr<FlatTextButton>& experienceMultiplier)
+{
+	const auto* gameManager = GameManager::getInstance();
+	return cheatSettings == nullptr || experienceMultiplier == nullptr
+		|| (touchControls == nullptr && gameManager != nullptr && gameManager->controller != nullptr);
+}
 }
 
-Option::Option()
+Option::Option(bool moreSettings)
 {
+	const auto* game = GameManager::getInstance();
+	moreSettingsMode = File::fileExist("ini\\ui\\moresettings\\moresettings.menu.ini")
+		&& (moreSettings || (game && game->global.feature.qingyuUi));
 	name = "Option";
 	canCallBack = true;
 	focusManager.setInputAwarePresentation();
@@ -88,7 +100,15 @@ void Option::init()
 	const bool reopenCheatPanel = cheatPanelVisible;
 	freeResource();
 
-	loadMenuDefinition("ini\\ui\\option\\option.menu.ini");
+	loadMenuDefinition(moreSettingsMode ? "ini\\ui\\moresettings\\moresettings.menu.ini"
+		: "ini\\ui\\option\\option.menu.ini");
+	moreSettingsButton = getComponentByName<FlatTextButton>("moreSettingsButton");
+	if (moreSettingsButton && !File::fileExist("ini\\ui\\moresettings\\moresettings.menu.ini"))
+	{
+		moreSettingsButton->visible = moreSettingsButton->activated = false;
+		moreSettingsButton = nullptr;
+	}
+	if (moreSettingsMode) initializeMoreSettings();
 
 	rtnBtn = getComponentByName<Button>("rtnBtn");
 	music = getComponentByName<Scrollbar>("music");
@@ -113,6 +133,7 @@ void Option::init()
 	cheatResultLabel = getComponentByName<Label>("cheatResultLabel");
 	cheatModeButton = getComponentByName<FlatTextButton>("cheatModeButton");
 	invincibilityButton = getComponentByName<FlatTextButton>("invincibilityButton");
+	runWithoutThewCostButton = getComponentByName<FlatTextButton>("runWithoutThewCostButton");
 	restoreResourcesButton = getComponentByName<FlatTextButton>("restoreResourcesButton");
 	increaseMagicLevelButton = getComponentByName<FlatTextButton>("increaseMagicLevelButton");
 	increasePlayerLevelButton = getComponentByName<FlatTextButton>("increasePlayerLevelButton");
@@ -133,93 +154,7 @@ void Option::init()
 	}
 
 
-	if (music && getScrollbarFocusElement(music) != nullptr)
-	{
-		if (Config::getMusicVolume() <= 0)
-		{
-			music->setPosition(music->min);
-			if (musicCB) musicCB->checked = true;
-		}
-		else
-		{
-			int pos = Config::getMusicVolume() > 1.0f ? music->max : (int)(Config::getMusicVolume() * (float)(music->max - music->min) + music->min);
-			music->setPosition(pos);
-			if (musicCB) musicCB->checked = false;
-		}
-		musicPos = music->position;
-	}
-	else
-	{
-		if (music != nullptr)
-		{
-			music->activated = false;
-			musicPos = music->position;
-		}
-		if (musicCB != nullptr) musicCB->activated = false;
-	}
-
-	if (sound && getScrollbarFocusElement(sound) != nullptr)
-	{
-		if (Config::getSoundVolume() <= 0)
-		{
-			sound->setPosition(sound->min);
-			if (soundCB) soundCB->checked = true;
-		}
-		else
-		{
-			int pos = Config::getSoundVolume() > 1.0f ? sound->max : (int)(Config::getSoundVolume() * (float)(sound->max - sound->min) + sound->min);
-			sound->setPosition(pos);
-			if (soundCB) soundCB->checked = false;
-		}
-		soundPos = sound->position;
-	}
-	else
-	{
-		if (sound != nullptr)
-		{
-			sound->activated = false;
-			soundPos = sound->position;
-		}
-		if (soundCB != nullptr) soundCB->activated = false;
-	}
-
-	if (playerAlpha)
-	{
-		playerAlpha->activated = isPresentedCheckBoxOption(playerAlpha, playerBg);
-		playerAlpha->checked = !Config::playerAlpha;
-	}
-
-	if (speedCB)
-	{
-		speedCB->activated = true;
-		speedCB->checked = false;
-	}
-
-	if (speed && getScrollbarFocusElement(speed) != nullptr)
-	{
-		speed->activated = true;
-		speed->setPosition(speedToPos(Config::getGameSpeed()));
-		speedPos = speed->position;
-		if (speedCB)
-		{
-			speedCB->checked = speed->position <= speed->min;
-		}
-	}
-	else
-	{
-		if (speed != nullptr)
-		{
-			speed->activated = false;
-			speedPos = speed->position;
-		}
-		if (speedCB != nullptr) speedCB->activated = false;
-	}
-
-	if (dyLoad)
-	{
-		dyLoad->activated = isPresentedCheckBoxOption(dyLoad, dyLoadBg);
-		dyLoad->checked = !Config::loadAsync;
-	}
+	syncConfigControls();
 
 	if (shadow)
 	{
@@ -227,7 +162,12 @@ void Option::init()
 		shadow->checked = false;
 	}
 
-	createFooterOptions();
+	if (!usesManagedSettings()) createFooterOptions();
+	if (moreSettingsMode)
+	{
+		layoutMoreSettings();
+		syncMoreSettings();
+	}
 	createCheatPanel();
 	if (reopenCheatPanel)
 	{
@@ -241,6 +181,11 @@ void Option::init()
 
 void Option::freeResource()
 {
+	moreSettingsButton = nullptr;
+	settingsTabs = {};
+	movementChoices = {};
+	settingsHelp = nullptr;
+	settingsButtonStyles.clear();
 	configuredOptionGeometry.clear();
 	cheatActionStyles.clear();
 	cheatPanelBackground = nullptr;
@@ -255,6 +200,7 @@ void Option::freeResource()
 	cheatResultLabel = nullptr;
 	cheatModeButton = nullptr;
 	invincibilityButton = nullptr;
+	runWithoutThewCostButton = nullptr;
 	restoreResourcesButton = nullptr;
 	increaseMagicLevelButton = nullptr;
 	increasePlayerLevelButton = nullptr;
@@ -284,6 +230,11 @@ void Option::freeResource()
 
 void Option::configureFocus(const std::string& preferredFocusId)
 {
+	if (moreSettingsMode)
+	{
+		configureMoreSettingsFocus(preferredFocusId);
+		return;
+	}
 	focusManager.clear();
 	std::vector<UIFocusNodeBinding> focusRows;
 	focusRows.reserve(7);
@@ -389,6 +340,12 @@ void Option::configureFocus(const std::string& preferredFocusId)
 			return false;
 		});
 
+	if (moreSettingsButton)
+	{
+		addRow("more-settings", moreSettingsButton,
+			[this]() { openMoreSettings(); }, consumeHorizontalNavigation);
+		addRow("return", rtnBtn, [this]() { closeMenu(); }, consumeHorizontalNavigation);
+	}
 	addRow("ui-theme", themeButton,
 		[this]() { toggleThemeOption(); }, consumeHorizontalNavigation);
 	addRow("automatic-save", automaticSaveButton,
@@ -429,6 +386,8 @@ void Option::configureCheatPanelFocus(const std::string& preferredFocusId)
 				[this]() { toggleCheatModeOption(); } },
 			{ "invincibility", invincibilityButton,
 				[this]() { toggleInvincibilityOption(); } },
+			{ "run-without-thew-cost", runWithoutThewCostButton,
+				[this]() { toggleRunWithoutThewCostOption(); } },
 			{ "restore-resources", restoreResourcesButton,
 				[this]()
 				{
@@ -695,7 +654,7 @@ float Option::posToSpeed(int pos)
 
 void Option::onEvent()
 {
-	if (touchControlsButton == nullptr || cheatSettingsButton == nullptr || experienceMultiplierButton == nullptr)
+	if (!usesManagedSettings() && needsFooterOptions(touchControlsButton, cheatSettingsButton, experienceMultiplierButton))
 	{
 		const bool hadTouchControlsButton = touchControlsButton != nullptr;
 		const bool hadCheatSettingsButton = cheatSettingsButton != nullptr;
@@ -755,7 +714,8 @@ void Option::onEvent()
 		closeMenu();
 		return;
 	}
-	syncTouchControlsOption();
+	if (moreSettingsMode) syncMoreSettings();
+	else syncTouchControlsOption();
 }
 
 bool Option::onHandleEvent(AEvent & e)
@@ -827,8 +787,8 @@ void Option::onDrawEnd()
 			promptLayout.contentHeight + options.verticalPadding * 2);
 		const Rect promptRect = { options.x, options.y + (options.height - promptHeight) / 2,
 			options.width, promptHeight };
-		for (const auto& button : { touchControlsButton, cheatSettingsButton,
-			experienceMultiplierButton, themeButton, automaticSaveButton })
+		for (const auto& button : std::vector<std::shared_ptr<Button>>{ rtnBtn, moreSettingsButton,
+			touchControlsButton, cheatSettingsButton, experienceMultiplierButton, themeButton, automaticSaveButton })
 		{
 			if (button != nullptr && button->visible
 				&& button->rect.x < promptRect.x + promptRect.w
@@ -849,7 +809,7 @@ void Option::onDrawEnd()
 
 void Option::onRun()
 {
-	if (touchControlsButton == nullptr || cheatSettingsButton == nullptr || experienceMultiplierButton == nullptr)
+	if (!usesManagedSettings() && needsFooterOptions(touchControlsButton, cheatSettingsButton, experienceMultiplierButton))
 	{
 		createFooterOptions();
 		if (!cheatPanelVisible)
@@ -866,6 +826,16 @@ void Option::onRun()
 
 void Option::onChildCallBack(PElement child)
 {
+	if (child == moreSettingsButton && child->getResult(erClick))
+	{
+		openMoreSettings();
+		return;
+	}
+	if (moreSettingsMode && !cheatPanelVisible && child && child->getResult(erClick))
+	{
+		activateMoreSetting(child->name);
+		return;
+	}
 	if (child == rtnBtn && child->getResult(erClick))
 	{
 		closeMenu();
@@ -904,6 +874,11 @@ void Option::onChildCallBack(PElement child)
 	if (child == invincibilityButton && child->getResult(erClick))
 	{
 		toggleInvincibilityOption();
+		return;
+	}
+	if (child == runWithoutThewCostButton && child->getResult(erClick))
+	{
+		toggleRunWithoutThewCostOption();
 		return;
 	}
 	if (child == restoreResourcesButton && child->getResult(erClick))
@@ -1154,14 +1129,43 @@ void Option::createCheatPanel()
 	};
 	makeButton(cheatModeButton, "cheatModeButton");
 	makeButton(invincibilityButton, "invincibilityButton");
+	makeButton(runWithoutThewCostButton, "runWithoutThewCostButton");
 	makeButton(restoreResourcesButton, "restoreResourcesButton");
 	makeButton(increaseMagicLevelButton, "increaseMagicLevelButton");
 	makeButton(increasePlayerLevelButton, "increasePlayerLevelButton");
 	makeButton(addMoneyButton, "addMoneyButton");
 	makeButton(cheatPanelBackButton, "cheatPanelBackButton");
+	if (moreSettingsMode)
+	{
+		if (!cheatPanelBackground)
+		{
+			cheatPanelBackground = std::make_shared<ImageContainer>();
+			cheatPanelBackground->impImage = impImage;
+			cheatPanelBackground->stretch = true;
+			cheatPanelBackground->nineSlice = nineSlice;
+			cheatPanelBackground->nineSliceWidth = nineSliceWidth;
+			addChild(cheatPanelBackground);
+		}
+		if (settingsHelp)
+		{
+			cheatPanelTitle->color = settingsHelp->color;
+			cheatResultLabel->color = settingsHelp->color;
+		}
+		for (const auto& button : { cheatModeButton, invincibilityButton, runWithoutThewCostButton,
+			restoreResourcesButton, increaseMagicLevelButton, increasePlayerLevelButton, addMoneyButton, cheatPanelBackButton })
+		{
+			button->setStyle(settingsButtonStyle);
+			if (cheatSettingsButton)
+			{
+				button->stretch = cheatSettingsButton->stretch;
+				std::copy(std::begin(cheatSettingsButton->image), std::end(cheatSettingsButton->image), std::begin(button->image));
+			}
+		}
+	}
 	if (cheatPanelBackground) cheatPanelBackground->visible = cheatPanelBackground->activated = false;
 	for (const auto& entry : std::vector<std::pair<std::string, std::shared_ptr<FlatTextButton>>>{
 		{ "invincibilityButton", invincibilityButton }, { "restoreResourcesButton", restoreResourcesButton },
+		{ "runWithoutThewCostButton", runWithoutThewCostButton },
 		{ "increaseMagicLevelButton", increaseMagicLevelButton }, { "increasePlayerLevelButton", increasePlayerLevelButton },
 		{ "addMoneyButton", addMoneyButton } })
 		cheatActionStyles[entry.first] = entry.second->getStyle();
@@ -1180,17 +1184,26 @@ Rect Option::getCheatPanelRect() const
 void Option::layoutCheatPanel()
 {
 	if (!cheatPanelTitle || !cheatModeButton) return;
-	const auto defaults = OptionLayout::cheat(getCheatPanelRect());
-	for (const auto& entry : std::vector<std::pair<std::string, PElement>>{
+	const std::vector<std::pair<std::string, PElement>> elements = {
 		{ "cheatPanelTitle", cheatPanelTitle }, { "cheatResultLabel", cheatResultLabel },
 		{ "cheatModeButton", cheatModeButton }, { "invincibilityButton", invincibilityButton },
+		{ "runWithoutThewCostButton", runWithoutThewCostButton },
 		{ "restoreResourcesButton", restoreResourcesButton }, { "increaseMagicLevelButton", increaseMagicLevelButton },
 		{ "increasePlayerLevelButton", increasePlayerLevelButton }, { "addMoneyButton", addMoneyButton },
-		{ "cheatPanelBackButton", cheatPanelBackButton } })
+		{ "cheatPanelBackButton", cheatPanelBackButton } };
+	std::map<std::string, OptionLayout::Geometry> configured;
+	for (const auto& entry : elements)
 	{
-		const auto configured = configuredOptionGeometry.find(entry.first);
-		entry.second->rect = configured != configuredOptionGeometry.end() && hasExplicitOptionLayout(entry.first)
-			? configured->second.rectangle : defaults.at(entry.first).rectangle;
+		const auto geometry = configuredOptionGeometry.find(entry.first);
+		if (geometry != configuredOptionGeometry.end() && hasExplicitOptionLayout(entry.first))
+		{
+			configured[entry.first] = geometry->second;
+		}
+	}
+	const auto layout = OptionLayout::cheat(getCheatPanelRect(), configured);
+	for (const auto& entry : elements)
+	{
+		entry.second->rect = layout.at(entry.first).rectangle;
 	}
 }
 
@@ -1201,6 +1214,7 @@ bool Option::isCheatPanelElement(const PElement& element) const
 		|| element == cheatResultLabel
 		|| element == cheatModeButton
 		|| element == invincibilityButton
+		|| element == runWithoutThewCostButton
 		|| element == restoreResourcesButton
 		|| element == increaseMagicLevelButton
 		|| element == increasePlayerLevelButton
@@ -1216,6 +1230,7 @@ void Option::setCheatPanelElementsVisible(bool visibleValue)
 		cheatResultLabel,
 		cheatModeButton,
 		invincibilityButton,
+		runWithoutThewCostButton,
 		restoreResourcesButton,
 		increaseMagicLevelButton,
 		increasePlayerLevelButton,
@@ -1257,8 +1272,16 @@ void Option::syncCheatPanel()
 				? "无敌模式：开"
 				: "无敌模式：关");
 	}
+	if (runWithoutThewCostButton != nullptr)
+	{
+		runWithoutThewCostButton->setUTF8Str(
+			gameManager->isCheatRunWithoutThewCostEnabled()
+				? "跑步不消耗体力：开"
+				: "跑步不消耗体力：关");
+	}
 	for (const auto& entry : std::vector<std::pair<std::string, std::shared_ptr<FlatTextButton>>>{
 		{ "invincibilityButton", invincibilityButton }, { "restoreResourcesButton", restoreResourcesButton },
+		{ "runWithoutThewCostButton", runWithoutThewCostButton },
 		{ "increaseMagicLevelButton", increaseMagicLevelButton }, { "increasePlayerLevelButton", increasePlayerLevelButton },
 		{ "addMoneyButton", addMoneyButton } })
 	{
@@ -1348,4 +1371,108 @@ void Option::toggleInvincibilityOption()
 	setCheatPanelResult(gameManager->performCheatAction(
 		GameManager::CheatAction::ToggleInvincibility).message);
 	syncCheatPanel();
+}
+
+void Option::toggleRunWithoutThewCostOption()
+{
+	GameManager* gameManager = GameManager::getInstance();
+	if (gameManager == nullptr)
+	{
+		return;
+	}
+	setCheatPanelResult(gameManager->performCheatAction(
+		GameManager::CheatAction::ToggleRunWithoutThewCost).message);
+	syncCheatPanel();
+}
+
+void Option::syncConfigControls()
+{
+	if (music && getScrollbarFocusElement(music) != nullptr)
+	{
+		if (Config::getMusicVolume() <= 0)
+		{
+			music->setPosition(music->min);
+			if (musicCB) musicCB->checked = true;
+		}
+		else
+		{
+			int pos = Config::getMusicVolume() > 1.0f ? music->max : (int)(Config::getMusicVolume() * (float)(music->max - music->min) + music->min);
+			music->setPosition(pos);
+			if (musicCB) musicCB->checked = false;
+		}
+		musicPos = music->position;
+	}
+	else
+	{
+		if (music != nullptr)
+		{
+			music->activated = false;
+			musicPos = music->position;
+		}
+		if (musicCB != nullptr) musicCB->activated = false;
+	}
+
+	if (sound && getScrollbarFocusElement(sound) != nullptr)
+	{
+		if (Config::getSoundVolume() <= 0)
+		{
+			sound->setPosition(sound->min);
+			if (soundCB) soundCB->checked = true;
+		}
+		else
+		{
+			int pos = Config::getSoundVolume() > 1.0f ? sound->max : (int)(Config::getSoundVolume() * (float)(sound->max - sound->min) + sound->min);
+			sound->setPosition(pos);
+			if (soundCB) soundCB->checked = false;
+		}
+		soundPos = sound->position;
+	}
+	else
+	{
+		if (sound != nullptr)
+		{
+			sound->activated = false;
+			soundPos = sound->position;
+		}
+		if (soundCB != nullptr) soundCB->activated = false;
+	}
+
+	if (playerAlpha)
+	{
+		playerAlpha->activated = isPresentedCheckBoxOption(playerAlpha, playerBg);
+		playerAlpha->checked = !Config::playerAlpha;
+	}
+
+	if (speedCB)
+	{
+		speedCB->activated = true;
+		speedCB->checked = false;
+	}
+
+	if (speed && getScrollbarFocusElement(speed) != nullptr)
+	{
+		speed->activated = true;
+		speed->setPosition(speedToPos(Config::getGameSpeed()));
+		speedPos = speed->position;
+		if (speedCB)
+		{
+			speedCB->checked = speed->position <= speed->min;
+		}
+	}
+	else
+	{
+		if (speed != nullptr)
+		{
+			speed->activated = false;
+			speedPos = speed->position;
+		}
+		if (speedCB != nullptr) speedCB->activated = false;
+	}
+
+	if (dyLoad)
+	{
+		dyLoad->activated = isPresentedCheckBoxOption(dyLoad, dyLoadBg);
+		dyLoad->checked = !Config::loadAsync;
+	}
+
 }

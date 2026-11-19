@@ -37,14 +37,17 @@ class ResourceSelectScene : public Element
 	friend class GamepadSurfaceContractTestAccess;
 	friend class FontSelectionTestAccess;
 public:
-	ResourceSelectScene();
+	explicit ResourceSelectScene(const std::string& preferredGameId = "");
 	virtual ~ResourceSelectScene();
 
 	static void cleanupProgramUpdateCacheAtStartup();
+	bool canExitFromMainList() const;
 	void freeResource();
 	virtual void onChildCallBack(PElement child) override;
 
 private:
+	std::string preferredGameId;
+
 	struct ResourceInstallConfirmationItem
 	{
 		std::string title;
@@ -158,8 +161,8 @@ private:
 	void createControls();
 	void buildResourceList();
 	void rebuildResourceEntries();
-	void sortLocalResourceEntries(std::size_t localEntryCount);
-	void sortOnlineOnlyResourceEntries(std::size_t firstOnlineEntry);
+	void sortResourceEntriesByDisplayOrder(std::size_t firstEntry);
+	void sortResourceEntriesAfterCatalogMerge(std::size_t firstOnlineEntry);
 	void updateSelectedResourceDetails(int selectedIndex);
 	void beginOnlineCatalogCheck();
 	void pollOnlineCatalogCheck();
@@ -273,6 +276,7 @@ private:
 	Rect getResourceInstallDialogRect() const;
 	Rect getResourceInstallPrimaryButtonRect() const;
 	Rect getResourceInstallSecondaryButtonRect() const;
+	Rect getResourceInstallBackButtonRect() const;
 	Rect getResourceInstallPreviousPageButtonRect() const;
 	Rect getResourceInstallNextPageButtonRect() const;
 	Rect getExternalLinkRect(int index) const;
@@ -294,6 +298,7 @@ private:
 	void drawCheatHelpOverlay();
 	void drawExternalResourceOverlay();
 	void drawResourceInstallOverlay();
+	int layoutDetailTitle(int width);
 	void drawResourceDetails();
 	void drawCover();
 	void drawTextLine(const std::string& text, int x, int y, int fontSize,
@@ -321,6 +326,11 @@ private:
 		int packIndex = -1;
 		int localPackIndex = -1;
 		std::string name;
+		int titleWidth = 0;
+		int titleFontSize = 0;
+		int titleLineHeight = 0;
+		UTime titleStartTime = 0;
+		std::vector<std::string> titleLines;
 		std::string resourceId;
 		std::string version;
 		std::string author;
@@ -410,6 +420,7 @@ private:
 	std::shared_ptr<FlatTextButton> externalResourceCancelButton;
 	std::shared_ptr<FlatTextButton> resourceInstallPrimaryButton;
 	std::shared_ptr<FlatTextButton> resourceInstallSecondaryButton;
+	std::shared_ptr<FlatTextButton> resourceInstallBackButton;
 	std::shared_ptr<FlatTextButton> resourceInstallPreviousPageButton;
 	std::shared_ptr<FlatTextButton> resourceInstallNextPageButton;
 	std::shared_ptr<FlatTextButton> enableExternalButton;
@@ -430,6 +441,8 @@ private:
 	int detailGap = 12;
 	Rect resourceListArea = { 0, 0, 0, 0 };
 	Rect detailArea = { 0, 0, 0, 0 };
+	Rect detailTitleArea = { 0, 0, 0, 0 };
+	Rect detailBodyArea = { 0, 0, 0, 0 };
 	Rect coverArea = { 0, 0, 0, 0 };
 	bool wideDetailLayout = false;
 	bool compactVerticalLayout = false;

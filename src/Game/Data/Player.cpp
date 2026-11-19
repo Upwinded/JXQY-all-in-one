@@ -27,6 +27,25 @@ namespace
 {
 constexpr UTime RunThewLowMessageCooldownMilliseconds = 3500;
 
+LevelInfo readPlayerLevelInfo(const INIReader& ini, const std::string& section)
+{
+	LevelInfo row;
+	row.levelUpExp = ini.GetInteger(section, "LevelUpExp", 0);
+	row.lifeMax = ini.GetInteger(section, "LifeMax", 0);
+	row.thewMax = ini.GetInteger(section, "ThewMax", 0);
+	row.manaMax = ini.GetInteger(section, "ManaMax", 0);
+	row.attack = ini.GetInteger(section, "Attack", 0);
+	row.attack2 = ini.GetInteger(section, "Attack2", 0);
+	row.attack3 = ini.GetInteger(section, "Attack3", 0);
+	row.defend = ini.GetInteger(section, "Defend", 0);
+	row.defend2 = ini.GetInteger(section, "Defend2", 0);
+	row.defend3 = ini.GetInteger(section, "Defend3", 0);
+	row.evade = ini.GetInteger(section, "Evade", 0);
+	row.newMagic = ini.Get(section, "NewMagic", "");
+	row.newGood = ini.Get(section, "NewGood", "");
+	return row;
+}
+
 void updatePlayerStateMenu()
 {
 	if (gm != nullptr && gm->menu != nullptr && gm->menu->stateMenu != nullptr)
@@ -291,6 +310,46 @@ void Player::resetEquipmentGrantedMagicSync()
 	equipmentMagicIniWhenUseCountsInitialized = false;
 }
 
+void Player::loadOpeningGrowthBase(const std::string& levelFile, int characterIndex)
+{
+	const auto& manifest = ResourceManager::instance().getActiveManifest();
+	if ((openingGrowthLevel >= 0 && openingGrowthLevel != level) || level != manifest.openingGrowthLevel
+		|| manifest.openingGrowthPlayerIndex < 0 || characterIndex != manifest.openingGrowthPlayerIndex
+		|| manifest.openingGrowthLevelFile.empty() || SDL_strcasecmp(levelFile.c_str(), manifest.openingGrowthLevelFile.c_str()) != 0)
+	{
+		return;
+	}
+
+	const auto templatePath = std::string(INI_SAVE_FOLDER) + PLAYER_INI_NAME
+		+ std::to_string(manifest.openingGrowthPlayerIndex) + PLAYER_INI_EXT;
+	std::unique_ptr<char[]> data;
+	if (File::readFile(templatePath, data) <= 0 || data == nullptr) return;
+	const INIReader ini(data);
+	if (ini.ParseError() != 0 || ini.GetInteger("Init", "Level", 0) != level) return;
+	LevelInfo base = readPlayerLevelInfo(ini, "Init");
+	if (base.lifeMax <= 0 || base.thewMax <= 0 || base.manaMax <= 0) return;
+
+	if (openingGrowthLevel < 0)
+	{
+		// Old saves have no origin marker. Already rebased or otherwise ambiguous
+		// records continue using the regular table differences.
+		const auto& row = levelList[level - 1];
+		const auto fitsStartingStat = [](int actual, int starting, int selected)
+		{
+			return actual >= starting && (selected <= starting || actual < selected);
+		};
+		if (!fitsStartingStat(lifeMax, base.lifeMax, row.lifeMax) || !fitsStartingStat(thewMax, base.thewMax, row.thewMax)
+			|| !fitsStartingStat(manaMax, base.manaMax, row.manaMax) || !fitsStartingStat(attack, base.attack, row.attack)
+			|| !fitsStartingStat(defend, base.defend, row.defend) || !fitsStartingStat(evade, base.evade, row.evade))
+		{
+			openingGrowthLevel = 0;
+			return;
+		}
+	}
+	openingGrowthLevel = level;
+	openingGrowthBase = std::move(base);
+}
+
 void Player::updateLevel()
 {
 	if (level >= (int)levelList.size())
@@ -310,17 +369,23 @@ void Player::updateLevel()
 			value = static_cast<int>(std::min<int64_t>(INT_MAX,
 				static_cast<int64_t>(value) + increase));
 		};
-		increaseAttribute(attack, levelList[level].attack, levelList[level - 1].attack);
-		increaseAttribute(attack2, levelList[level].attack2, levelList[level - 1].attack2);
-		increaseAttribute(attack3, levelList[level].attack3, levelList[level - 1].attack3);
-		increaseAttribute(defend, levelList[level].defend, levelList[level - 1].defend);
-		increaseAttribute(defend2, levelList[level].defend2, levelList[level - 1].defend2);
-		increaseAttribute(defend3, levelList[level].defend3, levelList[level - 1].defend3);
-		increaseAttribute(evade, levelList[level].evade, levelList[level - 1].evade);
-		increaseAttribute(lifeMax, levelList[level].lifeMax, levelList[level - 1].lifeMax);
-		increaseAttribute(thewMax, levelList[level].thewMax, levelList[level - 1].thewMax);
-		increaseAttribute(manaMax, levelList[level].manaMax, levelList[level - 1].manaMax);
-		levelUpExp = levelList[level].levelUpExp;
+		const bool useOpeningBase = openingGrowthBase && openingGrowthLevel == level && gm != nullptr
+			&& gm->global.data.characterIndex == ResourceManager::instance().getActiveManifest().openingGrowthPlayerIndex;
+		const auto& previous = useOpeningBase ? *openingGrowthBase : levelList[level - 1];
+		const auto& next = levelList[level];
+		increaseAttribute(attack, next.attack, previous.attack);
+		increaseAttribute(attack2, next.attack2, previous.attack2);
+		increaseAttribute(attack3, next.attack3, previous.attack3);
+		increaseAttribute(defend, next.defend, previous.defend);
+		increaseAttribute(defend2, next.defend2, previous.defend2);
+		increaseAttribute(defend3, next.defend3, previous.defend3);
+		increaseAttribute(evade, next.evade, previous.evade);
+		increaseAttribute(lifeMax, next.lifeMax, previous.lifeMax);
+		increaseAttribute(thewMax, next.thewMax, previous.thewMax);
+		increaseAttribute(manaMax, next.manaMax, previous.manaMax);
+		levelUpExp = next.levelUpExp;
+		openingGrowthBase.reset();
+		openingGrowthLevel = 0;
 		level++;
 		if (gm != nullptr && gm->global.attributePointRules.enabled)
 		{
@@ -343,6 +408,8 @@ void Player::updateLevel()
 
 void Player::setLevel(int lvl)
 {
+	openingGrowthBase.reset();
+	openingGrowthLevel = 0;
 	if (levelList.empty())
 	{
 		level = lvl < 1 ? 1 : lvl;
@@ -397,7 +464,13 @@ bool Player::hasUnlimitedCheatResources() const
 
 bool Player::isRunDisabled() const
 {
-	return !canRun && (gm == nullptr || !gm->global.feature.ignoreRunDisabled);
+	return !canRun && !Config::ignoreRunDisabled
+		&& (gm == nullptr || !gm->global.feature.ignoreRunDisabled);
+}
+
+bool Player::isJumpDisabled() const
+{
+	return !canJump && !Config::ignoreJumpDisabled;
 }
 
 bool Player::canPayRunThewCost() const
@@ -409,6 +482,7 @@ bool Player::canPayRunThewCost() const
 bool Player::ignoresRunThewCost() const
 {
 	return equipmentIgnoresRunThewCost || hasUnlimitedCheatResources()
+		|| (gm != nullptr && gm->isCheatRunWithoutThewCostEnabled())
 		|| (gm != nullptr && !gm->global.feature.useThewWhenNormalRun && !fightState.get());
 }
 
@@ -1211,7 +1285,16 @@ void Player::onUpdate()
 			dispatchControlledAction(queuedAction);
 			return;
 		}
-		if (queuedAction.action == acWalk || queuedAction.action == acAWalk)
+		if (queuedAction.evaluateRunThewForPath)
+		{
+			nextDest = queuedAction.destKind;
+			nextDestUseRightScript = queuedAction.useRightScript;
+			nextDestStrictWorldInteraction = queuedAction.strictWorldInteraction;
+			nextDestRequestedRunning = true;
+			destGE = queuedAction.destGE;
+			moveToWithRunThewBudget(queuedAction.dest);
+		}
+		else if (queuedAction.action == acWalk || queuedAction.action == acAWalk)
 		{
 			nextDest = queuedAction.destKind;
 			nextDestUseRightScript = queuedAction.useRightScript;
@@ -1416,6 +1499,9 @@ void Player::hurt(std::shared_ptr<Effect> e, int hitRoll)
 	if (effectLevel < 1) effectLevel = 1;
 	if (effectLevel > MAGIC_MAX_LEVEL) effectLevel = MAGIC_MAX_LEVEL;
 	const int targetEvade = getEvade();
+#ifdef JXQY_ENABLE_TEST_HOOKS
+	if (testMagicHitRoll >= 0) hitRoll = testMagicHitRoll;
+#endif
 	if (hitRoll < 0) hitRoll = engine->getRand(99);
 	int damage = calculateEffectDamage(e, !isMagicDamageHit(e->evade, targetEvade, hitRoll));
 	bool handledSpecialEffect = false;
@@ -1563,11 +1649,11 @@ void Player::addExp(int aExp)
 {
 	// A capped protagonist can still reward registered partners.
 	if (aExp > 0 && gm != nullptr && gm->player.get() == this && gm->npcManager != nullptr
-		&& gm->global.feature.restorePartnerAttributes)
+		&& gm->global.feature.partnerCharacterSystem)
 	{
 		for (const auto& partner : gm->partnerManager.findPartnersFromNPCManager())
 		{
-			if (partner != nullptr && partner->getPartnerCharacterIndex() >= 0)
+			if (partner != nullptr && partner->hasPartnerCharacterRecord())
 			{
 				partner->addPartnerExperience(aExp);
 			}
@@ -1690,11 +1776,25 @@ void Player::levelUp()
 	}
 }
 
+bool Player::addTouchNextAction(NextAction& act)
+{
+	if (!isControllingCharacter() && act.destKind != ndAttack
+		&& (act.action == acWalk || act.action == acRun)
+		&& !engine->getKeyPress(KEY_LSHIFT) && !engine->getKeyPress(KEY_RSHIFT))
+	{
+		act.action = Config::touchMoveMode == Config::TouchMoveMode::Walk ? acWalk : acRun;
+		act.evaluateRunThewForPath = Config::touchMoveMode == Config::TouchMoveMode::Automatic;
+	}
+	return addNextAction(act);
+}
+
 bool Player::addNextAction(NextAction& act)
 {
 	if (act.action == acRun || act.action == acWalk || act.action == acARun || act.action == acAWalk)
 	{
 		auto actionActor = getActionActor();
+		act.evaluateRunThewForPath = act.evaluateRunThewForPath
+			&& act.destKind != ndAttack && actionActor.get() == this;
 		if (act.destKind == ndNone
 			&& !gm->map->canWalkForActor(act.dest, actionActor))
 		{
@@ -1703,7 +1803,8 @@ bool Player::addNextAction(NextAction& act)
 		const bool runThewCostPayable = canPayRunThewCost();
 		bool alternateAction = act.action == acAWalk || act.action == acARun;
 		bool runRequested = act.action == acRun || act.action == acARun;
-		if (runRequested && !isRunDisabled() && !runThewCostPayable)
+		if (runRequested && !isRunDisabled() && !runThewCostPayable
+			&& !act.evaluateRunThewForPath)
 		{
 			const UTime now = getTime();
 			if (!runThewLowMessageShown
@@ -1725,7 +1826,7 @@ bool Player::addNextAction(NextAction& act)
 			!isRunDisabled() && actionActor != nullptr
 				&& (actionActor->canDoAction(acRun)
 					|| actionActor->canDoAction(acARun)),
-			runThewCostPayable);
+			runThewCostPayable || act.evaluateRunThewForPath);
 		act.action = alternateAction
 			? (useRun ? acARun : acAWalk)
 			: (useRun ? acRun : acWalk);
@@ -1744,6 +1845,7 @@ bool Player::addNextAction(NextAction& act)
 	nextAction->destGE = act.destGE;
 	nextAction->useRightScript = act.useRightScript;
 	nextAction->strictWorldInteraction = act.strictWorldInteraction;
+	nextAction->evaluateRunThewForPath = act.evaluateRunThewForPath;
 	if (act.action == acMagic && act.actionParam >= 0
 		&& act.actionParam < gm->magicManager.bottomCount())
 	{
@@ -1868,7 +1970,7 @@ void Player::endControlCharacter(const Effect* effect)
 	{
 		// A controlled NPC must not continue a player-issued approach after its
 		// queued interaction metadata and control session are gone.
-		target->stopMovement();
+		target->cancelPlannedMovement();
 	}
 	if (target != nullptr && gm != nullptr && gm->npcManager != nullptr)
 	{
@@ -1896,9 +1998,27 @@ void Player::endControlCharacter(const Effect* effect)
 	}
 }
 
+void Player::endControlCharacterFor(const NPC& actor)
+{
+	if (controlledCharacter.lock().get() == &actor) endControlCharacter();
+}
+
 void Player::clearControlledNextAction()
 {
 	controlledNextAction = nullptr;
+}
+
+void Player::clearQueuedActionFor(const NPC& actor)
+{
+	if (this == &actor)
+	{
+		nextAction = nullptr;
+		nextDest = ndNone;
+		nextDestUseRightScript = false;
+		nextDestStrictWorldInteraction = false;
+		nextDestRequestedRunning = false;
+	}
+	else if (controlledCharacter.lock().get() == &actor) clearControlledNextAction();
 }
 
 void Player::dispatchControlledAction(const NextAction& act)
@@ -2324,10 +2444,33 @@ bool Player::resumeStrictQueuedInteraction()
 	return true;
 }
 
-bool Player::startMoveInternal(Point dest, bool running, bool isRetarget, bool scripted)
+bool Player::moveToWithRunThewBudget(Point dest, bool isRetarget)
+{
+	if (!canDoAction(acWalk) || immobilized || petrified)
+	{
+		return false;
+	}
+	if (handleQueuedInteractionAtCurrentPosition()) return true;
+	return startMoveInternal(dest, !isRunDisabled() && canDoAction(acRun), isRetarget,
+		false, true);
+}
+
+bool Player::continueMapMoveByWalking()
+{
+	if (!mapMoveUsesPathThewBudget || !canDoAction(acWalk))
+	{
+		return false;
+	}
+	// 在格子中心保留未走完的路径，换成步行，不重新寻路或清掉目的地。
+	actionManager->changeAction(acWalk);
+	return isWalking();
+}
+
+bool Player::startMoveInternal(Point dest, bool running, bool isRetarget, bool scripted,
+	bool evaluateRunThewForPath)
 {
 	const NPCActionType moveAction = running ? acRun : acWalk;
-	const bool isSameMoveAction = actionManager->isInAction(moveAction);
+	bool isSameMoveAction = actionManager->isInAction(moveAction);
 	const auto* currentAction = actionManager->getCurrentAction();
 	if (!isSameMoveAction && currentAction != nullptr && !currentAction->canTransitionTo(moveAction))
 	{
@@ -2408,6 +2551,7 @@ bool Player::startMoveInternal(Point dest, bool running, bool isRetarget, bool s
 		gm->partnerManager.setPartnersIsBlockingPlayer(false);
 		stepList = preservedStepList;
 		actionManager->getCurrentAction()->scripted = scripted;
+		mapMoveUsesPathThewBudget = evaluateRunThewForPath;
 		return true;
 	}
 
@@ -2431,6 +2575,18 @@ bool Player::startMoveInternal(Point dest, bool running, bool isRetarget, bool s
 		beginStand();
 		return false;
 	}
+	if (evaluateRunThewForPath)
+	{
+		running = running && (ignoresRunThewCost()
+			|| tempList.size() <= static_cast<std::size_t>(std::max(0, thew) / RUN_THEW_COST));
+		if (nextDest != ndNone) nextDestRequestedRunning = running;
+		const NPCActionType selectedAction = running ? acRun : acWalk;
+		isSameMoveAction = actionManager->isInAction(selectedAction);
+		if (!isSameMoveAction && currentAction != nullptr && !currentAction->canTransitionTo(selectedAction))
+		{
+			return false;
+		}
+	}
 
 	if (running && !scripted)
 	{
@@ -2453,6 +2609,7 @@ bool Player::startMoveInternal(Point dest, bool running, bool isRetarget, bool s
 		clearStep();
 	}
 	stepList = tempList;
+	mapMoveUsesPathThewBudget = evaluateRunThewForPath;
 	direction = getDirection(stepList[0]);
 
 	if (isSameMoveAction)
@@ -2464,7 +2621,7 @@ bool Player::startMoveInternal(Point dest, bool running, bool isRetarget, bool s
 		actionManager->getCurrentAction()->retarget();
 		return true;
 	}
-	if (!isRetarget && !running)
+	if (!running && (!isRetarget || evaluateRunThewForPath))
 	{
 		if (!isWalking() && !isStanding())
 		{
@@ -2578,6 +2735,25 @@ void Player::beginStand()
 	}
 	
 	actionManager->changeAction(acStand);
+}
+
+void Player::beginSit()
+{
+	if (!isWalking() && !isRunning())
+	{
+		NPC::beginSit();
+		return;
+	}
+	if (!canDoAction(acSit) || immobilized || petrified)
+	{
+		return;
+	}
+
+	// Finish the current step before sitting; replacing a pursuit must not snap it to standing.
+	cancelQueuedInteraction(false, false);
+	NextAction action;
+	action.action = acSit;
+	addNextAction(action);
 }
 
 void Player::forceBeginStand()
@@ -2709,7 +2885,7 @@ void Player::beginJump(Point dest, bool scripted)
 	{
 		return;
 	}
-	if (!canJump || !canDoAction(acJump) || immobilized || petrified)
+	if (isJumpDisabled() || !canDoAction(acJump) || immobilized || petrified)
 	{
 		return;
 	}
@@ -2807,7 +2983,7 @@ void Player::beginHurt(Point dest)
 		savedDirection = direction;
 		hurtBeginStepTime = getTime();
 		savedStepState = stepState;
-		savedStepPositions = getStepPositions();
+		savedReservedPosition = actionManager->getReservedPosition();
 	}
 
 	direction = getDirection(dest);
@@ -2931,8 +3107,9 @@ void Player::limitAttribute()
 	mana = std::clamp(mana, 0, std::max(0, info.manaMax));
 }
 
-void Player::loadLevel(const std::string& fileName)
+void Player::loadLevel(const std::string& fileName, std::optional<int> characterIndex)
 {
+	openingGrowthBase.reset();
 	levelList.clear();
 	std::string iniName = LEVEL_FOLDER + fileName;
 	std::unique_ptr<char[]> s;
@@ -2958,22 +3135,12 @@ void Player::loadLevel(const std::string& fileName)
 	levelList.resize(static_cast<size_t>(levelCount));
 	for (size_t i = 0; i < levelList.size(); i++)
 	{
-		std::string section = convert::formatString("Level%d", i + 1);
-		levelList[i].levelUpExp = ini.GetInteger(section, "LevelUpExp", 0);
-		levelList[i].lifeMax = ini.GetInteger(section, "LifeMax", 0);
-		levelList[i].thewMax = ini.GetInteger(section, "ThewMax", 0);
-		levelList[i].manaMax = ini.GetInteger(section, "ManaMax", 0);
-		levelList[i].attack = ini.GetInteger(section, "Attack", 0);
-		levelList[i].attack2 = ini.GetInteger(section, "Attack2", 0);
-		levelList[i].attack3 = ini.GetInteger(section, "Attack3", 0);
-		levelList[i].defend = ini.GetInteger(section, "Defend", 0);
-		levelList[i].defend2 = ini.GetInteger(section, "Defend2", 0);
-		levelList[i].defend3 = ini.GetInteger(section, "Defend3", 0);
-		levelList[i].evade = ini.GetInteger(section, "Evade", 0);
-		levelList[i].newMagic = ini.Get(section, "NewMagic", "");
-		levelList[i].newGood = ini.Get(section, "NewGood", "");
+		levelList[i] = readPlayerLevelInfo(ini, convert::formatString("Level%d", i + 1));
 	}
-
+	if (level > 0 && level <= levelCount)
+	{
+		loadOpeningGrowthBase(fileName, characterIndex.value_or(gm != nullptr ? gm->global.data.characterIndex : -1));
+	}
 }
 
 bool Player::doSpecialAttack(Point dest, std::shared_ptr<GameElement> target)
@@ -3064,6 +3231,11 @@ void Player::drawAlpha(
 	PointEx coffset,
 	uint32_t colorStyle)
 {
+	if (scriptHidden)
+	{
+		return;
+	}
+
 	Point tile = position;
 	Point pos = Map::getTilePosition(tile, cenTile, cenScreen, coffset);
 	PointEx drawOffset = getDrawOffset();
@@ -3080,6 +3252,11 @@ void Player::drawAlpha(
 
 void Player::draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colorStyle)
 {
+	if (scriptHidden)
+	{
+		return;
+	}
+
 	Point tile = position;
 	Point pos = Map::getTilePosition(tile, cenTile, cenScreen, coffset);
 	PointEx drawOffset = getDrawOffset();
@@ -3146,6 +3323,10 @@ void Player::beginDie()
 		triggerMagicWhenDeath();
 	}
 	actionManager->changeAction(acDeath);
+	if (isDying())
+	{
+		cancelExternalDisplacement();
+	}
 	deathTransitionInProgress = false;
 }
 
@@ -3161,7 +3342,7 @@ bool Player::load(int index, std::string* failureReason)
 	}
 	fName += PLAYER_INI_EXT;
 	displayName += PLAYER_INI_EXT;
-	if (!loadFromFile(fName, displayName, failureReason)) return false;
+	if (!loadFromFile(fName, displayName, index, failureReason)) return false;
 	attributePoints.load(index);
 	return true;
 }
@@ -3179,6 +3360,7 @@ bool Player::loadInitialTemplate(
 	if (!loadFromFile(
 		std::string(INI_SAVE_FOLDER) + fileName,
 		fileName,
+		index,
 		failureReason)) return false;
 	attributePoints.load(index, true);
 	return true;
@@ -3187,6 +3369,7 @@ bool Player::loadInitialTemplate(
 bool Player::loadFromFile(
 	const std::string& fileName,
 	const std::string& displayName,
+	int characterIndex,
 	std::string* failureReason)
 {
 	if (failureReason != nullptr)
@@ -3234,6 +3417,10 @@ bool Player::loadFromFile(
 		return false;
 	}
 
+	cancelScriptMovement();
+	cancelPlannedMovement();
+	cancelExternalDisplacement();
+	removeFromDataMap();
 	freeResource();
 
 	std::string section = "Init";
@@ -3277,13 +3464,16 @@ bool Player::loadFromFile(
 	walkIsRun = (int)ini.GetInteger(section, "WalkIsRun", 0);
 	fightState.set(ini.GetInteger(section, "Fight", 0) == 1);
 	levelIni = ini.Get(section, "LevelIni", "");
+	openingGrowthLevel = ini.GetInteger(section, "OpeningGrowthLevel", -1);
 
-	loadLevel(levelIni);
+	loadLevel(levelIni, characterIndex);
 	// loadCurrentGame() resets the game clock before reusing this Player. If the
 	// player was already standing, changeAction() would keep the old action
 	// begin time and unsigned elapsed-time calculations could jump through idle
 	// frames until the player moved. A load commit always starts a fresh stand.
 	actionManager->restartActionIgnoringTransitions(acStand);
+	if (gm && gm->map && gm->player.get() == this) gm->map->spatialIndex.registerNPC(gm->player);
+	addToDataMap();
 	return true;
 }
 
@@ -3292,15 +3482,10 @@ bool Player::save(int index)
 	INIReader ini;
 	std::string section = "Init";
 
-	Point tempPos = position;
-	if (isJumping() && jumpState == jsJumping)
-	{
-		position = stepList[0];
-	}
-
 	saveToIni(&ini, section);
-
-	position = tempPos;
+	const Point savedPosition = positionForWorldSave();
+	ini.SetInteger(section, "MapX", savedPosition.x);
+	ini.SetInteger(section, "MapY", savedPosition.y);
 
 	ini.SetInteger(section, "Magic", magic);
 	if (skillPoints != 0 || (gm != nullptr && gm->global.skillPointsEnabled))
@@ -3319,6 +3504,12 @@ bool Player::save(int index)
 	ini.SetInteger(section, "WalkIsRun", walkIsRun);
 	ini.SetInteger(section, "Fight", fightState.get() ? 1 : 0);
 	ini.Set(section, "LevelIni", levelIni);
+	const auto& manifest = ResourceManager::instance().getActiveManifest();
+	if (openingGrowthLevel >= 0 && !manifest.openingGrowthLevelFile.empty()
+		&& index == manifest.openingGrowthPlayerIndex && level == manifest.openingGrowthLevel)
+	{
+		ini.SetInteger(section, "OpeningGrowthLevel", openingGrowthLevel);
+	}
 
 	std::string fName = PLAYER_INI_NAME;
     if (index >= 0)

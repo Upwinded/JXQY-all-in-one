@@ -1751,6 +1751,10 @@ void GambleMenu::drawControllerPrompts(const Rect& windowBounds)
 	{
 		options.y = bounds.y + bounds.h + 4;
 	}
+	else if (mode == mmGamble && usesResourceLayout())
+	{
+		options.y = bounds.y + 4;
+	}
 	else
 	{
 		options.y = std::max(bounds.y,

@@ -31,6 +31,13 @@ enum MagicMoveKind
 	mmkWarningRegion = 999,
 };
 
+enum class FlyingImageDirectionCompensationMode
+{
+	Disabled = 0,
+	Calibrated = 1,
+	Simple = 2,
+};
+
 enum MagicSpecialKind
 {
 	mskAddLife = 1,
@@ -396,7 +403,7 @@ public:
 	std::string icon = "";
 
 	std::string flyingImage = "";
-	bool flyingImageDirectionCompensation = false;
+	FlyingImageDirectionCompensationMode flyingImageDirectionCompensation = FlyingImageDirectionCompensationMode::Disabled;
 	std::string flyingSound = "";
 	std::string vanishImage = "";
 	std::string vanishSound = "";

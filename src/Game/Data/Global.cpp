@@ -360,7 +360,9 @@ void Global::applyResourceManifestFeatures(const ResourceManifest& manifest)
 	applyBooleanFeatureOverride(manifest, "PoisonVisualEffect", feature.poisonVisualEffect);
 	applyBooleanFeatureOverride(manifest, "PetrifyVisualEffect", feature.petrifyVisualEffect);
 	applyBooleanFeatureOverride(manifest, "NativeNpcAttackAtAnimationEnd", feature.nativeNpcAttackAtAnimationEnd);
-	applyBooleanFeatureOverride(manifest, "RestorePartnerAttributes", feature.restorePartnerAttributes);
+	applyBooleanFeatureOverride(manifest, "RestorePartnerAttributes", feature.partnerCharacterSystem);
+	applyBooleanFeatureOverride(manifest, "EnablePartnerCharacterSystem", feature.partnerCharacterSystem);
+	applyBooleanFeatureOverride(manifest, "SharePartnerDrugEffects", feature.sharePartnerDrugEffects);
 	applyBooleanFeatureOverride(manifest, "UseThewWhenNormalRun", feature.useThewWhenNormalRun);
 	applyBooleanFeatureOverride(manifest, "IgnoreRunDisabled", feature.ignoreRunDisabled);
 	applyBooleanFeatureOverride(manifest, "LumAsBrightness", feature.lumAsBrightness);
@@ -397,6 +399,8 @@ void Global::applyResourceManifestFeatures(const ResourceManifest& manifest)
 		"magictriggeratanimationend",
 		"nativenpcattackatanimationend",
 		"restorepartnerattributes",
+		"enablepartnercharactersystem",
+		"sharepartnerdrugeffects",
 		"usethewwhennormalrun",
 		"ignorerundisabled",
 		"lumasbrightness",

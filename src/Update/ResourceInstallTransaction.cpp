@@ -1,4 +1,5 @@
 #include "ResourceInstallTransaction.h"
+#include "NativeFileSystemPath.h"
 
 #include "OnlineUpdateCatalog.h"
 #include "../File/ResourcePathSafety.h"
@@ -20,6 +21,7 @@
 
 namespace
 {
+using OnlineUpdate::fileSystemPathForIo;
 constexpr std::size_t MaximumTransactionBytes = 1024 * 1024;
 constexpr std::size_t MaximumManifestBytes = 16 * 1024 * 1024;
 constexpr std::size_t MaximumTransactionTargets = 512;
@@ -112,14 +114,14 @@ bool isPlainDirectory(const std::filesystem::path& path)
 {
 	std::error_code error;
 	const std::filesystem::file_status status =
-		std::filesystem::symlink_status(path, error);
+		std::filesystem::symlink_status(fileSystemPathForIo(path), error);
 	if (error || !std::filesystem::is_directory(status) ||
 		std::filesystem::is_symlink(status))
 	{
 		return false;
 	}
 #if defined(_WIN32)
-	const DWORD attributes = GetFileAttributesW(path.c_str());
+	const DWORD attributes = GetFileAttributesW(fileSystemPathForIo(path).c_str());
 	return attributes != INVALID_FILE_ATTRIBUTES &&
 		(attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
 #else
@@ -137,7 +139,7 @@ bool resolvePlainCollectionRoot(
 		return false;
 	}
 	std::error_code error;
-	resolvedRoot = std::filesystem::canonical(requestedRoot, error);
+	resolvedRoot = std::filesystem::canonical(fileSystemPathForIo(requestedRoot), error);
 	return !error && isPlainDirectory(resolvedRoot);
 }
 
@@ -145,14 +147,14 @@ bool isPlainRegularFile(const std::filesystem::path& path)
 {
 	std::error_code error;
 	const std::filesystem::file_status status =
-		std::filesystem::symlink_status(path, error);
+		std::filesystem::symlink_status(fileSystemPathForIo(path), error);
 	if (error || !std::filesystem::is_regular_file(status) ||
 		std::filesystem::is_symlink(status))
 	{
 		return false;
 	}
 #if defined(_WIN32)
-	const DWORD attributes = GetFileAttributesW(path.c_str());
+	const DWORD attributes = GetFileAttributesW(fileSystemPathForIo(path).c_str());
 	return attributes != INVALID_FILE_ATTRIBUTES &&
 		(attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
 #else
@@ -175,7 +177,7 @@ bool pathEntryExists(
 {
 	std::error_code error;
 	const std::filesystem::file_status status =
-		std::filesystem::symlink_status(path, error);
+		std::filesystem::symlink_status(fileSystemPathForIo(path), error);
 	if (error == std::errc::no_such_file_or_directory)
 	{
 		accessible = true;
@@ -196,12 +198,12 @@ bool readBoundedFile(
 		return false;
 	}
 	std::error_code error;
-	const std::uintmax_t size = std::filesystem::file_size(path, error);
+	const std::uintmax_t size = std::filesystem::file_size(fileSystemPathForIo(path), error);
 	if (error || size == 0 || size > maximumBytes)
 	{
 		return false;
 	}
-	std::ifstream input(path, std::ios::binary);
+	std::ifstream input(fileSystemPathForIo(path), std::ios::binary);
 	if (!input)
 	{
 		return false;
@@ -252,7 +254,7 @@ bool commonResourceRootIsValid(const std::filesystem::path& root)
 	}
 	std::error_code error;
 	const std::filesystem::file_status manifestStatus =
-		std::filesystem::symlink_status(root / "game_profile.ini", error);
+		std::filesystem::symlink_status(fileSystemPathForIo(root / "game_profile.ini"), error);
 	return error == std::errc::no_such_file_or_directory ||
 		(!error && !std::filesystem::exists(manifestStatus));
 }
@@ -347,12 +349,12 @@ bool replaceFile(
 {
 #if defined(_WIN32)
 	return MoveFileExW(
-		temporaryPath.c_str(),
-		destinationPath.c_str(),
+		fileSystemPathForIo(temporaryPath).c_str(),
+		fileSystemPathForIo(destinationPath).c_str(),
 		MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
 #else
 	std::error_code error;
-	std::filesystem::rename(temporaryPath, destinationPath, error);
+	std::filesystem::rename(fileSystemPathForIo(temporaryPath), fileSystemPathForIo(destinationPath), error);
 	return !error;
 #endif
 }
@@ -387,7 +389,7 @@ bool writeRecord(
 		return false;
 	}
 	{
-		std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+		std::ofstream output(fileSystemPathForIo(temporary), std::ios::binary | std::ios::trunc);
 		if (!output)
 		{
 			return false;
@@ -402,7 +404,7 @@ bool writeRecord(
 	if (!replaceFile(temporary, destination))
 	{
 		std::error_code cleanupError;
-		std::filesystem::remove(temporary, cleanupError);
+		std::filesystem::remove(fileSystemPathForIo(temporary), cleanupError);
 		return false;
 	}
 	return true;
@@ -415,7 +417,7 @@ OnlineUpdate::ResourceInstallTransactionResult readRecord(
 	const std::filesystem::path path = recordPath(collectionRoot);
 	result.filesystemPath = path;
 	std::error_code error;
-	if (!std::filesystem::exists(path, error))
+	if (!std::filesystem::exists(fileSystemPathForIo(path), error))
 	{
 		result.status = error
 			? OnlineUpdate::ResourceInstallTransactionStatus::RecordUnavailable
@@ -501,7 +503,7 @@ bool removeTree(const std::filesystem::path& path)
 {
 	std::error_code error;
 	const std::filesystem::file_status status =
-		std::filesystem::symlink_status(path, error);
+		std::filesystem::symlink_status(fileSystemPathForIo(path), error);
 	if (error == std::errc::no_such_file_or_directory)
 	{
 		return true;
@@ -512,14 +514,14 @@ bool removeTree(const std::filesystem::path& path)
 		return false;
 	}
 #if defined(_WIN32)
-	const DWORD attributes = GetFileAttributesW(path.c_str());
+	const DWORD attributes = GetFileAttributesW(fileSystemPathForIo(path).c_str());
 	if (attributes == INVALID_FILE_ATTRIBUTES ||
 		(attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
 	{
 		return false;
 	}
 #endif
-	std::filesystem::remove_all(path, error);
+	std::filesystem::remove_all(fileSystemPathForIo(path), error);
 	return !error;
 }
 
@@ -528,7 +530,7 @@ void removeEmptyUpdateDirectory(
 {
 	std::error_code error;
 	std::filesystem::remove(
-		OnlineUpdate::resourceUpdateDirectoryPath(collectionRoot),
+		fileSystemPathForIo(OnlineUpdate::resourceUpdateDirectoryPath(collectionRoot)),
 		error);
 }
 
@@ -582,7 +584,7 @@ OnlineUpdate::ResourceInstallTransactionResult rollback(
 		const std::filesystem::path backupPath =
 			previousPath(workspacePath, index);
 		std::error_code error;
-		const bool liveExists = std::filesystem::exists(livePath, error);
+		const bool liveExists = std::filesystem::exists(fileSystemPathForIo(livePath), error);
 		if (error)
 		{
 			result.status =
@@ -590,7 +592,7 @@ OnlineUpdate::ResourceInstallTransactionResult rollback(
 			result.filesystemPath = livePath;
 			return result;
 		}
-		const bool stagedExists = std::filesystem::exists(stagedPath, error);
+		const bool stagedExists = std::filesystem::exists(fileSystemPathForIo(stagedPath), error);
 		if (error)
 		{
 			result.status =
@@ -598,7 +600,7 @@ OnlineUpdate::ResourceInstallTransactionResult rollback(
 			result.filesystemPath = stagedPath;
 			return result;
 		}
-		const bool backupExists = std::filesystem::exists(backupPath, error);
+		const bool backupExists = std::filesystem::exists(fileSystemPathForIo(backupPath), error);
 		if (error)
 		{
 			result.status =
@@ -625,7 +627,7 @@ OnlineUpdate::ResourceInstallTransactionResult rollback(
 				result.filesystemPath = livePath;
 				return result;
 			}
-			std::filesystem::rename(backupPath, livePath, error);
+			std::filesystem::rename(fileSystemPathForIo(backupPath), fileSystemPathForIo(livePath), error);
 			if (error)
 			{
 				result.status =
@@ -884,7 +886,7 @@ ResourceInstallTransactionResult beginResourceInstallTransaction(
 		const std::filesystem::path livePath =
 			collectionRoot / std::filesystem::u8path(target.targetDirectoryName);
 		std::error_code targetError;
-		const bool liveExists = std::filesystem::exists(livePath, targetError);
+		const bool liveExists = std::filesystem::exists(fileSystemPathForIo(livePath), targetError);
 		if (targetError || liveExists != target.hadExistingTarget ||
 			(liveExists && !installRootMatchesTarget(livePath, target)) ||
 			!installRootMatchesTarget(
@@ -911,7 +913,7 @@ ResourceInstallTransactionResult beginResourceInstallTransaction(
 	result.state = ResourceInstallTransactionState::Switching;
 	std::error_code error;
 	const std::filesystem::path previousRoot = workspacePath / "previous";
-	if (!std::filesystem::create_directory(previousRoot, error) || error)
+	if (!std::filesystem::create_directory(fileSystemPathForIo(previousRoot), error) || error)
 	{
 		return rollback(collectionRoot, std::move(result));
 	}
@@ -923,14 +925,14 @@ ResourceInstallTransactionResult beginResourceInstallTransaction(
 		if (target.hadExistingTarget)
 		{
 			std::filesystem::rename(
-				livePath, previousPath(workspacePath, index), error);
+				fileSystemPathForIo(livePath), fileSystemPathForIo(previousPath(workspacePath, index)), error);
 			if (error)
 			{
 				return rollback(collectionRoot, std::move(result));
 			}
 		}
 		std::filesystem::rename(
-			preparedPath(workspacePath, index), livePath, error);
+			fileSystemPathForIo(preparedPath(workspacePath, index)), fileSystemPathForIo(livePath), error);
 		if (error)
 		{
 			return rollback(collectionRoot, std::move(result));
