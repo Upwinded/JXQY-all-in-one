@@ -1,5 +1,6 @@
 #include "../../GameplayAutomation/GameplayAutomationSession.h"
 #include "GameManager.h"
+#include "../Game.h"
 #include "../../Engine/Engine.h"
 #include "ScriptRuntimeState.h"
 #include "../Data/TimeStopUpdateGate.h"
@@ -1728,13 +1729,9 @@ void GameManager::processGlobalInputFrameWithContacts(
 	{
 		controller->setTouchControlsVisible(finalTouchControlsVisible);
 	}
-	if (visibilityDecision.showGamepadConnectedMessage
-		&& !visibilityDecision.restoreTouchControls
-		&& touchControlsCanRecoverAfterExternalInputLoss)
+	if (visibilityDecision.showGamepadConnectedMessage)
 	{
-		pendingExternalInputMessage = finalTouchControlsVisible
-			? "检测到手柄；触控操作区保持显示，可长按 Back+Start 切换"
-			: "检测到手柄；触控操作区当前隐藏，可长按 Back+Start 恢复";
+		ScopedGameInputRegistration::requestWorldControllerHint();
 	}
 	if (toggleTouchControls && !inThread.load() && menu != nullptr)
 	{
@@ -2850,6 +2847,7 @@ bool GameManager::onInitial()
 		{
 			checkExpectedIntegerVariables();
 		}
+		ScopedGameInputRegistration::requestWorldControllerHint();
 	}
 	else
 	{

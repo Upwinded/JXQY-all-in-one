@@ -59,6 +59,7 @@ Element::FrameGlobalInputHandler Element::frameGlobalInputHandler;
 Element::FrameInputEventHandler Element::frameInputEventHandler;
 Element::FrameSemanticInputHandler Element::frameSemanticInputHandler;
 Element::FrameGameplayInputHandler Element::frameGameplayInputHandler;
+Element::FrameOverlayDrawHandler Element::frameOverlayDrawHandler;
 Element::InputContextTransitionHandler Element::inputContextTransitionHandler;
 bool Element::frameSemanticInputBlocked = false;
 bool Element::rawPointerInputBlocked = false;
@@ -206,6 +207,11 @@ void Element::setFrameSemanticInputHandler(FrameSemanticInputHandler handler)
 void Element::setFrameGameplayInputHandler(FrameGameplayInputHandler handler)
 {
 	frameGameplayInputHandler = std::move(handler);
+}
+
+void Element::setFrameOverlayDrawHandler(FrameOverlayDrawHandler handler)
+{
+	frameOverlayDrawHandler = std::move(handler);
 }
 
 void Element::setRawPointerInputBlocked(bool blocked)
@@ -1772,6 +1778,10 @@ void Element::frame()
 	if (!nextFrame)
 	{
 		drawAll();
+		if (frameOverlayDrawHandler && !stopForApplicationQuit())
+		{
+			frameOverlayDrawHandler(engine);
+		}
 	}
 	if (stopForApplicationQuit() || !logicRunning)
 	{

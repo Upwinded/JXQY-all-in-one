@@ -2,7 +2,8 @@
 #include "../Engine/Engine.h"
 #include "Config/Config.h"
 #include "GameManager/GameManager.h"
-#include "Menu/ControllerHelpOverlay.h"
+#include "Menu/ControllerPromptPresenter.h"
+#include "Menu/SystemNotice.h"
 #include "Menu/UIFocusManager.h"
 #include "Menu/YesNo.h"
 #include "Scene/MainScene.h"
@@ -12,14 +13,19 @@
 #include "../Resource/ResourceManager.h"
 #include "../Resource/ResourceSelectScene.h"
 #include "../Resource/FontCatalog.h"
+#include <optional>
 
 namespace
 {
-GameInput::GamepadConnectionObserver controllerHelpConnectionObserver;
-bool controllerHelpEnabled = false;
-bool controllerHelpPending = false;
-std::weak_ptr<ControllerHelpOverlay> activeControllerHelpOverlay;
-std::uint64_t controllerHelpButtonRevision = 0;
+struct ControllerHint
+{
+	GameInput::GamepadConnectionObserver connections;
+	ControllerPromptTextureCache textures;
+	bool pending = false;
+	bool forWorld = false;
+	Uint64 visibleUntil = 0;
+};
+std::optional<ControllerHint> controllerHint;
 constexpr char GameFontPath[] = "font/font.ttf";
 constexpr char EngineFontPath[] = "engine/font/font.ttf";
 
@@ -61,63 +67,53 @@ private:
 	PElement confirmation;
 };
 
-void resetControllerHelpState(bool enabled)
+void drawControllerHint(Engine* engine)
 {
-	controllerHelpConnectionObserver.reset();
-	controllerHelpEnabled = enabled;
-	controllerHelpPending = false;
-	activeControllerHelpOverlay.reset();
-	controllerHelpButtonRevision = 0;
-}
-
-bool canShowControllerHelp()
-{
+	const Uint64 now = SDL_GetTicks();
+	if (!controllerHint->pending && now >= controllerHint->visibleUntil)
+	{
+		return;
+	}
 	GameManager* gameManager = GameManager::getInstance();
-	return gameManager == nullptr || !gameManager->inThread.load();
-}
-
-class ControllerHelpRunScope final
-{
-public:
-	explicit ControllerHelpRunScope(GameManager* gameManager) :
-		gameManager(gameManager),
-		resumeGameplayAfterHelp(
-			gameManager != nullptr && !gameManager->isGameplayPaused())
+	if (controllerHint->forWorld != (gameManager != nullptr))
 	{
-		if (resumeGameplayAfterHelp)
+		controllerHint->pending = false;
+		controllerHint->visibleUntil = 0;
+		return;
+	}
+	if (gameManager != nullptr && (gameManager->inThread.load()
+		|| gameManager->controller == nullptr
+		|| !gameManager->controller->canShowWorldControllerHint()))
+	{
+		return;
+	}
+	if (controllerHint->pending)
+	{
+		controllerHint->pending = false;
+		controllerHint->visibleUntil = now + 4000;
+		controllerHint->textures.itemTextTextures.clear();
+	}
+	auto options = ControllerPromptPresenter::bottomBarOptions(engine);
+	options.y = 8;
+	if (gameManager != nullptr && gameManager->menu != nullptr)
+	{
+		const auto& notice = gameManager->menu->systemNotice;
+		if (notice != nullptr && notice->visible)
 		{
-			gameManager->setGameplayPaused(true);
+			int width = 0, height = 0;
+			engine->getWindowSize(width, height);
+			const int below = notice->rect.y + notice->rect.h + 4;
+			if (notice->rect.y < options.y + options.height && below + options.height <= height)
+			{
+				options.y = std::max(options.y, below);
+			}
 		}
 	}
-
-	~ControllerHelpRunScope()
-	{
-		activeControllerHelpOverlay.reset();
-		if (resumeGameplayAfterHelp
-			&& GameManager::getInstance() == gameManager)
-		{
-			gameManager->setGameplayPaused(false);
-		}
-	}
-
-private:
-	GameManager* gameManager = nullptr;
-	bool resumeGameplayAfterHelp = false;
-};
-
-void showControllerHelp()
-{
-	auto helpOverlay = std::make_shared<ControllerHelpOverlay>();
-	activeControllerHelpOverlay = helpOverlay;
-	Engine* engine = Engine::getInstance();
-	if (engine != nullptr)
-	{
-		controllerHelpButtonRevision =
-			engine->inputActions().gamepadButtonPressRevision();
-	}
-
-	ControllerHelpRunScope helpRunScope(GameManager::getInstance());
-	(void)helpOverlay->run();
+	const auto labels = gameManager != nullptr
+		? ControllerPromptPresenter::formatItems(ControllerPromptPresenter::worldPromptItems(),
+			ControllerPromptPresenter::captureTheme(engine->inputActions()))
+		: std::vector<std::string>{"手柄已连接"};
+	ControllerPromptPresenter::draw(engine, labels, options, controllerHint->textures);
 }
 
 void handleGlobalInputActions(Engine* engine)
@@ -129,37 +125,26 @@ void handleGlobalInputActions(Engine* engine)
 
 	const GameInput::PhysicalInputManager& inputManager =
 		engine->inputActions();
-	if (auto helpOverlay = activeControllerHelpOverlay.lock())
+	GameManager* gameManager = GameManager::getInstance();
+	if (controllerHint)
 	{
-		const std::uint64_t buttonRevision =
-			inputManager.gamepadButtonPressRevision();
-		if (Element::isCurrentRunOwner(helpOverlay.get())
-			&& buttonRevision != controllerHelpButtonRevision)
+		const auto count = inputManager.registeredGamepadCount();
+		if (controllerHint->connections.update(count, inputManager.gamepadAdditionRevision())
+			&& gameManager == nullptr)
 		{
-			controllerHelpButtonRevision = buttonRevision;
-			helpOverlay->dismiss();
+			controllerHint->pending = true;
+			controllerHint->forWorld = false;
 		}
-	}
-
-	if (controllerHelpEnabled
-		&& controllerHelpConnectionObserver.update(
-			inputManager.registeredGamepadCount(),
-			inputManager.gamepadAdditionRevision()))
-	{
-		controllerHelpPending = true;
-	}
-	if (controllerHelpEnabled && controllerHelpPending
-		&& activeControllerHelpOverlay.expired()
-		&& canShowControllerHelp())
-	{
-		controllerHelpPending = false;
-		showControllerHelp();
+		else if (count == 0)
+		{
+			controllerHint->pending = false;
+			controllerHint->visibleUntil = 0;
+		}
 	}
 
 	const bool toggleTouchControls = engine->consumeInputAction(
 		GameInput::InputAction::ToggleTouchControls);
 
-	GameManager* gameManager = GameManager::getInstance();
 	if (gameManager != nullptr && gameManager->controller != nullptr)
 	{
 		// Visibility policy, recovery contacts and an explicit toggle are applied
@@ -203,10 +188,14 @@ bool showApplicationCloseConfirmation(Element& sceneRoot)
 
 ScopedGameInputRegistration::ScopedGameInputRegistration(
 	bool confirmWindowClose,
-	bool enableControllerHelp)
+	bool enableControllerHints)
 {
 	resetUIFocusInputPresentation();
-	resetControllerHelpState(enableControllerHelp);
+	if (enableControllerHints)
+	{
+		controllerHint.emplace();
+		Element::setFrameOverlayDrawHandler(drawControllerHint);
+	}
 	Element::setWindowCloseConfirmationHandler(
 		confirmWindowClose
 			? Element::WindowCloseConfirmationHandler(
@@ -250,7 +239,8 @@ ScopedGameInputRegistration::ScopedGameInputRegistration(
 
 ScopedGameInputRegistration::~ScopedGameInputRegistration()
 {
-	resetControllerHelpState(false);
+	Element::setFrameOverlayDrawHandler({});
+	controllerHint.reset();
 	resetUIFocusInputPresentation();
 	Element::setInputContextTransitionHandler({});
 	Element::setFrameGameplayInputHandler({});
@@ -258,6 +248,15 @@ ScopedGameInputRegistration::~ScopedGameInputRegistration()
 	Element::setFrameInputEventHandler({});
 	Element::setFrameGlobalInputHandler({});
 	Element::setWindowCloseConfirmationHandler({});
+}
+
+void ScopedGameInputRegistration::requestWorldControllerHint()
+{
+	if (controllerHint && Engine::getInstance()->inputActions().registeredGamepadCount() > 0)
+	{
+		controllerHint->pending = true;
+		controllerHint->forWorld = true;
+	}
 }
 
 Game::Game()
@@ -505,7 +504,7 @@ int Game::run()
 	// to a forced kill only when graceful shutdown does not complete.
 	ScopedGameInputRegistration gameInputRegistration(
 		!editorRunMode,
-		!editorRunMode && !automationHooksEnabled);
+		!editorRunMode);
 
 	// 如果发现多个资源包且尚未选择，需要先显示资源选择界面。
 	const bool selectionWasRequired = resourceManager.needsSelection();

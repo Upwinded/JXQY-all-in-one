@@ -167,7 +167,7 @@ namespace MenuSurfaceCatalog
 			FocusPolicy::None, DefaultFocusPolicy::None,
 			FocusRestorePolicy::PreviousValidOrDefault,
 			ControllerInteractionKind::ActionOnly,
-			"cxx:ControllerHelpOverlay; runtime:showControllerHelp" },
+			"cxx:ControllerHelpOverlay" },
 		{ SurfaceId::System, "system",
 			SurfaceScope::InGame, ModalKind::Modal,
 			WorldPointerPolicy::BlockAll, WorldSemanticPolicy::Block,

@@ -66,7 +66,7 @@ void Camera::setDirectionalFrameMove(int dir, double frames, int speed, bool csh
 	distanceToFly = { 0.0, 0.0 };
 	distanceFlied = { 0.0, 0.0 };
 	flying = false;
-	directionalMoveDirection = csharpProtocol && (dir < 0 || dir > 7) ? 0 : dir;
+	directionalMoveDirection = dir;
 	directionalMoveFramesRemaining = std::max(0.0, frames);
 	directionalMoveSpeed = speed;
 	csharpDirectionalMove = csharpProtocol;

@@ -218,11 +218,6 @@ public:
 
 private:
 	_shared_image loadTileImage(int layer, Point tile, int& xOffset, int& yOffset);
-#if defined(JXQY_ENABLE_TEST_HOOKS)
-	friend class CoreLifecycleTestAccess;
-	inline static bool failFullThumbnailCanvasForTests = false;
-	inline static bool lastThumbnailUsedChunksForTests = false;
-#endif
 	std::shared_ptr<MapMpc> createMapMpc(
 		const std::shared_ptr<MapData>& mapData,
 		const std::function<bool()>& preparationCheckpoint = {});

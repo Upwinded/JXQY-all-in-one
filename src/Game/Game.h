@@ -16,8 +16,9 @@ class ScopedGameInputRegistration final
 public:
 	explicit ScopedGameInputRegistration(
 		bool confirmWindowClose = true,
-		bool enableControllerHelp = false);
+		bool enableControllerHints = false);
 	~ScopedGameInputRegistration();
+	static void requestWorldControllerHint();
 
 	ScopedGameInputRegistration(
 		const ScopedGameInputRegistration&) = delete;

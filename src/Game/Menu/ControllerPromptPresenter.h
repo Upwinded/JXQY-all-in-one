@@ -278,7 +278,8 @@ public:
 			{ GameInput::InputAction::AttackPrimary, "攻击" },
 			{ GameInput::InputAction::CastSkill1, "武功一" },
 			{ GameInput::InputAction::CycleFriendlyTarget, "支援目标" },
-			{ GameInput::InputAction::OpenSystemMenu, "系统" }
+			{ GameInput::InputAction::OpenSystemMenu, "系统" },
+			{ GameInput::InputAction::ToggleTouchControls, "长按切换触控" }
 		};
 		return items;
 	}
@@ -298,6 +299,12 @@ public:
 		Engine* engine,
 		const GameInput::PhysicalInputManager& inputManager,
 		const std::vector<ControllerPromptItem>& items,
+		const ControllerPromptDrawOptions& options,
+		ControllerPromptTextureCache& textureCache);
+
+	static void draw(
+		Engine* engine,
+		const std::vector<std::string>& labels,
 		const ControllerPromptDrawOptions& options,
 		ControllerPromptTextureCache& textureCache);
 

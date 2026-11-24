@@ -7,7 +7,6 @@
 #include "GameController.h"
 #include "GameManager.h"
 #include "../Config/Config.h"
-#include "../Menu/ControllerPromptPresenter.h"
 #include "../Menu/MinimapToggleButton.h"
 #include "../Menu/MapThumbnailMenu.h"
 #include "../Data/MobileTouchInteraction.h"
@@ -130,7 +129,6 @@ bool GameController::shouldUpdateChild(PElement child)
 void GameController::freeResource()
 {
 	clearFriendlyMagicTargets();
-	controllerPromptTextureCache.itemTextTextures.clear();
 	virtualControlPointerTransactions.clear();
 	mouseWorldInputSuppressedUntilRelease = false;
 
@@ -1782,23 +1780,11 @@ void GameController::onUpdate()
 	}
 }
 
-void GameController::onDrawEnd()
+bool GameController::canShowWorldControllerHint() const
 {
-	if (!visible || engine == nullptr
-		|| !shouldPresentGamepadFocus(engine)
-		|| !canHandleWorldInput()
-		|| Element::currentRunOwnerBlocksParentInput()
-		|| (gm->menu != nullptr
-			&& gm->menu->hasActiveControllerPromptOwner()))
-	{
-		return;
-	}
-
-	ControllerPromptPresenter::drawBottomBar(
-		engine,
-		engine->inputActions(),
-		ControllerPromptPresenter::worldPromptItems(),
-		controllerPromptTextureCache);
+	return visible && canHandleWorldInput() && gm->map->data != nullptr
+		&& !Element::currentRunOwnerBlocksParentInput()
+		&& (gm->menu == nullptr || !gm->menu->hasActiveControllerPromptOwner());
 }
 
 void GameController::onPreviewPointerEvent(AEvent& event)

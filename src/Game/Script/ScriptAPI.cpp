@@ -17,6 +17,7 @@
 #include "ScriptNpcAction.h"
 #include "../../JxqyEngineVersion.h"
 #include "../GameManager/GameManager.h"
+#include "../Game.h"
 #include "../Data/ColorStyle.h"
 #include "../Data/Effect.h"
 #include "../Data/Goods.h"
@@ -6651,7 +6652,7 @@ void ScriptAPI::runParallelScript(const std::string& fileName, int delayMillisec
 
 void ScriptAPI::moveScreen(int direction, int distance, int speed)
 {
-	if (direction < 0 || distance < 0 || speed < 0)
+	if (distance < 0 || speed < 0)
 	{
 		return;
 	}
@@ -12277,6 +12278,7 @@ ScriptAPI::finishGameLoad(
 		}
 
 		gameManager->resetAutomaticSave();
+		ScopedGameInputRegistration::requestWorldControllerHint();
 		return GameLoading::LoadingTaskResult::success();
 	}
 	catch (...)

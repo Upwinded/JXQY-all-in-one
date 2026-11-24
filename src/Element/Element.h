@@ -41,6 +41,7 @@ public:
 	using FrameInputEventHandler = std::function<void(const AEvent&, Engine*)>;
 	using FrameSemanticInputHandler = std::function<bool(Engine*)>;
 	using FrameGameplayInputHandler = std::function<void(Engine*)>;
+	using FrameOverlayDrawHandler = std::function<void(Engine*)>;
 	using InputContextTransitionHandler = std::function<void()>;
 
 	Element();
@@ -75,6 +76,7 @@ public:
 	static void setFrameInputEventHandler(FrameInputEventHandler handler);
 	static void setFrameSemanticInputHandler(FrameSemanticInputHandler handler);
 	static void setFrameGameplayInputHandler(FrameGameplayInputHandler handler);
+	static void setFrameOverlayDrawHandler(FrameOverlayDrawHandler handler);
 	static void setInputContextTransitionHandler(InputContextTransitionHandler handler);
 	static bool isFrameSemanticInputBlocked();
 	// Temporarily suppress raw mouse/touch delivery for every current run() root.
@@ -110,6 +112,7 @@ protected:
 	static FrameInputEventHandler frameInputEventHandler;
 	static FrameSemanticInputHandler frameSemanticInputHandler;
 	static FrameGameplayInputHandler frameGameplayInputHandler;
+	static FrameOverlayDrawHandler frameOverlayDrawHandler;
 	static InputContextTransitionHandler inputContextTransitionHandler;
 	static bool frameSemanticInputBlocked;
 	static bool rawPointerInputBlocked;

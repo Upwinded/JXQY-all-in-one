@@ -129,12 +129,6 @@ public:
 		double frameCount = 1.0,
 		bool csharpProtocol = false)
 	{
-		if (!csharpProtocol && (direction < 0 || direction > 7))
-		{
-			return { {}, remainder };
-		}
-		const int normalizedDirection =
-			direction >= 0 && direction <= 7 ? direction : 0;
 		const PointBase<double> directions[8] =
 		{
 			{ 0.0f, 1.0f },
@@ -146,7 +140,7 @@ public:
 			{ 2.0f, 0.0f },
 			{ 2.0f, 1.0f }
 		};
-		auto movementDirection = directions[normalizedDirection];
+		auto movementDirection = directions[normalizeDir(direction)];
 		if (csharpProtocol)
 		{
 			movementDirection.x /= 2.0;

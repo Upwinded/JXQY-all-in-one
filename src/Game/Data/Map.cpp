@@ -157,35 +157,6 @@ static void drawFeatheredThumbnail(Engine* engine, const _shared_image& source,
 	engine->drawGeometry(source, vertices, indices);
 }
 
-static void drawThumbnailSection(Engine* engine, const _shared_image& image,
-	const Rect& source, int imageWidth, int imageHeight, const SDL_FRect& destination)
-{
-	const float left = destination.x;
-	const float top = destination.y;
-	const float right = left + destination.w;
-	const float bottom = top + destination.h;
-	const float u0 = static_cast<float>(source.x) / imageWidth;
-	const float v0 = static_cast<float>(source.y) / imageHeight;
-	const float u1 = static_cast<float>(source.x + source.w) / imageWidth;
-	const float v1 = static_cast<float>(source.y + source.h) / imageHeight;
-	// Keep fractional chunk boundaries on the same geometry path on software
-	// and GPU renderers, including when a chunk is smaller than one output pixel.
-	const SDL_FColor white = { 1.0f, 1.0f, 1.0f, 1.0f };
-	static thread_local std::vector<Vertex> vertices(5);
-	vertices = {
-		{ { left, top }, white, { u0, v0 } },
-		{ { right, top }, white, { u1, v0 } },
-		{ { right, bottom }, white, { u1, v1 } },
-		{ { left, bottom }, white, { u0, v1 } },
-		{ { (left + right) / 2.0f, (top + bottom) / 2.0f }, white,
-			{ (u0 + u1) / 2.0f, (v0 + v1) / 2.0f } },
-	};
-	static const std::vector<int> indices = { 0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4 };
-	engine->drawGeometry(image, vertices, indices);
-}
-
-
-
 static std::string toLowerAsciiPath(std::string value)
 {
 	for (char& ch : value)
@@ -2336,21 +2307,21 @@ void Map::generateThumbnail()
 		return;
 	}
 
-	int mapWidth = data->head.width;
-	int mapHeight = data->head.height;
+	const int mapWidth = data->head.width;
+	const int mapHeight = data->head.height;
 	if (mapWidth <= 0 || mapHeight <= 0)
 	{
 		return;
 	}
 
-	int tilePixelWidth = mapWidth * TILE_WIDTH;
-	int tilePixelHeight = (mapHeight - 1) * TILE_HEIGHT / 2;
+	const int tilePixelWidth = mapWidth * TILE_WIDTH;
+	const int tilePixelHeight = (mapHeight - 1) * TILE_HEIGHT / 2;
 
-	int paddingX = TILE_WIDTH;
-	int paddingY = TILE_HEIGHT;
+	const int paddingX = TILE_WIDTH;
+	const int paddingY = TILE_HEIGHT;
 
-	const int fullCanvasWidth = tilePixelWidth + paddingX * 2;
-	const int fullCanvasHeight = tilePixelHeight + paddingY * 2;
+	const int worldWidth = tilePixelWidth + paddingX * 2;
+	const int worldHeight = tilePixelHeight + paddingY * 2;
 	// Keep world coordinates available even when no thumbnail texture can be created.
 	thumbnailSourceRect = {
 		paddingX, paddingY, tilePixelWidth, tilePixelHeight + TILE_HEIGHT / 2
@@ -2358,214 +2329,102 @@ void Map::generateThumbnail()
 
 	const int maximumWidth = MapThumbnailStyle::CanvasWidth * 2;
 	const int maximumHeight = MapThumbnailStyle::CanvasHeight * 2;
-	const float canvasScale = std::min({
-		1.0f,
-		static_cast<float>(maximumWidth) / fullCanvasWidth,
-		static_cast<float>(maximumHeight) / fullCanvasHeight
-	});
-	const int canvasWidth = std::clamp(
-		static_cast<int>(std::ceil(fullCanvasWidth * canvasScale)), 1, maximumWidth);
-	const int canvasHeight = std::clamp(
-		static_cast<int>(std::ceil(fullCanvasHeight * canvasScale)), 1, maximumHeight);
-	const float canvasScaleX = static_cast<float>(canvasWidth) / fullCanvasWidth;
-	const float canvasScaleY = static_cast<float>(canvasHeight) / fullCanvasHeight;
-	auto originalTarget = engine->getRenderTarget();
-	_shared_image activeTarget;
-	const auto selectTarget = [&](const _shared_image& target)
+	// Power-of-two sampling keeps adjoining half-tiles on the same pixel grid.
+	const auto sampleStep = [](int extent, int limit)
 	{
-		if (!engine->setSharedImageAsRenderTarget(target))
+		int step = 1;
+		while (extent > limit * step)
 		{
-			return false;
+			step *= 2;
 		}
-		activeTarget = target;
-		engine->renderClear(0, 0, 0, 0);
-		return true;
+		return step;
 	};
-	const auto restoreTarget = [&]()
+	const int stepX = sampleStep(worldWidth, maximumWidth);
+	const int stepY = sampleStep(worldHeight, maximumHeight);
+	const int canvasWidth = (worldWidth + stepX - 1) / stepX;
+	const int canvasHeight = (worldHeight + stepY - 1) / stepY;
+	auto canvas = engine->createCanvasImage(canvasWidth, canvasHeight);
+	if (!canvas)
 	{
-		return !activeTarget || engine->restoreImageRenderTargetAfterAcceptedOperation(originalTarget, activeTarget);
+		GameLog::write("Map thumbnail canvas %dx%d for %dx%d tiles failed: %s\n",
+			canvasWidth, canvasHeight, mapWidth, mapHeight, SDL_GetError());
+		return;
+	}
+	auto originalTarget = engine->getRenderTarget();
+	if (!engine->setSharedImageAsRenderTarget(canvas))
+	{
+		GameLog::write("Map thumbnail render target failed: %s\n", SDL_GetError());
+		return;
+	}
+	engine->renderClear(0, 0, 0, 0);
+
+	const auto sampledPixel = [](int coordinate, int step)
+	{
+		return static_cast<int>(std::floor(static_cast<float>(coordinate) / step + 0.5f));
 	};
-	_shared_image fullCanvas;
-#if defined(JXQY_ENABLE_TEST_HOOKS)
-	lastThumbnailUsedChunksForTests = false;
-	if (!failFullThumbnailCanvasForTests)
-#endif
+	std::vector<std::pair<_shared_image, SDL_ScaleMode>> changedScaleModes;
+	const Point origin = { paddingX, paddingY };
+	for (int row = 0; row < mapHeight; ++row)
 	{
-		fullCanvas = engine->createCanvasImage(fullCanvasWidth, fullCanvasHeight);
-	}
-	if (fullCanvas && !selectTarget(fullCanvas))
-	{
-		(void)engine->restoreImageRenderTargetAfterAcceptedOperation(originalTarget, fullCanvas);
-		fullCanvas.reset();
-	}
-	struct ThumbnailTile
-	{
-		_shared_image image;
-		Rect bounds;
-	};
-	std::vector<ThumbnailTile> tiles;
-	if (!fullCanvas)
-	{
-		tiles.reserve(static_cast<size_t>(mapWidth) * mapHeight);
-	}
-	Point cenScreen = { paddingX, paddingY };
-	for (int row = 0; row < mapHeight; row++)
-	{
-		for (int column = 0; column < mapWidth; column++)
+		for (int column = 0; column < mapWidth; ++column)
 		{
-			for (int layer = 0; layer < MAP_TILE_LAYER; layer++)
+			const Point tile = { column, row };
+			const Point position = getTilePosition(tile, { 0, 0 }, origin, { 0.0, 0.0 });
+			for (int layer = 0; layer < MAP_TILE_LAYER; ++layer)
 			{
 				int xOffset = 0, yOffset = 0, width = 0, height = 0;
-				auto image = loadTileImage(layer, { column, row }, xOffset, yOffset);
+				auto image = loadTileImage(layer, tile, xOffset, yOffset);
 				if (!image || !engine->getImageSize(image, width, height))
 				{
 					continue;
 				}
-				const Point position = getTilePosition({ column, row }, { 0, 0 }, cenScreen, { 0.0, 0.0 });
-				const Rect bounds = { position.x - xOffset, position.y - yOffset, width, height };
-				if (fullCanvas)
+				const int left = position.x - xOffset;
+				const int top = position.y - yOffset;
+				const int x = sampledPixel(left, stepX);
+				const int y = sampledPixel(top, stepY);
+				Rect destination = { x, y, sampledPixel(left + width, stepX) - x, sampledPixel(top + height, stepY) - y };
+				if (destination.w <= 0 || destination.h <= 0)
 				{
-					drawThumbnailSection(engine, image, { 0, 0, width, height }, width, height,
-						{ static_cast<float>(bounds.x), static_cast<float>(bounds.y),
-							static_cast<float>(width), static_cast<float>(height) });
+					continue;
 				}
-				else
+				// Nearest sampling keeps transparent diamond edges from blending twice.
+				// Only change shared textures on first use and restore them before returning.
+				SDL_ScaleMode mode;
+				if (SDL_GetTextureScaleMode(image.get(), &mode) && mode != SDL_SCALEMODE_NEAREST &&
+					SDL_SetTextureScaleMode(image.get(), SDL_SCALEMODE_NEAREST))
 				{
-					tiles.push_back({ image, bounds });
+					changedScaleModes.emplace_back(image, mode);
 				}
+				engine->drawImage(image, nullptr, &destination);
 			}
 		}
 	}
-	auto canvas = engine->createCanvasImage(canvasWidth, canvasHeight);
-	if (canvas == nullptr)
+	for (const auto& [image, mode] : changedScaleModes)
 	{
-		GameLog::write("Map thumbnail canvas %dx%d for %dx%d tiles failed: %s\n",
-			canvasWidth, canvasHeight, mapWidth, mapHeight, SDL_GetError());
-		(void)restoreTarget();
-		return;
-	}
-	if (!selectTarget(canvas))
-	{
-		GameLog::write("Map thumbnail render target failed: %s\n", SDL_GetError());
-		(void)restoreTarget();
-		return;
-	}
-	if (fullCanvas)
-	{
-		SDL_SetTextureScaleMode(fullCanvas.get(), SDL_SCALEMODE_LINEAR);
-		SDL_SetTextureBlendMode(fullCanvas.get(), SDL_BLENDMODE_NONE);
-		// Use texture copy for large source textures on software renderers too.
-		Rect destination = { 0, 0, canvasWidth, canvasHeight };
-		engine->drawImage(fullCanvas, nullptr, &destination);
-		fullCanvas.reset();
-	}
-	else
-	{
-		// Assemble bounded native-resolution regions first. Filtering separate
-		// scaled diamond tiles exposes their transparent edges as seams or dots.
-		constexpr int chunkSize = 1024;
-		constexpr int border = 2;
-		const int chunkColumns = (fullCanvasWidth + chunkSize - 1) / chunkSize;
-		const int chunkRows = (fullCanvasHeight + chunkSize - 1) / chunkSize;
-		std::vector<std::vector<size_t>> chunks(static_cast<size_t>(chunkColumns) * chunkRows);
-		for (size_t index = 0; index < tiles.size(); index++)
-		{
-			const Rect& bounds = tiles[index].bounds;
-			const int firstColumn = std::clamp((bounds.x - border) / chunkSize, 0, chunkColumns - 1);
-			const int lastColumn = std::clamp((bounds.x + bounds.w - 1 + border) / chunkSize, 0, chunkColumns - 1);
-			const int firstRow = std::clamp((bounds.y - border) / chunkSize, 0, chunkRows - 1);
-			const int lastRow = std::clamp((bounds.y + bounds.h - 1 + border) / chunkSize, 0, chunkRows - 1);
-			for (int row = firstRow; row <= lastRow; row++)
-			{
-				for (int column = firstColumn; column <= lastColumn; column++)
-				{
-					chunks[row * chunkColumns + column].push_back(index);
-				}
-			}
-		}
-		const int chunkWidth = std::min(chunkSize, fullCanvasWidth) + border * 2;
-		const int chunkHeight = std::min(chunkSize, fullCanvasHeight) + border * 2;
-		auto chunkCanvas = engine->createCanvasImage(chunkWidth, chunkHeight);
-		if (!chunkCanvas)
-		{
-			(void)restoreTarget();
-			return;
-		}
-#if defined(JXQY_ENABLE_TEST_HOOKS)
-		lastThumbnailUsedChunksForTests = true;
-#endif
-		SDL_SetTextureScaleMode(chunkCanvas.get(), SDL_SCALEMODE_LINEAR);
-		SDL_SetTextureBlendMode(chunkCanvas.get(), SDL_BLENDMODE_NONE);
-		for (int row = 0; row < chunkRows; row++)
-		{
-			for (int column = 0; column < chunkColumns; column++)
-			{
-				const int left = column * chunkSize;
-				const int top = row * chunkSize;
-				const int right = std::min(left + chunkSize, fullCanvasWidth);
-				const int bottom = std::min(top + chunkSize, fullCanvasHeight);
-				if (!selectTarget(chunkCanvas))
-				{
-					(void)restoreTarget();
-					return;
-				}
-				for (size_t index : chunks[row * chunkColumns + column])
-				{
-					const ThumbnailTile& tile = tiles[index];
-					drawThumbnailSection(engine, tile.image, { 0, 0, tile.bounds.w, tile.bounds.h },
-						tile.bounds.w, tile.bounds.h,
-						{ static_cast<float>(tile.bounds.x - left + border),
-							static_cast<float>(tile.bounds.y - top + border),
-							static_cast<float>(tile.bounds.w), static_cast<float>(tile.bounds.h) });
-				}
-				// Keep the already assembled output when selecting it again.
-				if (!engine->setSharedImageAsRenderTarget(canvas))
-				{
-					(void)restoreTarget();
-					return;
-				}
-				activeTarget = canvas;
-				drawThumbnailSection(engine, chunkCanvas, { border, border, right - left, bottom - top },
-					chunkWidth, chunkHeight,
-					{ left * canvasScaleX, top * canvasScaleY,
-						right * canvasScaleX - left * canvasScaleX, bottom * canvasScaleY - top * canvasScaleY });
-			}
-		}
+		SDL_SetTextureScaleMode(image.get(), mode);
 	}
 
-	int thumbnailWidth = MapThumbnailStyle::CanvasWidth;
-	int thumbnailHeight = MapThumbnailStyle::CanvasHeight;
+	const int thumbnailWidth = MapThumbnailStyle::CanvasWidth;
+	const int thumbnailHeight = MapThumbnailStyle::CanvasHeight;
 	auto thumbnailCanvas = engine->createCanvasImage(thumbnailWidth, thumbnailHeight);
-	if (thumbnailCanvas != nullptr)
-	{
-		if (!selectTarget(thumbnailCanvas))
-		{
-			(void)restoreTarget();
-			return;
-		}
-
-		Rect srcRect = { paddingX, paddingY, tilePixelWidth - TILE_WIDTH / 2, tilePixelHeight - TILE_HEIGHT / 2 };
-		SDL_SetTextureScaleMode(canvas.get(), SDL_SCALEMODE_LINEAR);
-		drawFeatheredThumbnail(engine, canvas, srcRect, canvasWidth, canvasHeight,
-			thumbnailWidth, thumbnailHeight, canvasScaleX, canvasScaleY);
-
-		if (!restoreTarget())
-		{
-			return;
-		}
-		SDL_SetTextureBlendMode(thumbnailCanvas.get(), SDL_BLENDMODE_BLEND);
-
-		thumbnailSourceRect = srcRect;
-		thumbnailImage = IMP::createIMPImageFromImage(thumbnailCanvas);
-	}
-	else
+	if (!thumbnailCanvas || !engine->setSharedImageAsRenderTarget(thumbnailCanvas))
 	{
 		GameLog::write("Map thumbnail output %dx%d failed: %s\n",
 			thumbnailWidth, thumbnailHeight, SDL_GetError());
-		if (!restoreTarget())
-		{
-			return;
-		}
+		(void)engine->restoreImageRenderTargetAfterAcceptedOperation(originalTarget, canvas);
+		return;
+	}
+	engine->renderClear(0, 0, 0, 0);
+	const Rect srcRect = { paddingX, paddingY, tilePixelWidth - TILE_WIDTH / 2, tilePixelHeight - TILE_HEIGHT / 2 };
+	SDL_SetTextureScaleMode(canvas.get(), SDL_SCALEMODE_LINEAR);
+	drawFeatheredThumbnail(engine, canvas, srcRect, canvasWidth, canvasHeight,
+		thumbnailWidth, thumbnailHeight, 1.0f / stepX, 1.0f / stepY);
+
+	if (engine->restoreImageRenderTargetAfterAcceptedOperation(originalTarget, thumbnailCanvas))
+	{
+		SDL_SetTextureBlendMode(thumbnailCanvas.get(), SDL_BLENDMODE_BLEND);
+		thumbnailSourceRect = srcRect;
+		thumbnailImage = IMP::createIMPImageFromImage(thumbnailCanvas);
 	}
 }
 

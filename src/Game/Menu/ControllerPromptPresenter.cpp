@@ -35,14 +35,24 @@ void ControllerPromptPresenter::draw(
 	const ControllerPromptDrawOptions& options,
 	ControllerPromptTextureCache& textureCache)
 {
-	if (engine == nullptr || !shouldPresentGamepadFocus(engine)
-		|| options.width <= 0 || options.height <= 0 || options.fontSize <= 0)
+	if (engine != nullptr && shouldPresentGamepadFocus(engine))
+	{
+		draw(engine, formatItems(items, captureTheme(inputManager)), options, textureCache);
+	}
+}
+
+void ControllerPromptPresenter::draw(
+	Engine* engine,
+	const std::vector<std::string>& labels,
+	const ControllerPromptDrawOptions& options,
+	ControllerPromptTextureCache& textureCache)
+{
+	if (engine == nullptr || options.width <= 0 || options.height <= 0 || options.fontSize <= 0)
 	{
 		return;
 	}
 
-	const ControllerPromptLayout promptLayout = layout(
-		items, captureTheme(inputManager), options);
+	const ControllerPromptLayout promptLayout = layoutFormattedItems(labels, options);
 	if (promptLayout.lines.empty())
 	{
 		textureCache.itemTextTextures.clear();

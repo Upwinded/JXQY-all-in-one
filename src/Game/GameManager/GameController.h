@@ -1,6 +1,5 @@
 #pragma once
 #include "../../Element/Element.h"
-#include "../Menu/ControllerPromptPresenter.h"
 
 #include <array>
 #include <cstdint>
@@ -41,7 +40,7 @@ public:
 	virtual void onChildCallBack(PElement child);
 	virtual void onEvent();
 	virtual void onUpdate();
-	virtual void onDrawEnd() override;
+	bool canShowWorldControllerHint() const;
 	virtual bool onHandleEvent(AEvent & e);
 #if defined(JXQY_ENABLE_AUTOMATION_HOOKS)
 	bool onHandleEvent(AEvent&& event)
@@ -92,7 +91,6 @@ private:
 	int touchFriendlySkillIndex = -1;
 	Point touchFriendlyDirection = { 0, 0 };
 	std::set<EventTouchID> virtualControlPointerTransactions;
-	ControllerPromptTextureCache controllerPromptTextureCache;
 	struct FastInteractionPressBinding
 	{
 		std::weak_ptr<GameElement> target;
