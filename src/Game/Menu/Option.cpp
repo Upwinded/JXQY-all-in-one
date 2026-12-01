@@ -1082,8 +1082,8 @@ void Option::syncTouchControlsOption()
 	touchControlsButton->activated = true;
 	touchControlsButton->setUTF8Str(
 		gameManager->controller->areTouchControlsVisible()
-			? "显示触控操作区：开"
-			: "显示触控操作区：关");
+			? "显示虚拟按键：开"
+			: "显示虚拟按键：关");
 }
 
 void Option::toggleTouchControlsOption()

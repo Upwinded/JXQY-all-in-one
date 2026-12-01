@@ -8,6 +8,7 @@
 
 #include <charconv>
 #include <cctype>
+#include <cmath>
 
 namespace
 {
@@ -522,6 +523,13 @@ void Object::initFromIni(INIReader * ini, const std::string & section)
 
 bool Object::mouseInRect(int x, int y)
 {
+	if (auto* scene = gm; scene != nullptr)
+	{
+		if (!scene->isWorldPointerReady()) return false;
+		const PointEx canvas = scene->screenToWorldCanvas({ static_cast<float>(x), static_cast<float>(y) });
+		x = static_cast<int>(std::floor(canvas.x));
+		y = static_cast<int>(std::floor(canvas.y));
+	}
 	_shared_image image = getActionImage(nullptr, nullptr);
 	if (Element::mouseInRect(x, y) && engine->pointInImage(image, x - rect.x, y - rect.y))
 	{
@@ -717,8 +725,7 @@ void Object::onUpdate()
 
 void Object::onMouseLeftDown(int x, int y)
 {
-	// Finger interaction is owned by the hit Object. A physical mouse continues
-	// through GameController's click-index path so one press cannot queue twice.
+	// GameController resolves mouse hits. Touch owns the hit Object directly.
 	if (touchingDownID == TOUCH_MOUSEID)
 	{
 		return;

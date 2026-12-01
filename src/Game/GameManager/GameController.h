@@ -1,5 +1,6 @@
 #pragma once
 #include "../../Element/Element.h"
+#include "../Menu/TouchLayout.h"
 
 #include <array>
 #include <cstdint>
@@ -9,6 +10,8 @@ class JoystickPanel;
 class SkillsPanel;
 class GameElement;
 class NPC;
+class Goods;
+struct GoodsInfo;
 class GamepadWorldRuntimeTestAccess;
 struct NextAction;
 enum class WorldInteractionIntent;
@@ -53,6 +56,12 @@ public:
 	bool areTouchControlsVisible() const { return touchControlsVisible; }
 	void cancelControllerWorldInteraction(bool stopCurrentMovement = true);
 	void cancelTouchControlInput();
+	void cancelWorldViewportInput();
+	TouchLayout::Inputs getTouchLayoutInputs() const;
+	std::array<bool, TouchLayout::ControlCount> drawTouchLayoutPreview(const TouchLayout::Layout& layout);
+	void applyTouchLayout();
+	void beginTouchLayoutEditing();
+	void endTouchLayoutEditing();
 	bool synchronizeInputLifecycle();
 	void processPhysicalInputFrame();
 	std::shared_ptr<NPC> getFriendlyMagicTarget();
@@ -60,6 +69,7 @@ public:
 protected:
 	virtual bool shouldUpdateChild(PElement child) override;
 	virtual void onPreviewPointerEvent(AEvent& event) override;
+	bool acceptsPointerContact(EventTouchID id) const override;
 
 public:
 	bool MouseAlreadyDown = false;
@@ -74,11 +84,7 @@ public:
 
 private:
 	int _last_magic_index = -1;
-#if defined(__MOBILE__)
-	bool touchControlsVisible = true;
-#else
-	bool touchControlsVisible = false;
-#endif
+	bool touchControlsVisible;
 	std::uint32_t activeGamepadInstanceID = 0;
 	std::uint64_t observedInputLifecycleRevision = 0;
 	bool worldInputContextObserved = false;
@@ -91,6 +97,20 @@ private:
 	int touchFriendlySkillIndex = -1;
 	Point touchFriendlyDirection = { 0, 0 };
 	std::set<EventTouchID> virtualControlPointerTransactions;
+	std::set<EventTouchID> blockedLayoutContacts;
+	TouchLayout::Inputs authoredTouchLayout;
+	std::array<bool, 4> authoredFastButtonStretch{};
+	std::array<int, 4> authoredFastButtonFontSize{};
+	bool fitFastInteractionLabels = false;
+	bool touchLayoutEditing = false;
+	bool touchLayoutJumpAvailable = true;
+	bool touchLayoutMinimapAvailable = true;
+	struct MedicinePress
+	{
+		EventTouchID contact = TOUCH_UNTOUCHEDID;
+		std::weak_ptr<Goods> goods;
+	};
+	std::array<MedicinePress, 3> pressedMedicine{};
 	struct FastInteractionPressBinding
 	{
 		std::weak_ptr<GameElement> target;
@@ -114,6 +134,8 @@ private:
 	void cycleControllerFriendlyTarget();
 	void handlePhysicalJump(float axisX, float axisY, float magnitude);
 	void useQuickItem(int slotIndex);
+	const GoodsInfo* getTouchMedicine(int slot) const;
+	void updateTouchMedicine();
 	void prepareLegacyWorldAction();
 	bool tryToggleLegacySit();
 	bool submitLegacyWorldAction(NextAction& action, bool touchMovement = false);

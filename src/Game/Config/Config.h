@@ -3,6 +3,7 @@
 
 #include "../../File/INIReader.h"
 #include "../GameTypes.h"
+#include "../Menu/TouchLayout.h"
 #include "../../Engine/WindowTypes.h"
 
 
@@ -16,8 +17,12 @@ public:
 		Automatic
 	};
 	static TouchMoveMode touchMoveMode;
+	static TouchLayout::Settings touchLayout;
+	static bool showVirtualButtons;
+	static int worldZoomPercent;
 	static bool showCombatStance;
 	static bool showEnemyButtonsInCombat;
+	static bool hideNpcQuickSelectDigits;
 	static bool ignoreRunDisabled;
 	static bool ignoreJumpDisabled;
 	Config();
@@ -33,13 +38,18 @@ public:
 
 	// 移动端是否启用外部资源目录扫描（用户在资源选择页切换，持久化到 config.ini）。
 	static bool externalResourcesEnabled;
+#if defined(__ANDROID__)
+	static bool closeAndroidProcessOnExit;
+#endif
 	static bool useQingyuUi;
 	static bool automaticSaveEnabled;
 	static int experienceMultiplier;
+	static int partyDamageReductionPercent;
+	static bool evadeAttachedNegativeEffects;
 	static std::string fontId;
 
 	static void load();
-	static void save();
+	static bool save();
 	static float getMusicVolume();
 	static float getSoundVolume();
 	static float setMusicVolume(float volume);

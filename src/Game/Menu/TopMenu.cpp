@@ -40,6 +40,18 @@ void TopMenu::init()
 	}
 
 	setChildRectReferToParent();
+	float scaleX, scaleY;
+	getChildScaleFactor(scaleX, scaleY);
+	if (scaleX != 1.0f || scaleY != 1.0f)
+	{
+		for (const auto& child : children)
+		{
+			if (auto button = std::dynamic_pointer_cast<CheckBox>(child))
+			{
+				button->enableStretchByDefault();
+			}
+		}
+	}
 	configureControllerFocus();
 	if (!previousFocusId.empty())
 	{

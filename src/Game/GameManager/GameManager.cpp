@@ -1424,7 +1424,16 @@ void GameManager::saveSlotScreenshot(int slot)
 	const auto started = std::chrono::steady_clock::now();
 	const auto imageName = "save/" + SaveSlots::screenshot(slot);
 	if (!engine->beginSaveScreen()) return;
-	const bool compositionStarted = onBeginDrawComposition();
+	int width, height;
+	engine->getWindowSize(width, height);
+	const auto viewport = worldFrameReady && worldViewport.screen.w == width && worldViewport.screen.h == height
+		? worldViewport : WorldViewport::centered(width, height, 100);
+	const bool compositionStarted = beginWorldComposition(viewport);
+	if (viewport.isZoomed() && !compositionStarted)
+	{
+		engine->endSaveScreen();
+		return;
+	}
 	try
 	{
 		map->drawMap();
@@ -1432,12 +1441,13 @@ void GameManager::saveSlotScreenshot(int slot)
 	}
 	catch (...)
 	{
-		if (compositionStarted) onEndDrawComposition(false);
+		if (compositionStarted) finishWorldComposition(viewport, false);
+		engine->endSaveScreen();
 		throw;
 	}
-	if (compositionStarted) onEndDrawComposition(true);
+	const bool composed = !compositionStarted || finishWorldComposition(viewport, true);
 	const auto snapshot = engine->endSaveScreen();
-	if (snapshot == nullptr) return;
+	if (!composed || snapshot == nullptr) return;
 	std::unique_ptr<char[]> data;
 	const int length = engine->saveImageToPngMemory(snapshot, 260, 200, data);
 	if (length > 0 && data != nullptr) File::writeFile(imageName, data, length);
@@ -1567,6 +1577,10 @@ bool GameManager::blocksWorldPointerInput() const
 void GameManager::freeResource()
 {
 	worldColorCanvas = nullptr;
+	worldViewport = {};
+	lastRequestedWorldZoom = 100;
+	worldZoomUnavailable = false;
+	worldFrameReady = true;
 	touchControlsToggleRequested = false;
 	resetTouchControlsRecoveryGesture();
 	weather->reset();
@@ -1584,14 +1598,10 @@ void GameManager::freeResource()
 
 Point GameManager::getMousePoint(int x, int y)
 {
-	int w, h;
-	engine->getWindowSize(w, h);
-	Point cenScreen;
-	cenScreen.x = (int)w / 2;
-	cenScreen.y = (int)h / 2;
-
-	Point pos = map->getMousePosition({ x, y }, camera->position, cenScreen, camera->offset);
-	return pos;
+	const PointEx point = { static_cast<float>(x), static_cast<float>(y) };
+	if (!worldViewport.isZoomed()) return worldCanvasToTile(point);
+	return Map::getMousePositionEx(screenToWorldCanvas(point), presentedWorldCameraPosition,
+		{ worldViewport.screen.w / 2, worldViewport.screen.h / 2 }, presentedWorldCameraOffset);
 }
 
 Point GameManager::getMousePoint()
@@ -1602,8 +1612,51 @@ Point GameManager::getMousePoint()
 	return getMousePoint(x, y);
 }
 
+PointEx GameManager::screenToWorldCanvas(PointEx point) const
+{
+	return worldViewport.screenToWorldCanvas(point);
+}
+
+PointEx GameManager::worldCanvasToScreen(PointEx point) const
+{
+	return worldViewport.worldCanvasToScreen(point);
+}
+
+Point GameManager::worldCanvasToTile(PointEx point) const
+{
+	int width, height;
+	engine->getWindowSize(width, height);
+	return Map::getMousePositionEx(point, camera->position, { width / 2, height / 2 }, camera->offset);
+}
+
+bool GameManager::isWorldPointerReady() const
+{
+	if (!worldFrameReady || requestedWorldZoom() != lastRequestedWorldZoom) return false;
+	if (worldViewport.screen.w <= 0 || worldViewport.screen.h <= 0) return true;
+	int width, height;
+	engine->getWindowSize(width, height);
+	return worldViewport.screen.w == width && worldViewport.screen.h == height;
+}
+
+Point GameManager::worldViewportSize() const
+{
+	int width, height;
+	engine->getWindowSize(width, height);
+	if (camera != nullptr && worldViewport.screen.w == width && worldViewport.screen.h == height)
+	{
+		return { worldViewport.source.w, worldViewport.source.h };
+	}
+	return { width, height };
+}
+
 void GameManager::onWindowResize(int width, int height)
 {
+	worldZoomUnavailable = false;
+	if (worldViewport.screen.w > 0 && worldViewport.screen.h > 0 &&
+		(worldViewport.screen.w != width || worldViewport.screen.h != height))
+	{
+		worldFrameReady = false;
+	}
 	if (controller != nullptr)
 	{
 		controller->init();
@@ -1700,6 +1753,12 @@ void GameManager::processGlobalInputFrameWithContacts(
 	bool controlsVisibleAfterExternalActions = toggleTouchControls
 		? !controlsVisibleAtFrameStart
 		: controlsVisibleAtFrameStart;
+	if (toggleTouchControls && controller != nullptr &&
+		Config::showVirtualButtons != controlsVisibleAfterExternalActions)
+	{
+		Config::showVirtualButtons = controlsVisibleAfterExternalActions;
+		Config::save();
+	}
 	const auto visibilityDecision = touchControlsVisibilityPolicy.update(
 		input.registeredGamepadCount(),
 		input.gamepadAdditionRevision(),
@@ -1709,7 +1768,7 @@ void GameManager::processGlobalInputFrameWithContacts(
 	if (visibilityDecision.restoreTouchControls)
 	{
 		controlsVisibleAfterExternalActions = true;
-		pendingExternalInputMessage = "手柄已断开，已恢复触控操作区";
+		pendingExternalInputMessage = "手柄已断开，已恢复虚拟按键";
 	}
 
 	const bool recoveryTriggered = processTouchControlsRecoveryContacts(
@@ -1736,8 +1795,8 @@ void GameManager::processGlobalInputFrameWithContacts(
 	if (toggleTouchControls && !inThread.load() && menu != nullptr)
 	{
 		menu->showSystemNotice(finalTouchControlsVisible
-			? "已显示触控操作区"
-			: "已隐藏触控操作区");
+			? "已显示虚拟按键"
+			: "已隐藏虚拟按键");
 	}
 	if (!pendingExternalInputMessage.empty() && !inThread.load()
 		&& menu != nullptr && menu->systemNotice != nullptr)
@@ -1747,7 +1806,7 @@ void GameManager::processGlobalInputFrameWithContacts(
 	}
 	if (recoveryTriggered && !inThread.load() && menu != nullptr)
 	{
-		menu->showSystemNotice("已通过三指长按恢复触控操作区");
+		menu->showSystemNotice("已通过三指长按恢复虚拟按键");
 	}
 }
 
@@ -2690,18 +2749,38 @@ bool GameManager::processTouchControlsRecoveryContacts(
 	return true;
 }
 
-bool GameManager::onBeginDrawComposition()
+int GameManager::requestedWorldZoom() const
 {
-	if (global.data.screenColor == 0xFFFFFF) return false;
-	int width = 0, height = 0, canvasWidth = 0, canvasHeight = 0;
-	engine->getWindowSize(width, height);
-	if (width <= 0 || height <= 0) return false;
+	if (camera != nullptr
+		&& (Config::worldZoomPercent == 125 || Config::worldZoomPercent == 150))
+	{
+		return Config::worldZoomPercent;
+	}
+	return 100;
+}
+
+bool GameManager::beginWorldComposition(const WorldViewport& viewport)
+{
+	if (!viewport.isZoomed() && global.data.screenColor == 0xFFFFFF) return false;
+	const int width = viewport.screen.w;
+	const int height = viewport.screen.h;
+	if (width <= 0 || height <= 0 || drawingWorldColor) return false;
+	int canvasWidth = 0, canvasHeight = 0;
 	if (worldColorCanvas == nullptr || !engine->getImageSize(worldColorCanvas, canvasWidth, canvasHeight)
 		|| canvasWidth != width || canvasHeight != height)
 	{
 		worldColorCanvas = engine->createCanvasImage(width, height);
 	}
 	if (worldColorCanvas == nullptr) return false;
+	if (viewport.isZoomed())
+	{
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+		const auto scale = SDL_SCALEMODE_PIXELART;
+#else
+		const auto scale = SDL_SCALEMODE_NEAREST;
+#endif
+		if (!SDL_SetTextureScaleMode(worldColorCanvas.get(), scale)) return false;
+	}
 	worldColorOriginalTarget = engine->getRenderTarget();
 	if (!engine->setSharedImageAsRenderTarget(worldColorCanvas))
 	{
@@ -2713,26 +2792,101 @@ bool GameManager::onBeginDrawComposition()
 	return true;
 }
 
+bool GameManager::onBeginDrawComposition()
+{
+	int width, height;
+	engine->getWindowSize(width, height);
+	const int desiredZoom = requestedWorldZoom();
+	const bool hadViewport = worldViewport.screen.w > 0 && worldViewport.screen.h > 0;
+	const bool dimensionsChanged = worldViewport.screen.w != width || worldViewport.screen.h != height;
+	const bool requestChanged = desiredZoom != lastRequestedWorldZoom;
+	if (requestChanged || dimensionsChanged) worldZoomUnavailable = false;
+	lastRequestedWorldZoom = desiredZoom;
+	auto viewport = WorldViewport::centered(width, height, worldZoomUnavailable ? 100 : desiredZoom);
+	const bool compositionStarted = beginWorldComposition(viewport);
+	if (viewport.isZoomed() && !compositionStarted)
+	{
+		worldZoomUnavailable = true;
+		viewport = WorldViewport::centered(width, height, 100);
+		GameLog::write("World zoom canvas unavailable, using 100%%\n");
+	}
+	if (!(worldViewport == viewport))
+	{
+		const bool zoomChanged = worldViewport.isZoomed() || viewport.isZoomed();
+		worldViewport = viewport;
+		if (zoomChanged && camera != nullptr) camera->reclampForViewportChange();
+	}
+	if ((requestChanged || (hadViewport && dimensionsChanged)) && controller != nullptr)
+	{
+		controller->cancelWorldViewportInput();
+	}
+	return compositionStarted;
+}
+
 bool GameManager::shouldDrawChildAfterComposition(const PElement& child) const
 {
 	return child != weather;
 }
 
-void GameManager::onEndDrawComposition(bool completed)
+bool GameManager::finishWorldComposition(const WorldViewport& viewport, bool completed)
 {
-	if (!drawingWorldColor) return;
+	if (!drawingWorldColor) return false;
 	drawingWorldColor = false;
 	const _image originalTarget = worldColorOriginalTarget;
 	worldColorOriginalTarget = nullptr;
-	if (!engine->restoreImageRenderTargetAfterAcceptedOperation(originalTarget, worldColorCanvas) || !completed) return;
+	if (!engine->restoreImageRenderTargetAfterAcceptedOperation(originalTarget, worldColorCanvas) || !completed) return false;
 	const auto color = global.data.screenColor;
-	engine->drawImageWithColor(worldColorCanvas, 0, 0,
-		(color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF);
+	if (viewport.isZoomed())
+	{
+		Rect source = viewport.source;
+		Rect screen = viewport.screen;
+		return engine->drawImageWithColor(worldColorCanvas, &source, &screen,
+			(color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF);
+	}
+	else
+	{
+		engine->drawImageWithColor(worldColorCanvas, 0, 0,
+			(color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF);
+	}
+	return true;
+}
+
+void GameManager::publishWorldFrame()
+{
+	worldFrameReady = true;
+	if (camera != nullptr)
+	{
+		presentedWorldCameraPosition = camera->position;
+		presentedWorldCameraOffset = camera->offset;
+	}
+}
+
+void GameManager::onEndDrawComposition(bool completed)
+{
+	if (finishWorldComposition(worldViewport, completed))
+	{
+		publishWorldFrame();
+	}
+	else
+	{
+		if (worldFrameReady && controller != nullptr) controller->cancelWorldViewportInput();
+		worldFrameReady = false;
+		if (completed && worldViewport.isZoomed())
+		{
+			worldZoomUnavailable = true;
+			GameLog::write("World zoom composition failed, retrying at 100%%\n");
+		}
+	}
 }
 
 void GameManager::onDraw()
 {
 	map->drawMap();
+	if (!drawingWorldColor) publishWorldFrame();
+}
+
+void GameManager::onDrawEnd()
+{
 	if (global.data.scriptShowMapPos && player != nullptr)
 	{
 		Point position = getMousePoint();
@@ -2746,6 +2900,7 @@ bool GameManager::onInitial()
 	const auto& manifest = ResourceManager::instance().getActiveManifest();
 	global.useWav = manifest.useWav;
 	global.applyResourceManifestFeatures(manifest);
+	global.loadMagicDamageAffinities();
 	global.loadUiSettings();
 	goodsManager.configureLayout();
 	magicManager.configureLayout();

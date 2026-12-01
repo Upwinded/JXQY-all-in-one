@@ -524,15 +524,20 @@ void Player::addManaMax(int value)
 
 void Player::addLife(int value)
 {
+	addLife(value, true);
+}
+
+void Player::addLife(int value, bool applyDamageReduction)
+{
 	if (value < 0 && (invincible > 0
 		|| (gm != nullptr && gm->shouldProtectPlayerFromCheatDamage())))
 	{
 		return;
 	}
-    if (value < 0)
-    {
-        value = (int)round(value * DAMAGE_RATE);
-    }
+	if (value < 0 && applyDamageReduction)
+	{
+		value = applyPartyDamageReduction(value);
+	}
 	life = addRepeatedSaturated(life, value, 1);
 	limitAttribute();
 	updatePlayerStateMenu();
@@ -1124,6 +1129,7 @@ void Player::onUpdate()
 				if (!shield->vanishing)
 				{
 					shield->vanishing = true;
+					gm->magicManager.addSupportEffectEndExperience(*shield);
 					shield->beginExplode(shield->position);
 				}
 			}
@@ -1155,7 +1161,7 @@ void Player::onUpdate()
 			if (poisonedDamageTimer >= 250)
 			{
 				poisonedDamageTimer -= 250;
-				addLife(-10);
+				addLife(-magicPoisonDamagePerTick(gm->global.ordinaryMagicDamageRules, level));
 				if (life <= 0)
 				{
 					handleDeath();
@@ -1499,16 +1505,16 @@ void Player::hurt(std::shared_ptr<Effect> e, int hitRoll)
 	if (effectLevel < 1) effectLevel = 1;
 	if (effectLevel > MAGIC_MAX_LEVEL) effectLevel = MAGIC_MAX_LEVEL;
 	const int targetEvade = getEvade();
-#ifdef JXQY_ENABLE_TEST_HOOKS
-	if (testMagicHitRoll >= 0) hitRoll = testMagicHitRoll;
-#endif
-	if (hitRoll < 0) hitRoll = engine->getRand(99);
-	int damage = calculateEffectDamage(e, !isMagicDamageHit(e->evade, targetEvade, hitRoll));
+	hitRoll = resolveMagicHitRoll(hitRoll);
+	const bool evaded = isOrdinaryMagicDamageEvaded(*e, targetEvade, hitRoll);
+	const bool applyAttachedEffects = !evaded || !Config::evadeAttachedNegativeEffects;
+	const auto rules = gm->global.ordinaryMagicDamageRules;
+	int damage = calculateEffectDamage(e, evaded, rules);
 	bool handledSpecialEffect = false;
-	if (isMagicAbnormalStateHit(e->evade, targetEvade, hitRoll))
+	if (applyAttachedEffects && isMagicAbnormalStateHit(e->evade, targetEvade, hitRoll))
 	{
 		applyEffectRuntimeStates(*e);
-		handledSpecialEffect = applyPreDamageMagicStatus(*e, effectLevel);
+		handledSpecialEffect = applyPreDamageMagicStatus(*e, effectLevel, rules);
 	}
 
 	if (addexp)
@@ -1541,9 +1547,11 @@ void Player::hurt(std::shared_ptr<Effect> e, int hitRoll)
 			shieldLife -= damage;
 			damage = 0;
 			triggerMagicWhenBeAttacked(*e);
+			applyOriginalOrdinaryMagicStatus(*e, effectLevel, applyAttachedEffects);
 			return;
 		}
 	}
+	damage = applyPartyDamageReduction(damage);
 	if (wasCritical && damage > 0)
 	{
 		showCriticalDamageTip(damage);
@@ -1560,7 +1568,7 @@ void Player::hurt(std::shared_ptr<Effect> e, int hitRoll)
 		hasLastCombatMagicDirection = !e->flyingDirection.is_zero();
 		rememberCombatTargetPosition(userPtr);
 	}
-	addLife(-damage);
+	addLife(-damage, false);
 	triggerMagicWhenBeAttacked(*e);
 	applyBounceFromEffect(*e);
 	applyBounceFlyFromEffect(*e);
@@ -1577,11 +1585,11 @@ void Player::hurt(std::shared_ptr<Effect> e, int hitRoll)
 	{
 		int d = getDirection(atan2(e->flyingDirection.x, -e->flyingDirection.y));
 		Point fd = gm->map->getSubPoint(position, d);
-		if (shouldBeginHurtActionAfterMagicDamage(
-			engine->getRand(3), handledSpecialEffect, immobilized, petrified))
+		if (shouldBeginOrdinaryMagicHurt(damage, handledSpecialEffect, evaded))
 		{
 			beginHurt(fd);
 		}
+		applyOriginalOrdinaryMagicStatus(*e, effectLevel, applyAttachedEffects);
 	}
 }
 
@@ -1640,8 +1648,9 @@ void Player::hurtLife(int damage, bool ignoreDefense)
 	}
 	if (damage > 0)
 	{
+		damage = applyPartyDamageReduction(damage);
 		recordActualDamageForRage(damage);
-		addLife(-damage);
+		addLife(-damage, false);
 	}
 }
 
@@ -2842,6 +2851,10 @@ void Player::beginMagic(const MagicInfo& magicInfo, Point dest, std::shared_ptr<
 			revealMagicInvisibilityOnAction();
 			useMagic(preparedMagic, dest, level, target);
 			gm->magicManager.finishMagicUse(sourceMagic, preparedMagic->coldMilliSeconds, listIndex >= 0);
+			if (gm->player.get() == this && !scripted)
+			{
+				gm->magicManager.addSupportCastExperience(sourceMagic, preparedMagic->level[level], this->level);
+			}
 		}
 		return;
 	}

@@ -37,6 +37,11 @@
 #include <system_error>
 #include <utility>
 
+#if defined(__ANDROID__)
+#include <jni.h>
+#include <SDL3/SDL_system.h>
+#endif
+
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -67,6 +72,21 @@ constexpr int HeaderSeparatorOffset = 111;
 constexpr int HeaderStatusTopOffset = 122;
 constexpr int ProgramActionTopOffset = 115;
 constexpr int ActionButtonHeight = 36;
+constexpr int InlineDescriptionFontSize = 15;
+constexpr int InlineDescriptionLineHeight = InlineDescriptionFontSize + 4;
+constexpr int DescriptionSwipeThreshold = 24;
+constexpr int DescriptionScrollbarWidth = 22;
+constexpr int DescriptionScrollbarGap = 4;
+
+class DescriptionScrollbar : public FlatScrollbar
+{
+	bool onHandleEvent(AEvent& event) override
+	{
+		// A drag over the list still belongs to the description thumb.
+		return event.eventType == ET_MOUSEMOTION && ownsPointerInteraction(TOUCH_MOUSEID);
+	}
+};
+
 constexpr int PanelListTopOffset = 152;
 constexpr int CompactMobileHeaderActionTopOffset = 39;
 constexpr int CompactMobileHeaderSeparatorOffset = 79;
@@ -97,8 +117,10 @@ constexpr int ProgramActionButtonWidth = 200;
 constexpr int HeaderActionCompactButtonWidth = 88;
 constexpr int HeaderActionFontSize = 17;
 constexpr int HeaderActionCompactFontSize = 12;
-constexpr int DisplaySettingsRowCount = 5;
 constexpr int FontSettingsRow = 4;
+#if defined(__ANDROID__)
+constexpr int AndroidExitSettingsRow = FontSettingsRow + 1;
+#endif
 #if defined(__MOBILE__)
 constexpr int FirstDisplaySettingsRow = FontSettingsRow;
 #else
@@ -558,18 +580,6 @@ std::string describePackRunStatus(const ModRelease::CompatibilityResult& compati
 		return u8"兼容当前引擎版本";
 	}
 	return u8"版本声明可读取";
-}
-
-std::string singleLineText(std::string text)
-{
-	for (char& character : text)
-	{
-		if (character == '\r' || character == '\n' || character == '\t')
-		{
-			character = ' ';
-		}
-	}
-	return text;
 }
 
 int clampInt(int value, int minimum, int maximum)
@@ -1573,6 +1583,8 @@ void ResourceSelectScene::freeResource()
 	displaySettingsClearCacheButton = nullptr;
 	displaySettingsBackButton = nullptr;
 	cheatHelpCloseButton = nullptr;
+	descriptionFocusArea = nullptr;
+	descriptionScrollbar = nullptr;
 	externalResourceConfirmButton = nullptr;
 	externalResourceCancelButton = nullptr;
 	resourceInstallPrimaryButton = nullptr;
@@ -1640,6 +1652,8 @@ void ResourceSelectScene::freeResource()
 	detailBodyArea = { 0, 0, 0, 0 };
 	coverArea = { 0, 0, 0, 0 };
 	selectedDetails = {};
+	inlineDescriptionArea = {};
+	descriptionTouchId = TOUCH_UNTOUCHEDID;
 }
 
 void ResourceSelectScene::loadSceneImages()
@@ -1674,6 +1688,18 @@ void ResourceSelectScene::createControls()
 			updateSelectedResourceDetails(selectedIndex);
 		});
 	addChild(resourceList);
+
+	descriptionFocusArea = std::make_shared<Element>();
+	descriptionFocusArea->name = "resource-select-description-area";
+	descriptionFocusArea->coverMouse = false;
+	descriptionFocusArea->activated = false;
+	addChild(descriptionFocusArea);
+
+	descriptionScrollbar = std::make_shared<DescriptionScrollbar>();
+	descriptionScrollbar->name = "resource-select-description-scrollbar";
+	descriptionScrollbar->visible = false;
+	descriptionScrollbar->activated = false;
+	addChild(descriptionScrollbar);
 
 	exitButton = std::make_shared<FlatTextButton>();
 	exitButton->name = "resource-select-exit";
@@ -2212,8 +2238,22 @@ void ResourceSelectScene::sortResourceEntriesAfterCatalogMerge(
 
 void ResourceSelectScene::updateSelectedResourceDetails(int selectedIndex)
 {
+	if (focusManager.getFocusedNodeId() == "resource-description")
+	{
+		// Pointer selection of another resource returns the controller to the list.
+		const bool hadSemanticFocus = semanticFocusVisible;
+		semanticFocusVisible = focusManager.focusNode("resource-list");
+		descriptionFocusArea->activated = false;
+		if (!hadSemanticFocus)
+		{
+			hideSemanticFocus();
+		}
+	}
 	const auto& packs = ResourceManager::instance().getDiscoveredPacks();
 	selectedDetails = {};
+	inlineDescriptionArea = {};
+	descriptionTouchId = TOUCH_UNTOUCHEDID;
+	updateDescriptionScrollbar({}, 0, 1);
 	detailCoverImage = nullptr;
 	if (selectedIndex < 0
 		|| selectedIndex >= static_cast<int>(resourceEntries.size()))
@@ -2862,6 +2902,41 @@ void ResourceSelectScene::refreshProgramActionButton()
 	programActionButton->visible = true;
 	programActionButton->activated = true;
 	// Keep an active press across layout passes while the action stays available.
+}
+
+void ResourceSelectScene::exitApplication()
+{
+#if defined(__ANDROID__)
+	if (Config::closeAndroidProcessOnExit)
+	{
+		auto* environment = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+		if (environment != nullptr)
+		{
+			jobject activity = static_cast<jobject>(SDL_GetAndroidActivity());
+			if (activity != nullptr)
+			{
+				jclass activityClass = environment->GetObjectClass(activity);
+				if (activityClass != nullptr)
+				{
+					const jmethodID method = environment->GetMethodID(
+						activityClass, "requestProcessExitAfterGame", "()V");
+					if (method != nullptr)
+					{
+						environment->CallVoidMethod(activity, method);
+					}
+					environment->DeleteLocalRef(activityClass);
+				}
+				environment->DeleteLocalRef(activity);
+			}
+			if (environment->ExceptionCheck())
+			{
+				environment->ExceptionClear();
+				GameLog::write("ResourceSelectScene: failed to mark Android process exit\n");
+			}
+		}
+	}
+#endif
+	stop(erExit);
 }
 
 void ResourceSelectScene::activateCheckUpdatesButton()
@@ -6509,7 +6584,7 @@ void ResourceSelectScene::configureFocus()
 		"exit",
 		exitButton,
 		{ "resource-actions", 4, 0 },
-		[this]() { stop(erExit); },
+		[this]() { exitApplication(); },
 		UIFocusManager::ActionHandler(),
 		[this](UIFocusDirection direction)
 		{
@@ -6570,6 +6645,11 @@ void ResourceSelectScene::configureFocus()
 		[this]() { hideCheatHelp(true); },
 		[this]() { hideCheatHelp(true); },
 		[](UIFocusDirection) { return true; });
+	if (descriptionFocusArea != nullptr)
+	{
+		descriptionFocusArea->activated = false;
+		focusManager.addNode("resource-description", descriptionFocusArea);
+	}
 	focusManager.addNode(
 		"external-resource-confirm",
 		externalResourceConfirmButton,
@@ -6920,6 +7000,16 @@ bool ResourceSelectScene::canExitFromMainList() const
 
 void ResourceSelectScene::setMainControlsAvailable(bool available)
 {
+	if (!available)
+	{
+		inlineDescriptionArea = {};
+		descriptionTouchId = TOUCH_UNTOUCHEDID;
+		updateDescriptionScrollbar({}, 0, 1);
+	}
+	if (descriptionFocusArea != nullptr)
+	{
+		descriptionFocusArea->visible = available;
+	}
 	if (resourceList != nullptr)
 	{
 		resourceList->visible = available;
@@ -7195,6 +7285,9 @@ void ResourceSelectScene::showDisplaySettings(bool keepSemanticFocus)
 #endif
 	fontChoices = ResourceFonts::loadChoices();
 	pendingFontId = Config::fontId;
+#if defined(__ANDROID__)
+	pendingCloseAndroidProcessOnExit = Config::closeAndroidProcessOnExit;
+#endif
 	if (std::none_of(fontChoices.begin(), fontChoices.end(), [this](const ResourceFonts::FontChoice& choice)
 		{
 			return choice.id == pendingFontId;
@@ -7220,6 +7313,13 @@ void ResourceSelectScene::showDisplaySettings(bool keepSemanticFocus)
 		firstDisplaySettingsRow() == FontSettingsRow ? "display-settings-next-4" : desktopDisplays.size() > 1
 			? "display-settings-next-0"
 			: "display-settings-next-1");
+#if defined(__ANDROID__)
+	if (!semanticFocusVisible)
+	{
+		semanticFocusVisible = focusManager.focusNode(
+			"display-settings-next-" + std::to_string(AndroidExitSettingsRow));
+	}
+#endif
 	keyboardSemanticFocus = keepSemanticFocus && wasKeyboardSemanticFocus;
 	if (!keepSemanticFocus)
 	{
@@ -7289,15 +7389,31 @@ void ResourceSelectScene::rebuildDisplayResolutionOptions()
 	const DesktopDisplayInfo& display = displayIterator != desktopDisplays.end()
 		? *displayIterator : desktopDisplays.front();
 
+	// Keep reported display modes even when the taskbar reduces the work area.
+	displayResolutionOptions = display.fullscreenResolutions;
 	if (pendingDisplaySettings.fullScreenMode ==
-		FullScreenMode::windowFullScreen)
+		FullScreenMode::fullScreen)
 	{
+		if (displayResolutionOptions.empty())
+		{
+			pendingDisplaySettings.fullScreenMode =
+				FullScreenMode::windowFullScreen;
+			rebuildDisplayResolutionOptions();
+			return;
+		}
+	}
+	else
+	{
+		const bool windowed = pendingDisplaySettings.fullScreenMode ==
+			FullScreenMode::window;
+		const int maximumWidth = windowed && display.usableWidth > 0
+			? display.usableWidth : display.desktopWidth;
+		const int maximumHeight = windowed && display.usableHeight > 0
+			? display.usableHeight : display.desktopHeight;
 		for (const DesktopDisplayResolution& preset : WindowResolutionPresets)
 		{
-			if ((display.desktopWidth <= 0 ||
-				preset.width <= display.desktopWidth) &&
-				(display.desktopHeight <= 0 ||
-				preset.height <= display.desktopHeight))
+			if ((maximumWidth <= 0 || preset.width <= maximumWidth) &&
+				(maximumHeight <= 0 || preset.height <= maximumHeight))
 			{
 				displayResolutionOptions.push_back(preset);
 			}
@@ -7309,41 +7425,6 @@ void ResourceSelectScene::rebuildDisplayResolutionOptions()
 				LogicalResolutionPolicy::constrainHeight(
 					pendingDisplaySettings.height)
 			});
-	}
-	else if (pendingDisplaySettings.fullScreenMode ==
-		FullScreenMode::fullScreen)
-	{
-		displayResolutionOptions = display.fullscreenResolutions;
-		if (displayResolutionOptions.empty())
-		{
-			pendingDisplaySettings.fullScreenMode =
-				FullScreenMode::windowFullScreen;
-			rebuildDisplayResolutionOptions();
-			return;
-		}
-	}
-	else
-	{
-		const int maximumWidth = display.usableWidth > 0
-			? display.usableWidth : display.desktopWidth;
-		const int maximumHeight = display.usableHeight > 0
-			? display.usableHeight : display.desktopHeight;
-		for (const DesktopDisplayResolution& preset : WindowResolutionPresets)
-		{
-			if ((maximumWidth <= 0 || preset.width <= maximumWidth) &&
-				(maximumHeight <= 0 || preset.height <= maximumHeight))
-			{
-				displayResolutionOptions.push_back(preset);
-			}
-		}
-		DesktopDisplayResolution current =
-		{
-			LogicalResolutionPolicy::constrainWidth(
-				pendingDisplaySettings.width),
-			LogicalResolutionPolicy::constrainHeight(
-				pendingDisplaySettings.height)
-		};
-		displayResolutionOptions.push_back(current);
 	}
 
 	std::sort(displayResolutionOptions.begin(),
@@ -7400,6 +7481,14 @@ void ResourceSelectScene::cycleDisplaySetting(int row, int offset)
 	{
 		return;
 	}
+#if defined(__ANDROID__)
+	if (row == AndroidExitSettingsRow)
+	{
+		pendingCloseAndroidProcessOnExit = !pendingCloseAndroidProcessOnExit;
+		displaySettingsStatusText.clear();
+		return;
+	}
+#endif
 	if (row == FontSettingsRow)
 	{
 		if (fontChoices.empty())
@@ -7541,13 +7630,26 @@ void ResourceSelectScene::applyPendingDisplaySettings()
 #endif
 	const bool fontChanged = Config::fontId != pendingFontId;
 	Config::fontId = pendingFontId;
-	Config::save();
+#if defined(__ANDROID__)
+	Config::closeAndroidProcessOnExit = pendingCloseAndroidProcessOnExit;
+#endif
+	const bool settingsSaved = Config::save();
 #if !defined(__MOBILE__)
 	desktopDisplays = engine->getDesktopDisplays();
 	refreshDisplaySettingsOptions();
 #endif
+	if (!settingsSaved)
+	{
+		displaySettingsStatusText = u8"设置保存失败，请重试";
+		return;
+	}
+#if defined(__ANDROID__)
+	displaySettingsStatusText = fontChanged
+		? u8"已保存，字体在进入游戏后生效" : u8"设置已应用并保存";
+#else
 	displaySettingsStatusText = fontChanged || firstDisplaySettingsRow() == FontSettingsRow
 		? u8"已保存，字体在进入游戏后生效" : u8"显示设置已应用并保存";
+#endif
 }
 
 void ResourceSelectScene::resetPendingDisplaySettings()
@@ -7557,6 +7659,9 @@ void ResourceSelectScene::resetPendingDisplaySettings()
 		return;
 	}
 	pendingFontId = ResourceFonts::DefaultFontId;
+#if defined(__ANDROID__)
+	pendingCloseAndroidProcessOnExit = false;
+#endif
 	if (!desktopDisplays.empty())
 	{
 		pendingDisplaySettings = {};
@@ -7848,6 +7953,10 @@ void ResourceSelectScene::updateLayout(int width, int height)
 
 void ResourceSelectScene::updateControlLayout()
 {
+	if (descriptionFocusArea != nullptr)
+	{
+		descriptionFocusArea->rect = detailArea;
+	}
 	const bool compactHeader = getExitButtonRect().w < HeaderActionButtonWidth;
 	const int headerFontSize = compactHeader
 		? HeaderActionCompactFontSize : HeaderActionFontSize;
@@ -8711,6 +8820,15 @@ void ResourceSelectScene::onDrawEnd()
 						: "返回" }
 			};
 	}
+	else if (!resourceInstallDialogVisible && focusManager.getFocusedNodeId() == "resource-description")
+	{
+		if (selectedDetails.descriptionPageCount > 1)
+		{
+			items.push_back({ InputAction::NavigateUp, "翻页",
+				{ InputAction::PreviousPage, InputAction::NextPage } });
+		}
+		items.push_back({ InputAction::Cancel, "返回列表", { InputAction::Confirm } });
+	}
 	else if (!resourceInstallDialogVisible)
 	{
 		items =
@@ -8721,6 +8839,10 @@ void ResourceSelectScene::onDrawEnd()
 				{ InputAction::NextPage } },
 			{ InputAction::Cancel, "退出" }
 		};
+		if (selectedDetails.packIndex >= 0)
+		{
+			items.insert(items.begin() + 2, { InputAction::ShowDetails, "简介" });
+		}
 	}
 	ControllerPromptPresenter::draw(
 		engine, engine->inputActions(), items, controllerPromptOptions(), controllerPromptTextureCache);
@@ -9005,9 +9127,16 @@ void ResourceSelectScene::drawDisplaySettingsPage()
 
 	std::array<std::string, DisplaySettingsRowCount> labels =
 	{
-		u8"显示器", u8"显示模式", u8"分辨率", u8"画面适配", u8"游戏字体"
+		u8"显示器", u8"显示模式", u8"分辨率", u8"画面适配", u8"游戏字体",
+#if defined(__ANDROID__)
+		u8"退出行为"
+#endif
 	};
 	std::array<std::string, DisplaySettingsRowCount> values;
+#if defined(__ANDROID__)
+	values[AndroidExitSettingsRow] = pendingCloseAndroidProcessOnExit
+		? u8"清除最近任务" : u8"正常退出";
+#endif
 	auto displayIterator = std::find_if(
 		desktopDisplays.begin(), desktopDisplays.end(),
 		[this](const DesktopDisplayInfo& info)
@@ -9041,13 +9170,19 @@ void ResourceSelectScene::drawDisplaySettingsPage()
 	}
 	values[2] = std::to_string(pendingDisplaySettings.width) + u8" × " +
 		std::to_string(pendingDisplaySettings.height);
+	const DesktopDisplayResolution selectedResolution
+	{
+		pendingDisplaySettings.width,
+		pendingDisplaySettings.height
+	};
 	if (pendingDisplaySettings.fullScreenMode != FullScreenMode::fullScreen &&
 		std::find(WindowResolutionPresets.begin(),
-			WindowResolutionPresets.end(), DesktopDisplayResolution
-			{
-				pendingDisplaySettings.width,
-				pendingDisplaySettings.height
-			}) == WindowResolutionPresets.end())
+			WindowResolutionPresets.end(), selectedResolution) ==
+			WindowResolutionPresets.end() &&
+		(displayIterator == desktopDisplays.end() ||
+			std::find(displayIterator->fullscreenResolutions.begin(),
+				displayIterator->fullscreenResolutions.end(), selectedResolution) ==
+				displayIterator->fullscreenResolutions.end()))
 	{
 		values[2] += u8"（自定义）";
 	}
@@ -9088,6 +9223,15 @@ void ResourceSelectScene::drawDisplaySettingsPage()
 			valueRect.x + valueRect.w / 2, textY,
 			fontSize, 0xFFFFFFFF, valueRect.w - 10, 13);
 	}
+#if defined(__ANDROID__)
+	if (pendingCloseAndroidProcessOnExit)
+	{
+		const Rect exitRow = getDisplaySettingsRowValueRect(AndroidExitSettingsRow);
+		drawTextLine(u8"退出后从最近任务中移除游戏",
+			panelX + panelPadding, exitRow.y + exitRow.h + 8,
+			14, 0xFFD8C59A, contentWidth, 13);
+	}
+#endif
 
 	{
 		const Rect applyRect = getDisplaySettingsApplyButtonRect();
@@ -9933,9 +10077,11 @@ int ResourceSelectScene::layoutDetailTitle(int width)
 
 void ResourceSelectScene::drawResourceDetails()
 {
+	inlineDescriptionArea = {};
 	if (detailArea.w <= 0 || detailArea.h <= 0
 		|| selectedDetails.packIndex < 0)
 	{
+		updateDescriptionScrollbar({}, 0, 1);
 		return;
 	}
 
@@ -10014,7 +10160,9 @@ void ResourceSelectScene::drawResourceDetails()
 	};
 	if (!wideDetailLayout)
 	{
-		drawMetadata(u8"简介：" + singleLineText(selectedDetails.description), 15, 0xFFFFF2C8);
+		drawInlineResourceDescription(
+			{ textX, lineY, actionLeft - textX, InlineDescriptionLineHeight }, 0xFFFFF2C8);
+		lineY += InlineDescriptionLineHeight;
 		if (detailBodyArea.h >= 56)
 		{
 			drawMetadata(releaseMetadata, 14, 0xFFC4B48E);
@@ -10034,9 +10182,84 @@ void ResourceSelectScene::drawResourceDetails()
 		detailBodyArea.x, descriptionY, detailBodyArea.w,
 		std::max(0, bodyBottom - descriptionY)
 	};
-	drawWrappedDescription(
-		u8"简介：" + selectedDetails.description,
-		descriptionArea, 15, 0xFFB9AA87);
+	drawInlineResourceDescription(descriptionArea, 0xFFB9AA87);
+}
+
+void ResourceSelectScene::drawInlineResourceDescription(const Rect& area, unsigned int color)
+{
+	const int width = area.w - DescriptionScrollbarWidth - DescriptionScrollbarGap;
+	if (width <= 0 || area.h < InlineDescriptionLineHeight)
+	{
+		updateDescriptionScrollbar({}, 0, 1);
+		return;
+	}
+	inlineDescriptionArea = area;
+	const int rows = area.h / InlineDescriptionLineHeight;
+	auto& details = selectedDetails;
+	if (details.descriptionWidth != width || (details.descriptionRows == 1) != (rows == 1))
+	{
+		details.descriptionWidth = width;
+		details.descriptionLines = TextLayout::wrapUtf8Text(
+			u8"简介：" + details.description, width, [this](const std::string& line)
+			{
+				int measuredWidth = 0;
+				int measuredHeight = 0;
+				return engine->measureText(line, InlineDescriptionFontSize, measuredWidth, measuredHeight)
+					? measuredWidth : static_cast<int>(TextLayout::countUtf8Characters(line)) * InlineDescriptionFontSize;
+			});
+		if (rows == 1)
+		{
+			auto& lines = details.descriptionLines;
+			lines.erase(std::remove_if(lines.begin(), lines.end(), [](const std::string& line)
+			{
+				return line.find_first_not_of(" \t\r\n") == std::string::npos;
+			}), lines.end());
+		}
+	}
+	const int lastFirstLine = details.descriptionPage * details.descriptionRows;
+	const int lineCount = static_cast<int>(details.descriptionLines.size());
+	details.descriptionRows = rows;
+	details.descriptionPageCount = std::max(1,
+		(lineCount + details.descriptionRows - 1) / details.descriptionRows);
+	details.descriptionPage = std::min(
+		lastFirstLine / details.descriptionRows, details.descriptionPageCount - 1);
+	const Rect scrollbarArea =
+	{
+		area.x + area.w - DescriptionScrollbarWidth, area.y,
+		DescriptionScrollbarWidth, area.h
+	};
+	updateDescriptionScrollbar(scrollbarArea, details.descriptionPage,
+		resourceList != nullptr && resourceList->activated ? details.descriptionPageCount : 1);
+	if (descriptionFocusArea != nullptr && descriptionFocusArea->isFocused())
+	{
+		engine->fillRect(area.x - 4, area.y, 2, area.h, 224, 190, 116, 208);
+	}
+	const int firstLine = details.descriptionPage * details.descriptionRows;
+	for (int row = 0; row < details.descriptionRows && firstLine + row < lineCount; ++row)
+	{
+		drawTextLine(details.descriptionLines[firstLine + row],
+			area.x, area.y + row * InlineDescriptionLineHeight,
+			InlineDescriptionFontSize, color, width, InlineDescriptionFontSize);
+	}
+}
+
+void ResourceSelectScene::updateDescriptionScrollbar(const Rect& area, int page, int pageCount)
+{
+	if (descriptionScrollbar == nullptr)
+	{
+		return;
+	}
+	const bool available = area.w > 0 && area.h > 0 && pageCount > 1;
+	if (!available && descriptionScrollbar->visible)
+	{
+		descriptionScrollbar->cancelPointerInteraction();
+	}
+	descriptionScrollbar->visible = available;
+	descriptionScrollbar->activated = available;
+	descriptionScrollbar->rect = area;
+	descriptionScrollbar->setRange(0, pageCount - 1);
+	descriptionScrollbar->setMinimumThumbLength(area.h < 30 ? 6 : 20);
+	descriptionScrollbar->setPosition(page);
 }
 
 void ResourceSelectScene::drawCover()
@@ -10249,6 +10472,16 @@ void ResourceSelectScene::onChildCallBack(PElement child)
 		return;
 	}
 	const unsigned int childResult = child->getResult();
+	if (child == descriptionScrollbar)
+	{
+		if ((childResult & erScrollbarSlided) != 0)
+		{
+			hideSemanticFocus();
+			turnInlineResourceDescriptionPage(
+				descriptionScrollbar->getPosition() - selectedDetails.descriptionPage);
+		}
+		return;
+	}
 	if ((childResult & erClick) == 0)
 	{
 		return;
@@ -10265,7 +10498,7 @@ void ResourceSelectScene::onChildCallBack(PElement child)
 	}
 	if (child == exitButton)
 	{
-		stop(erExit);
+		exitApplication();
 		return;
 	}
 	if (child == cheatHelpButton)
@@ -10403,11 +10636,99 @@ void ResourceSelectScene::onChildCallBack(PElement child)
 	}
 }
 
+void ResourceSelectScene::turnInlineResourceDescriptionPage(int offset)
+{
+	auto& details = selectedDetails;
+	details.descriptionPage = clampInt(details.descriptionPage + offset,
+		0, details.descriptionPageCount - 1);
+	if (descriptionScrollbar != nullptr)
+	{
+		descriptionScrollbar->setPosition(details.descriptionPage);
+	}
+}
+
+bool ResourceSelectScene::onHandleMouseWheel(AEvent& event)
+{
+	const Rect& area = inlineDescriptionArea;
+	if (resourceList == nullptr || !resourceList->activated ||
+		event.eventX < area.x || event.eventX >= area.x + area.w ||
+		event.eventY < area.y || event.eventY >= area.y + area.h)
+	{
+		return false;
+	}
+	hideSemanticFocus();
+	const int delta = static_cast<int>(event.eventData);
+	if (delta != 0)
+	{
+		turnInlineResourceDescriptionPage(delta > 0 ? 1 : -1);
+	}
+	return true;
+}
+
+bool ResourceSelectScene::handleResourceDescriptionTouch(AEvent& event)
+{
+	if (event.eventType == ET_FINGERDOWN)
+	{
+		if (descriptionScrollbar != nullptr && descriptionScrollbar->visible &&
+			descriptionScrollbar->rect.PointInRect(event.eventX, event.eventY))
+		{
+			return true;
+		}
+		if (resourceList == nullptr || !resourceList->activated ||
+			!inlineDescriptionArea.PointInRect(event.eventX, event.eventY))
+		{
+			return false;
+		}
+		if (descriptionTouchId == TOUCH_UNTOUCHEDID)
+		{
+			descriptionTouchId = event.eventData;
+			descriptionTouchStart = { event.eventX, event.eventY };
+		}
+		return true;
+	}
+	if (descriptionTouchId == TOUCH_UNTOUCHEDID || event.eventData != descriptionTouchId)
+	{
+		return false;
+	}
+	if (event.eventType == ET_FINGERUP)
+	{
+		descriptionTouchId = TOUCH_UNTOUCHEDID;
+		const int deltaY = descriptionTouchStart.y - event.eventY;
+		const int deltaX = descriptionTouchStart.x - event.eventX;
+		if (event.eventX >= 0 && event.eventY >= 0 &&
+			std::abs(deltaY) >= DescriptionSwipeThreshold && std::abs(deltaY) > std::abs(deltaX))
+		{
+			turnInlineResourceDescriptionPage(deltaY > 0 ? 1 : -1);
+		}
+		return true;
+	}
+	return event.eventType == ET_FINGERMOTION;
+}
+
+bool ResourceSelectScene::onPointerInteractionCanceled(EventTouchID pointerId)
+{
+	if (descriptionTouchId == TOUCH_UNTOUCHEDID || pointerId != descriptionTouchId)
+	{
+		return false;
+	}
+	descriptionTouchId = TOUCH_UNTOUCHEDID;
+	return true;
+}
+
+void ResourceSelectScene::onAllPointerInteractionsCanceled()
+{
+	descriptionTouchId = TOUCH_UNTOUCHEDID;
+}
+
 bool ResourceSelectScene::onHandleEvent(AEvent& event)
 {
 	if (isPointerTakeoverEvent(event))
 	{
 		hideSemanticFocus();
+	}
+	if (handleResourceDescriptionTouch(event))
+	{
+		return true;
 	}
 	// 零包时不直接退出场景：用户仍可检查线上资源或主程序版本。
 	// 只有窗口关闭/退出请求才结束场景。
@@ -10545,6 +10866,43 @@ bool ResourceSelectScene::onHandleUIAction(UIAction action)
 	{
 		return false;
 	}
+	if (focusManager.getFocusedNodeId() == "resource-description")
+	{
+		switch (action)
+		{
+		case UIAction::PagePrevious:
+		case UIAction::PanelPrevious:
+		case UIAction::ScrollUp:
+		case UIAction::NavigateUp:
+			turnInlineResourceDescriptionPage(-1);
+			break;
+		case UIAction::PageNext:
+		case UIAction::PanelNext:
+		case UIAction::ScrollDown:
+		case UIAction::NavigateDown:
+			turnInlineResourceDescriptionPage(1);
+			break;
+		case UIAction::Confirm:
+		case UIAction::Cancel:
+		case UIAction::NavigateLeft:
+			semanticFocusVisible = focusManager.focusNode("resource-list");
+			descriptionFocusArea->activated = false;
+			updateFocusPresentation();
+			break;
+		default:
+			break;
+		}
+		return true;
+	}
+	if (action == UIAction::Details && selectedDetails.packIndex >= 0 &&
+		descriptionFocusArea != nullptr && resourceList != nullptr && resourceList->activated)
+	{
+		descriptionFocusArea->activated = true;
+		semanticFocusVisible = focusManager.focusNode("resource-description");
+		descriptionFocusArea->activated = semanticFocusVisible;
+		updateFocusPresentation();
+		return semanticFocusVisible;
+	}
 	const bool handled = focusManager.handleAction(action);
 	updateFocusPresentation();
 	return handled;
@@ -10556,6 +10914,10 @@ void ResourceSelectScene::onWindowResize(int width, int height)
 	rect.h = height;
 	textCache.clear();
 	selectedDetails.titleWidth = 0;
+	selectedDetails.descriptionWidth = 0;
+	inlineDescriptionArea = {};
+	descriptionTouchId = TOUCH_UNTOUCHEDID;
+	updateDescriptionScrollbar({}, 0, 1);
 	if (displaySettingsVisible && engine != nullptr &&
 		pendingDisplaySettings.fullScreenMode == FullScreenMode::window)
 	{

@@ -10,6 +10,18 @@
 
 namespace MenuResource
 {
+inline float cooldownFraction(UTime remaining, UTime duration)
+{
+	return remaining > 0
+		? static_cast<float>(remaining) / static_cast<float>(std::max(remaining, duration))
+		: 0.0f;
+}
+
+inline std::string formatCooldownSeconds(UTime remaining)
+{
+	return remaining > 0 ? std::to_string(remaining / 1000 + (remaining % 1000 != 0)) : "";
+}
+
 inline void updateMagicCooldown(const std::shared_ptr<Item>& item, MagicManager& manager, int index)
 {
 	if (item == nullptr)
@@ -19,10 +31,21 @@ inline void updateMagicCooldown(const std::shared_ptr<Item>& item, MagicManager&
 	const MagicInfo* info = manager.magicListExists(index) ? &manager.magicList[index] : nullptr;
 	const UTime remaining = info != nullptr ? info->remainColdMilliseconds : 0;
 	// Read the existing cast timer. Moving a skill between slots must not restart it.
-	item->cooldownFraction = remaining > 0
-		? static_cast<float>(remaining) / static_cast<float>(std::max(remaining, info->magic->coldMilliSeconds))
-		: 0.0f;
-	item->setStr(remaining > 0 ? std::to_string(remaining / 1000 + (remaining % 1000 != 0)) : "");
+	item->cooldownFraction = cooldownFraction(remaining, info != nullptr ? info->magic->coldMilliSeconds : 0);
+	item->setStr(formatCooldownSeconds(remaining));
+}
+
+inline void updateGoodsCooldown(const std::shared_ptr<Item>& item, GoodsManager& manager, int index)
+{
+	if (item == nullptr)
+	{
+		return;
+	}
+	const GoodsInfo* info = manager.goodsListExists(index) ? &manager.goodsList[index] : nullptr;
+	const UTime remaining = info != nullptr && info->goods->kind == gkDrug && info->goods->script.empty()
+		? info->remainColdMilliseconds : 0;
+	const UTime duration = remaining > 0 ? info->goods->coldMilliSeconds : 0;
+	item->setGoodsCooldown(cooldownFraction(remaining, duration), formatCooldownSeconds(remaining));
 }
 
 inline std::string selectByMenuProfile(const std::string& defaultFile,

@@ -1,6 +1,7 @@
 #ifndef _USE_MATH_DEFINES
 #define _USE_MATH_DEFINES 
 #endif
+#include <algorithm>
 #include <cmath>
 #include "Joystick.h"
 #include "../Engine/Engine.h"
@@ -173,6 +174,14 @@ void Joystick::onDraw()
 		{
 			int w = 0, h = 0;
 			engine->getImageSize(img, w, h);
+			if (layoutImageScale != 1.0f)
+			{
+				w = std::max(1, static_cast<int>(std::round(w * layoutImageScale)));
+				h = std::max(1, static_cast<int>(std::round(h * layoutImageScale)));
+				Rect cap = { rect.x + touchPosition.x - w / 2, rect.y + touchPosition.y - h / 2, w, h };
+				engine->drawImage(img, nullptr, &cap);
+				return;
+			}
 			int x = rect.x + touchPosition.x - (int)round(w / 2);
 			int y = rect.y + touchPosition.y - (int)round(h / 2);
 			engine->drawImage(img, x, y);
@@ -197,6 +206,7 @@ void Joystick::initFromIni(INIReader & ini)
 	rect.w = ini.GetInteger("Init", "Width", rect.w);
 	rect.h = ini.GetInteger("Init", "Height", rect.h);
 	roundRange = ini.GetInteger("Init", "range", roundRange);
+	rememberAuthoredLayout();
 	setText("");
 	std::string baseImageName = ini.Get("Init", "BaseImage", "");
 	std::string thumbImageName = ini.Get("Init", "ThumbImage", "");

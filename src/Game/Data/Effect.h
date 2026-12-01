@@ -125,6 +125,8 @@ public:
 	int damage3 = 0;
 	int damageMana = 0;
 	int evade = 0;
+	// Only set on a per-target range hit so its damage and status share the same evade result.
+	std::optional<bool> rangeDamageEvaded;
 	Point src = { 0, 0 };
 	PointEx srcOffset = { 0, 0 };
 	Point dest = { 0, 0 };

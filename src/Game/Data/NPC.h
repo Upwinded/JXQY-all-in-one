@@ -2,6 +2,7 @@
 #include "GameElement.h"
 #include "../GameTypes.h"
 #include "Magic.h"
+#include "MagicHitRate.h"
 #include "MagicManager.h"
 #include "Effect.h"
 #include "NPCAction/NPCActionType.h"
@@ -622,6 +623,7 @@ public:
 	int defend3 = 0;
 	int evade = 0;
 	int duck = 0;
+	int belong = 0;
 	int dodgeBeginFrame = 0;
 	bool hasDodgeBeginFrameField = false;
 	int dodgeEndFrame = 0;
@@ -733,10 +735,12 @@ public:
 	void releaseMagicWhenBeAttacked(std::shared_ptr<Magic> magic, int magicDirection, const Effect& effect);
 	void triggerMagicWhenBeAttacked(const Effect& effect);
 	void triggerMagicWhenDeath();
-	int calculateEffectDamage(std::shared_ptr<Effect> effect, bool evaded = false);
+	int calculateEffectDamage(std::shared_ptr<Effect> effect, bool evaded = false,
+		OrdinaryMagicDamageRules rules = OrdinaryMagicDamageRules::Shared);
 	int getShieldEffectAmount(const Effect& shield, int channel = 0);
 	int applyCriticalDamageFromEffect(const std::shared_ptr<Effect>& effect, int damage, bool* wasCritical = nullptr);
 	void applyEffectManaDamage(std::shared_ptr<Effect> effect);
+	int applyPartyDamageReduction(int amount) const;
 	void applyEffectRestore(std::shared_ptr<Effect> effect, int damageAmount);
 	void applySideEffectDamage(int effectType, int amount);
 	void recordMagicHitForChange(const Magic& magic, int level);
@@ -1026,7 +1030,7 @@ public:
 	int shieldLife = 0;
 	UTime shieldLastTime = 0;
 	UTime shieldBeginTime = 0;
-	bool hasActiveSelfMagic(int specialKind) const;
+	bool hasActiveSelfMagic(int specialKind, int minimumLevel = 1) const;
 	void clearFrozenState();
 	void clearImmobilizedState();
 	void clearPoisonedState();
@@ -1038,7 +1042,10 @@ public:
 	void awardDefeatedNpcExperience(std::shared_ptr<Effect> effect, std::shared_ptr<NPC> killer = nullptr);
 	bool defeatedExperienceAwarded = false;
 	void rewardPoisonKillExperience();
-	bool applyPreDamageMagicStatus(const Effect& effect, int effectLevel);
+	bool applyPreDamageMagicStatus(const Effect& effect, int effectLevel,
+		OrdinaryMagicDamageRules rules = OrdinaryMagicDamageRules::Shared);
+	void applyOriginalOrdinaryMagicStatus(const Effect& effect, int effectLevel, bool applyAttachedEffects);
+	bool applyMagicSpecialKindStatus(const Effect& effect, int effectLevel);
 	void applyAdditionalAttackEffect(const Effect& effect, int effectLevel);
 	bool useSpecialDeath = false;
 	std::string specialDeathAction = "";
@@ -1405,6 +1412,10 @@ public:
 
 	// ---- 战斗 ----
 	virtual void hurt(std::shared_ptr<Effect> e, int hitRoll = -1);
+	int resolveMagicHitRoll(int hitRoll) const;
+	bool isOrdinaryMagicDamageEvaded(const Effect& effect,
+		int targetEvade, int statusRoll);
+	bool shouldBeginOrdinaryMagicHurt(int damage, bool handledSpecialEffect, bool evaded);
 #ifdef JXQY_ENABLE_TEST_HOOKS
 	// Collision/save tests isolate hit rewards from the separately tested dodge RNG.
 	int testMagicHitRoll = -1;

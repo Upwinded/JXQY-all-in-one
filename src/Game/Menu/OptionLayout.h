@@ -26,7 +26,7 @@ struct Control
 inline const std::array<Control, 16>& controls()
 {
 	static const std::array<Control, 16> values = {{
-		{ "touchControlsButton", "FlatTextButton", u8"显示触控操作区：关", 16, 0xFFFFE7B0, false, true },
+		{ "touchControlsButton", "FlatTextButton", u8"显示虚拟按键：关", 16, 0xFFFFE7B0, false, true },
 		{ "cheatSettingsButton", "FlatTextButton", u8"作弊设置", 16, 0xFFFFE7B0, false, false },
 		{ "experienceMultiplierButton", "FlatTextButton", u8"经验×1", 16, 0xFFFFE7B0, false, true },
 		{ "themeButton", "FlatTextButton", u8"界面：原版 · 重进游戏生效", 16, 0xFFFFE7B0, false, true },

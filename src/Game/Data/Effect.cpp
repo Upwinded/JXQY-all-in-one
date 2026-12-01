@@ -8,6 +8,7 @@
 #include "MagicDamageChannels.h"
 #include "MagicHitRate.h"
 #include "MagicTransport.h"
+#include "../Config/Config.h"
 #include "../GameManager/GameManager.h"
 #include "../../File/File.h"
 #include "../../File/INIReader.h"
@@ -2386,8 +2387,16 @@ void Effect::updateRangeEffect(UTime frameTime)
 			return;
 		}
 		bool showSpecialKindVisualEffect = magic.noSpecialKindEffect <= 0;
-		const int hitRoll = engine->getRand(99);
-		const bool abnormalStateHit = isMagicAbnormalStateHit(evade, target->getEvade(), hitRoll);
+		int hitRoll = engine->getRand(99);
+		const int targetEvade = target->getEvade();
+		std::optional<bool> damageEvaded;
+		if (Config::evadeAttachedNegativeEffects && levelInfo.rangeDamage > 0)
+		{
+			hitRoll = target->resolveMagicHitRoll(hitRoll);
+			damageEvaded = target->isOrdinaryMagicDamageEvaded(*this, targetEvade, hitRoll);
+		}
+		const bool abnormalStateHit = !damageEvaded.value_or(false)
+			&& isMagicAbnormalStateHit(evade, targetEvade, hitRoll);
 		if (abnormalStateHit && levelInfo.rangeFreezeMilliseconds > 0 && !target->petrified && !target->frozen)
 		{
 			target->frozen = true;
@@ -2433,6 +2442,7 @@ void Effect::updateRangeEffect(UTime frameTime)
 			rangeDamageEffect->damage3 = rangeDamageChannels.damage3;
 			rangeDamageEffect->damageMana = rangeDamageChannels.damageMana;
 			rangeDamageEffect->evade = evade;
+			rangeDamageEffect->rangeDamageEvaded = damageEvaded;
 			rangeDamageEffect->flyingDirection = Map::getTilePosition(target->getPosition(), position);
 			rangeDamageEffect->direction = rangeDamageEffect->getDirection();
 			target->hurt(rangeDamageEffect, hitRoll);
@@ -4310,6 +4320,10 @@ void Effect::onUpdate()
 			if (isSelfAnchoredMoveKind(magic.level[level].moveKind) && !vanishing)
 			{
 				vanishing = true;
+				if (getMoveKind() == mmkSelf)
+				{
+					gm->magicManager.addSupportEffectEndExperience(*this);
+				}
 				beginTime = getTime();
 				lifeTime = getExplodinUTime();
 				playSound(ekExploding);
@@ -4404,6 +4418,11 @@ void Effect::onUpdate()
 			else
 			{
 				beginExplode(position);
+				if (getMoveKind() == mmkSelf && (result & erLifeExhaust) && !vanishing)
+				{
+					vanishing = true;
+					gm->magicManager.addSupportEffectEndExperience(*this);
+				}
 				if (isSelfAnchoredMoveKind(magic.level[level].moveKind))
 				{
 					auto userPtr = user.lock();

@@ -108,6 +108,7 @@ void BottomMenu::updateGoodsNumber(int index)
 					gm->goodsManager.goodsList[listIndex].clear();
 				}
 			}
+			MenuResource::updateGoodsCooldown(goodsItem[index], gm->goodsManager, listIndex);
 		}
 	}
 }
@@ -149,6 +150,10 @@ void BottomMenu::onUpdate()
 {
 	if (visible && gm != nullptr)
 	{
+		for (int i = 0; i < GOODS_TOOLBAR_COUNT; ++i)
+		{
+			MenuResource::updateGoodsCooldown(goodsItem[i], gm->goodsManager, gm->goodsManager.bottomIndex(i));
+		}
 		for (int i = 0; i < MAGIC_TOOLBAR_COUNT; ++i)
 		{
 			MenuResource::updateMagicCooldown(magicItem[i], gm->magicManager, gm->magicManager.bottomIndex(i));
@@ -187,6 +192,7 @@ void BottomMenu::init()
 		if (goodsItem[i])
 		{
 			goodsItem[i]->dragType = dtGoods;
+			goodsItem[i]->applyDefaultImageCentering();
 			goodsItem[i]->dragIndex = gm->goodsManager.bottomIndex(i);
 			goodsItem[i]->canShowHint = true;
 		}
@@ -199,6 +205,7 @@ void BottomMenu::init()
 		if (magicItem[i])
 		{
 			magicItem[i]->dragType = dtMagic;
+			magicItem[i]->applyDefaultImageCentering();
 			magicItem[i]->dragIndex = gm->magicManager.bottomIndex(i);
 			magicItem[i]->canShowHint = true;
 		}

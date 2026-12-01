@@ -25,6 +25,8 @@ public:
 	virtual void setStr(const std::string & s);
 	
 	void resetHint();
+	void applyDefaultImageCentering();
+	void setGoodsCooldown(float fraction, const std::string& seconds);
 	void setTransferSelected(bool value) { transferSelected = value; }
 	bool isTransferSelected() const { return transferSelected; }
 	const std::string & getStr() const { return str; }
@@ -50,4 +52,12 @@ protected:
 public:
 	virtual void onDraw();
 	void drawCooldown(const Rect& destination);
+	void drawCooldown(const Rect& destination, float fraction, const _shared_image& countdownImage) const;
+private:
+	void drawGoodsCooldown();
+	void drawCooldownQuantity();
+	std::string goodsCooldownSeconds;
+	_shared_image goodsCountdownImage;
+	int goodsCountdownFont = 0;
+	bool centerImageConfigured = false;
 };

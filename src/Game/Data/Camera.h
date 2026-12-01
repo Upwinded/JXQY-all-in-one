@@ -50,12 +50,15 @@ public:
 	void snapToFollowTarget();
 	// Clamp the current camera position to map bounds, centering axes smaller than the screen.
 	void clampToMapBounds();
-	static float clampHorizontalWorldPosition(float worldPosition, int mapColumnCount, int mapRowCount, int viewportWidth)
+	void reclampForViewportChange();
+	static float clampHorizontalWorldPosition(float worldPosition, int mapColumnCount, int mapRowCount,
+		int viewportWidth, int leftEmptyColumns = 0, int rightEmptyColumns = 0)
 	{
 		const float mapPixelWidth = static_cast<float>(mapRowCount <= 1
 			? mapColumnCount - 1 : mapColumnCount) * TILE_WIDTH;
-		const float minimumMapX = static_cast<float>(TILE_WIDTH) / 2.0f;
-		const float maximumMapX = mapPixelWidth - minimumMapX;
+		const float halfTileWidth = static_cast<float>(TILE_WIDTH) / 2.0f;
+		const float minimumMapX = leftEmptyColumns * TILE_WIDTH + halfTileWidth;
+		const float maximumMapX = mapPixelWidth - rightEmptyColumns * TILE_WIDTH - halfTileWidth;
 		if (maximumMapX - minimumMapX <= static_cast<float>(viewportWidth))
 		{
 			return (minimumMapX + maximumMapX) / 2.0f;

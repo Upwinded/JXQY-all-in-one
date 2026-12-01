@@ -180,6 +180,22 @@ bool ResourceManifest::loadFromBuffer(const char* data, int len)
 		}
 	}
 
+	supportMagicExperienceMode.reset();
+	const std::string supportExperienceMode = toLowerAscii(trimAscii(
+		ini.get("Experience", "SupportMagicExperienceMode", "")));
+	if (supportExperienceMode == "disabled")
+	{
+		supportMagicExperienceMode = SupportMagicExperienceMode::Disabled;
+	}
+	else if (supportExperienceMode == "oneffectend")
+	{
+		supportMagicExperienceMode = SupportMagicExperienceMode::OnEffectEnd;
+	}
+	else if (supportExperienceMode == "oncast")
+	{
+		supportMagicExperienceMode = SupportMagicExperienceMode::OnCast;
+	}
+
 	const long openingPlayer = ini.getInteger("OpeningGrowth", "PlayerIndex", -1);
 	const long openingLevel = ini.getInteger("OpeningGrowth", "Level", 0);
 	openingGrowthPlayerIndex = openingPlayer >= 0 && openingPlayer <= INT_MAX ? static_cast<int>(openingPlayer) : -1;
@@ -226,6 +242,18 @@ bool ResourceManifest::loadFromBuffer(const char* data, int len)
 	magicTimingMode = MagicTimingMode::FixedMilliseconds;
 	magicTimingModeDefined = tryParseMagicTimingMode(
 		ini.get("Combat", "MagicTimingMode", ""), magicTimingMode);
+
+	combatDamageProfile.reset();
+	const std::string damageProfile = toLowerAscii(trimAscii(ini.get("Combat", "DamageProfile", "")));
+	if (damageProfile == "jxqy2") combatDamageProfile = OrdinaryMagicDamageRules::Sword2;
+	else if (damageProfile == "yycs") combatDamageProfile = OrdinaryMagicDamageRules::MoonShadow;
+	else if (damageProfile == "xjxqy") combatDamageProfile = OrdinaryMagicDamageRules::NewSword;
+	else if (damageProfile == "shared") combatDamageProfile = OrdinaryMagicDamageRules::Shared;
+	else if (toLowerAscii(id) == "xiaoxiangxing_1_022")
+	{
+		// Existing installations used a Sword2 content type for this Moon Shadow MOD.
+		combatDamageProfile = OrdinaryMagicDamageRules::MoonShadow;
+	}
 
 	minimumMagicDamage = 10;
 	minimumMagicDamageDefined =
@@ -596,6 +624,16 @@ bool ResourceManifest::isFeatureEnabled(const std::string& featureName, bool def
 	return feature != features.end() ? feature->second : defaultValue;
 }
 
+bool ResourceManifest::resolvedEquipmentSexRestriction() const
+{
+	return isFeatureEnabled("EquipmentSexRestriction", type == 2);
+}
+
+bool ResourceManifest::resolvedSharePartnerDrugEffects() const
+{
+	return isBaseGame() || isFeatureEnabled("SharePartnerDrugEffects");
+}
+
 std::vector<std::string> ResourceManifest::getDependencyIds() const
 {
 	std::vector<std::string> result;
@@ -639,6 +677,13 @@ LevelUpThresholdMode ResourceManifest::resolvedLevelUpThresholdMode() const
 		: LevelUpThresholdMode::GreaterThanOrEqual;
 }
 
+SupportMagicExperienceMode ResourceManifest::resolvedSupportMagicExperienceMode() const
+{
+	return supportMagicExperienceMode.value_or(type == 2
+		? SupportMagicExperienceMode::OnEffectEnd
+		: SupportMagicExperienceMode::Disabled);
+}
+
 int ResourceManifest::resolvedPartnerFollowRadius() const
 {
 	if (partnerFollowRadiusDefined)
@@ -658,11 +703,33 @@ int ResourceManifest::resolvedMinimumMagicDamage() const
 	return minimumMagicDamageDefined ? minimumMagicDamage : 10;
 }
 
+OrdinaryMagicDamageRules ResourceManifest::resolvedCombatDamageProfile() const
+{
+	if (combatDamageProfile.has_value())
+	{
+		return *combatDamageProfile;
+	}
+	if (!typeDefined)
+	{
+		return OrdinaryMagicDamageRules::Shared;
+	}
+	switch (type)
+	{
+	case 0: return OrdinaryMagicDamageRules::Sword2;
+	case 1: return OrdinaryMagicDamageRules::MoonShadow;
+	case 2: return OrdinaryMagicDamageRules::NewSword;
+	default: return OrdinaryMagicDamageRules::Shared;
+	}
+}
+
 MagicEffectCalculationMode ResourceManifest::resolvedMagicEffectCalculationMode() const
 {
-	return magicEffectCalculationModeDefined
-		? magicEffectCalculationMode
-		: MagicEffectCalculationMode::ReplaceAttack;
+	if (magicEffectCalculationModeDefined)
+	{
+		return magicEffectCalculationMode;
+	}
+	return resolvedCombatDamageProfile() == OrdinaryMagicDamageRules::NewSword
+		? MagicEffectCalculationMode::AddToAttack : MagicEffectCalculationMode::ReplaceAttack;
 }
 
 ScriptNpcActionProfile ResourceManifest::resolvedNpcActionProfile() const

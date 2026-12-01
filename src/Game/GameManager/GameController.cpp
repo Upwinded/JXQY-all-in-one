@@ -1,6 +1,7 @@
 #ifndef _USE_MATH_DEFINES
 #define _USE_MATH_DEFINES
 #endif
+#include <algorithm>
 #include <array>
 #include "../../Engine/Engine.h"
 #include <cmath>
@@ -16,6 +17,52 @@
 
 namespace
 {
+std::array<std::shared_ptr<RoundButton>, TouchLayout::ControlCount> getTouchLayoutButtons(
+	const JoystickPanel& joystick, const SkillsPanel& skills)
+{
+	return { joystick.joystick, skills.attackBtn, skills.skillBtn[0],
+		skills.skillBtn[1], skills.skillBtn[2], skills.skillBtn[3], skills.skillBtn[4],
+		skills.rightJumpBtn, skills.sitBtn, skills.medicineBtn[0], skills.medicineBtn[1],
+		skills.medicineBtn[2], skills.minimapButton, nullptr };
+}
+
+bool usesTouchLayoutSize(const TouchLayout::Layout& layout, const TouchLayout::Inputs& authored, std::size_t index)
+{
+	const Rect& area = layout.controls[index];
+	const Rect& original = authored.controls[index];
+	return layout.overridden[index] || area.w != original.w || area.h != original.h;
+}
+
+std::string hideQuickSelectDigits(const std::string& name)
+{
+	std::string result;
+	result.reserve(name.size());
+	constexpr char fullWidthZero[] = u8"０";
+	constexpr char fullWidthNine[] = u8"９";
+	for (std::size_t index = 0; index < name.size(); ++index)
+	{
+		const char character = name[index];
+		if (character >= '0' && character <= '9')
+		{
+			continue;
+		}
+		if (index + 2 < name.size() && character == fullWidthZero[0]
+			&& name[index + 1] == fullWidthZero[1]
+			&& static_cast<unsigned char>(name[index + 2]) >= static_cast<unsigned char>(fullWidthZero[2])
+			&& static_cast<unsigned char>(name[index + 2]) <= static_cast<unsigned char>(fullWidthNine[2]))
+		{
+			index += 2;
+			continue;
+		}
+		result.push_back(character);
+	}
+	if (result.size() < name.size() && result.find_first_not_of(" \t\r\n") == std::string::npos)
+	{
+		return "NPC";
+	}
+	return result;
+}
+
 bool shouldUseFastInteractionRightScript(const NPC& npc)
 {
 	return npc.scriptFile.empty() && !npc.scriptFileRight.empty();
@@ -90,9 +137,27 @@ std::shared_ptr<Object> getClickedObject(GameManager* gameManager)
 	}
 	return gameManager->objectManager->objectList[index];
 }
+
+std::shared_ptr<Object> getPointerHitObject(GameManager* gameManager, int x, int y)
+{
+	if (gameManager->objectManager == nullptr)
+	{
+		return nullptr;
+	}
+	Element* hit = gameManager->objectManager->findPointerHitTargetInTree(x, y);
+	if (hit == nullptr)
+	{
+		return nullptr;
+	}
+	const auto& objects = gameManager->objectManager->objectList;
+	const auto object = std::find_if(objects.begin(), objects.end(),
+		[hit](const std::shared_ptr<Object>& candidate) { return candidate.get() == hit; });
+	return object != objects.end() ? *object : nullptr;
+}
 }
 
 GameController::GameController()
+	: touchControlsVisible(Config::showVirtualButtons)
 {
 	name = "GameController";
 	coverMouse = true;
@@ -138,16 +203,36 @@ void GameController::freeResource()
 
 void GameController::init()
 {
+	cancelWorldViewportInput();
 	freeResource();
 	controllerFocusedTarget.reset();
 	worldInputContextObserved = false;
 	worldInputWasEnabled = false;
-	mouseWorldInputSuppressedUntilRelease = false;
+	mouseWorldInputSuppressedUntilRelease = !acceptsPointerContact(TOUCH_MOUSEID);
 
 	joystickPanel = std::make_shared<JoystickPanel>();
 	addChild(joystickPanel);
 	skillPanel = std::make_shared<SkillsPanel>();
 	addChild(skillPanel);
+	authoredTouchLayout = {};
+	const auto buttons = getTouchLayoutButtons(*joystickPanel, *skillPanel);
+	for (std::size_t index = 0; index < buttons.size(); ++index)
+	{
+		if (buttons[index] != nullptr && buttons[index]->visible)
+		{
+			authoredTouchLayout.controls[index] = buttons[index]->rect;
+		}
+	}
+	for (int index = 0; index < FASTBTN_COUNT; ++index)
+	{
+		const auto& button = skillPanel->fastBtn[index];
+		if (button != nullptr)
+		{
+			authoredTouchLayout.fastInteractions[index] = button->rect;
+			authoredFastButtonStretch[index] = button->stretch;
+			authoredFastButtonFontSize[index] = button->getFontSize();
+		}
+	}
 
 	if (skillPanel != nullptr && gm != nullptr && gm->menu != nullptr &&
 		gm->menu->bottomMenu != nullptr)
@@ -163,6 +248,121 @@ void GameController::init()
 			}
 		}
 	}
+	setTouchControlsVisible(touchControlsVisible);
+	applyTouchLayout();
+}
+
+TouchLayout::Inputs GameController::getTouchLayoutInputs() const
+{
+	TouchLayout::Inputs inputs = authoredTouchLayout;
+	if (engine != nullptr)
+	{
+		inputs.safeArea = engine->getLogicalSafeArea();
+	}
+	if (gm != nullptr && gm->menu != nullptr)
+	{
+		for (const Element* panel :
+			{ static_cast<Element*>(gm->menu->topMenu.get()),
+				static_cast<Element*>(gm->menu->bottomMenu.get()) })
+		{
+			if (panel == nullptr || !panel->visible)
+			{
+				continue;
+			}
+			for (const auto& child : panel->children)
+			{
+				if (child->visible && child->activated && child->needEvents && child->coverMouse &&
+					child->rect.w > 0 && child->rect.h > 0)
+				{
+					inputs.occupiedAreas.push_back(child->rect);
+				}
+			}
+		}
+	}
+	return inputs;
+}
+
+std::array<bool, TouchLayout::ControlCount> GameController::drawTouchLayoutPreview(const TouchLayout::Layout& layout)
+{
+	std::array<bool, TouchLayout::ControlCount> painted{};
+	if (joystickPanel == nullptr || skillPanel == nullptr)
+	{
+		return painted;
+	}
+	const auto buttons = getTouchLayoutButtons(*joystickPanel, *skillPanel);
+	for (std::size_t index = 0; index < buttons.size(); ++index)
+	{
+		const auto& button = buttons[index];
+		const Rect& area = layout.controls[index];
+		if (button != nullptr && area.w > 0 && area.h > 0)
+		{
+			painted[index] = button->drawLayoutPreview(area, usesTouchLayoutSize(layout, authoredTouchLayout, index));
+		}
+	}
+	return painted;
+}
+
+void GameController::applyTouchLayout()
+{
+	if (joystickPanel == nullptr || skillPanel == nullptr)
+	{
+		return;
+	}
+	cancelWorldViewportInput();
+	auto settings = Config::touchLayout;
+	const int slotCount = gm == nullptr ? 0 : std::clamp(gm->goodsManager.bottomCount(), 0, GOODS_TOOLBAR_COUNT);
+	settings.medicineCount = std::clamp(settings.medicineCount, 0, slotCount);
+	const auto layout = TouchLayout::resolve(getTouchLayoutInputs(), settings);
+	const auto buttons = getTouchLayoutButtons(*joystickPanel, *skillPanel);
+	for (std::size_t index = 0; index < buttons.size(); ++index)
+	{
+		const auto& button = buttons[index];
+		if (button == nullptr)
+		{
+			continue;
+		}
+		const Rect& area = layout.controls[index];
+		button->visible = area.w > 0 && area.h > 0;
+		if (button->visible)
+		{
+			button->setLayoutRect(area, usesTouchLayoutSize(layout, authoredTouchLayout, index));
+		}
+	}
+	touchLayoutJumpAvailable = skillPanel->rightJumpBtn != nullptr && skillPanel->rightJumpBtn->visible;
+	touchLayoutMinimapAvailable = skillPanel->minimapButton != nullptr && skillPanel->minimapButton->visible;
+	fitFastInteractionLabels = false;
+	for (int index = 0; index < FASTBTN_COUNT; ++index)
+	{
+		const auto& button = skillPanel->fastBtn[index];
+		if (button != nullptr)
+		{
+			button->rect = layout.fastInteractions[index];
+			const Rect& authored = authoredTouchLayout.fastInteractions[index];
+			const bool resized = button->rect.w != authored.w || button->rect.h != authored.h;
+			fitFastInteractionLabels = fitFastInteractionLabels || resized;
+			button->stretch = resized || authoredFastButtonStretch[index];
+			button->setFontSize(resized ? std::min(authoredFastButtonFontSize[index],
+				std::max(8, button->rect.h - 6)) : authoredFastButtonFontSize[index]);
+			button->activated = button->rect.w > 0 && button->rect.h > 0;
+			button->visible = false;
+		}
+	}
+	updateTouchMedicine();
+}
+
+void GameController::beginTouchLayoutEditing()
+{
+	touchLayoutEditing = true;
+	cancelWorldViewportInput();
+	setTouchControlsVisible(touchControlsVisible);
+}
+
+void GameController::endTouchLayoutEditing()
+{
+	touchLayoutEditing = false;
+	// Releases while the modal owned input did not visit this controller.
+	blockedLayoutContacts.clear();
+	applyTouchLayout();
 	setTouchControlsVisible(touchControlsVisible);
 }
 
@@ -181,11 +381,11 @@ void GameController::setTouchControlsVisible(bool visible)
 	}
 	if (joystickPanel != nullptr)
 	{
-		joystickPanel->visible = visible;
+		joystickPanel->visible = visible && !touchLayoutEditing;
 	}
 	if (skillPanel != nullptr)
 	{
-		skillPanel->visible = visible;
+		skillPanel->visible = visible && !touchLayoutEditing;
 	}
 }
 
@@ -202,6 +402,7 @@ void GameController::isolateHeldMouseForTouchControlsVisibilityChange(
 
 void GameController::resetTouchControlsInputState()
 {
+	pressedMedicine = {};
 	touchFriendlyTarget.reset();
 	touchFriendlySkillIndex = -1;
 	for (FastInteractionPressBinding& binding :
@@ -230,6 +431,36 @@ void GameController::resetTouchControlsInputState()
 void GameController::cancelTouchControlInput()
 {
 	cancelTouchControlPointerTransactions();
+}
+
+void GameController::cancelWorldViewportInput()
+{
+	blockedLayoutContacts.insert(virtualControlPointerTransactions.begin(),
+		virtualControlPointerTransactions.end());
+	if (touchingDownID != TOUCH_UNTOUCHEDID)
+	{
+		blockedLayoutContacts.insert(touchingDownID);
+	}
+	if (engine != nullptr)
+	{
+		for (const AEvent& contact : engine->getAllFingersPosition())
+		{
+			blockedLayoutContacts.insert(contact.eventData);
+		}
+		if (engine->getMousePressed(MBC_MOUSE_LEFT))
+		{
+			blockedLayoutContacts.insert(TOUCH_MOUSEID);
+		}
+	}
+	MouseAlreadyDown = false;
+	cancelTouchControlPointerTransactions();
+	cancelPointerInteraction();
+	mouseWorldInputSuppressedUntilRelease = !acceptsPointerContact(TOUCH_MOUSEID);
+}
+
+bool GameController::acceptsPointerContact(EventTouchID id) const
+{
+	return blockedLayoutContacts.find(id) == blockedLayoutContacts.end();
 }
 
 void GameController::cancelTouchControlPointerTransactions()
@@ -623,6 +854,51 @@ void GameController::useQuickItem(int slotIndex)
 	gm->goodsManager.useItem(gm->goodsManager.bottomBegin() + slotIndex);
 }
 
+const GoodsInfo* GameController::getTouchMedicine(int slot) const
+{
+	if (gm == nullptr || slot < 0 || slot >= gm->goodsManager.bottomCount())
+	{
+		return nullptr;
+	}
+	auto& goods = gm->goodsManager;
+	const int index = goods.bottomIndex(slot);
+	if (!goods.goodsListExists(index))
+	{
+		return nullptr;
+	}
+	const GoodsInfo& entry = goods.goodsList[index];
+	return entry.goods->kind == gkDrug && entry.goods->script.empty() ? &entry : nullptr;
+}
+
+void GameController::updateTouchMedicine()
+{
+	if (skillPanel == nullptr)
+	{
+		return;
+	}
+	for (int index = 0; index < SKILL_PANEL_MEDICINE_COUNT; ++index)
+	{
+		const auto& button = skillPanel->medicineBtn[index];
+		if (!button || !button->visible)
+		{
+			continue;
+		}
+		std::shared_ptr<Item> item;
+		UTime remainingCooldown = 0;
+		UTime cooldownDuration = 0;
+		if (const GoodsInfo* medicine = getTouchMedicine(index))
+		{
+			if (gm->menu != nullptr && gm->menu->bottomMenu != nullptr)
+			{
+				item = gm->menu->bottomMenu->goodsItem[index];
+			}
+			remainingCooldown = medicine->remainColdMilliseconds;
+			cooldownDuration = medicine->goods->coldMilliSeconds;
+		}
+		skillPanel->updateMedicineButton(index, item, remainingCooldown, cooldownDuration);
+	}
+}
+
 void GameController::prepareLegacyWorldAction()
 {
 	cancelPendingControllerInteraction(true);
@@ -677,6 +953,7 @@ void GameController::handleLegacyHeldMouseMovement(
 	}
 	if (!leftMousePressed
 		|| pointerInputOwnedByUI
+		|| !gm->isWorldPointerReady()
 		|| (gm->player->nextAction != nullptr && gm->player->nextAction->action == acSit)
 		|| (gm->menu != nullptr && gm->menu->blocksWorldPointerInput()))
 	{
@@ -694,20 +971,7 @@ void GameController::handleLegacyHeldMouseMovement(
 			&& actionActor->nowAction != acDeath
 			&& actionActor->nowAction != acHide)
 		{
-			int width = 0;
-			int height = 0;
-			engine->getWindowSize(width, height);
-			Point centerScreen;
-			centerScreen.x = width / 2;
-			centerScreen.y = height / 2;
-			int mouseX = 0;
-			int mouseY = 0;
-			engine->getMousePosition(mouseX, mouseY);
-			Point position = gm->map->getMousePosition(
-				{ mouseX, mouseY },
-				gm->camera->position,
-				centerScreen,
-				gm->camera->offset);
+			Point position = gm->getMousePoint();
 			NextAction action;
 			action.action = engine->getKeyPress(KEY_LSHIFT)
 				|| engine->getKeyPress(KEY_RSHIFT)
@@ -1188,6 +1452,31 @@ void GameController::onChildCallBack(PElement child)
 	else if (child == skillPanel)
 	{
 		int clickIndex = skillPanel->getClickIndex();
+		const int medicineIndex = clickIndex - SKILL_PANEL_MEDICINE_FIRST;
+		if (medicineIndex >= 0 && medicineIndex < SKILL_PANEL_MEDICINE_COUNT && (ret & (erMouseLDown | erClick)))
+		{
+			const GoodsInfo* medicine = getTouchMedicine(medicineIndex);
+			const EventTouchID contact = skillPanel->medicineBtn[medicineIndex]->touchingDownID;
+			auto& press = pressedMedicine[medicineIndex];
+			const bool usable = contact != TOUCH_UNTOUCHEDID && canHandleWorldInput() && !touchLayoutEditing &&
+				acceptsPointerContact(contact) && medicine != nullptr && medicine->remainColdMilliseconds == 0;
+			if ((ret & erMouseLDown) && usable)
+			{
+				press = { contact, medicine->goods };
+			}
+			else
+			{
+				const bool confirmed = (ret & erClick) && usable && press.contact == contact &&
+					press.goods.lock() == medicine->goods;
+				press = {};
+				if (confirmed)
+				{
+					useQuickItem(medicineIndex);
+					updateTouchMedicine();
+				}
+			}
+			return;
+		}
 		if ((ret & erMouseLDown) && clickIndex >= 0 && clickIndex < SKILL_PANEL_SKILL_COUNT)
 		{
 			touchFriendlyTarget.reset();
@@ -1236,6 +1525,10 @@ void GameController::onChildCallBack(PElement child)
 
 		if (ret & erDragEnd)
 		{
+			if (!gm->isWorldPointerReady())
+			{
+				return;
+			}
 			auto dragPos = skillPanel->getDragEndPosition();
 
 			switch (clickIndex) {
@@ -1524,7 +1817,8 @@ void GameController::onEvent()
 //#endif
     
 	NextAction act;
-	if (!touchControlsVisible || joystickPanel == nullptr || skillPanel == nullptr)
+	if (!touchControlsVisible || touchLayoutEditing || joystickPanel == nullptr ||
+		joystickPanel->joystick == nullptr || skillPanel == nullptr)
 	{
 		gm->fastSelectingList.clear();
 		return;
@@ -1649,7 +1943,7 @@ void GameController::onEvent()
 					setFastSelectBtn(
 						i,
 						true,
-						fastNPC->npcName,
+						Config::hideNpcQuickSelectDigits ? hideQuickSelectDigits(fastNPC->npcName) : fastNPC->npcName,
 						fastNPC->isEnemy());
 				}
 				else
@@ -1756,6 +2050,11 @@ void GameController::onUpdate()
 		clearFriendlyMagicTargets();
 	}
 	visible = shouldBeVisible;
+	if (skillPanel != nullptr && skillPanel->rightJumpBtn != nullptr && gm->player != nullptr)
+	{
+		skillPanel->rightJumpBtn->visible = touchLayoutJumpAvailable && !gm->player->isJumpDisabled();
+	}
+	updateTouchMedicine();
 
 	// 同步小地图按钮 checked 状态与 MapThumbnailMenu 可见性。
 	// 处理以下场景中菜单被关闭时按钮状态同步：
@@ -1776,7 +2075,7 @@ void GameController::onUpdate()
 			minimapButton->setChecked(menuVisible);
 		}
 		// 游戏进入事件剧情时隐藏按钮，避免遮挡对话
-		minimapButton->visible = shouldBeVisible;
+		minimapButton->visible = shouldBeVisible && touchLayoutMinimapAvailable;
 	}
 }
 
@@ -1805,9 +2104,10 @@ void GameController::onPreviewPointerEvent(AEvent& event)
 	if (completedPointerID != TOUCH_UNTOUCHEDID)
 	{
 		virtualControlPointerTransactions.erase(completedPointerID);
+		blockedLayoutContacts.erase(completedPointerID);
 	}
 	if (event.eventType == ET_MOUSEDOWN
-		&& event.eventData == MBC_MOUSE_LEFT)
+		&& event.eventData == MBC_MOUSE_LEFT && acceptsPointerContact(TOUCH_MOUSEID))
 	{
 		mouseWorldInputSuppressedUntilRelease = false;
 	}
@@ -1848,6 +2148,10 @@ bool GameController::onHandleEvent(AEvent & e)
 	if (completedPointerID != TOUCH_UNTOUCHEDID)
 	{
 		virtualControlPointerTransactions.erase(completedPointerID);
+		if (blockedLayoutContacts.erase(completedPointerID) != 0)
+		{
+			return true;
+		}
 	}
 	if (!gm->global.data.canInput || gm->hasPendingTrapScript())
 	{
@@ -1864,6 +2168,10 @@ bool GameController::onHandleEvent(AEvent & e)
 	else if (e.eventType == ET_FINGERDOWN)
 	{
 		pointerID = e.eventData;
+	}
+	if (pointerID != TOUCH_UNTOUCHEDID && !acceptsPointerContact(pointerID))
+	{
+		return true;
 	}
 	if (pointerID != TOUCH_UNTOUCHEDID
 		&& ((joystickPanel != nullptr
@@ -1887,9 +2195,25 @@ bool GameController::onHandleEvent(AEvent & e)
 		return false;
 	}
 
-	if (e.eventType == ET_MOUSEDOWN || e.eventType == ET_FINGERDOWN)
+	std::shared_ptr<NPC> pointerNPC;
+	std::shared_ptr<Object> pointerObject;
+	if (isWorldPointerDown)
 	{
-		gm->map->addWaterRipple(static_cast<float>(e.eventX), static_cast<float>(e.eventY));
+		if (!gm->isWorldPointerReady())
+		{
+			return true;
+		}
+		const PointEx position = gm->screenToWorldCanvas(
+			{ static_cast<float>(e.eventX), static_cast<float>(e.eventY) });
+		gm->map->addWaterRipple(position.x, position.y);
+		if (e.eventType == ET_MOUSEDOWN && dragging == TOUCH_UNTOUCHEDID)
+		{
+			pointerNPC = getPointerHitNPC(gm, e.eventX, e.eventY);
+			if (!pointerNPC)
+			{
+				pointerObject = getPointerHitObject(gm, e.eventX, e.eventY);
+			}
+		}
 	}
 
 	if (e.eventType == ET_KEYDOWN)
@@ -1993,13 +2317,13 @@ bool GameController::onHandleEvent(AEvent & e)
 	}
 	else if (dragging == TOUCH_UNTOUCHEDID
 		&& e.eventType == ET_MOUSEDOWN
-		&& getPointerHitNPC(gm, e.eventX, e.eventY) == nullptr
+		&& !pointerNPC && !pointerObject
 		&& touchingID != TOUCH_UNTOUCHEDID)
 	{
 		if (e.eventData == MBC_MOUSE_LEFT)
 		{
 			MouseAlreadyDown = true;
-			Point pos = gm->getMousePoint();
+			Point pos = gm->getMousePoint(e.eventX, e.eventY);
 
 			NextAction act;
 
@@ -2020,73 +2344,17 @@ bool GameController::onHandleEvent(AEvent & e)
 			submitLegacyWorldAction(act);
 			return true;
 		}
-		else if (e.eventData == MBC_MOUSE_RIGHT)
+		else if (e.eventData == MBC_MOUSE_RIGHT && _last_magic_index >= 0)
 		{
-			if (std::shared_ptr<NPC> tempNPC = getClickedNPC(gm))
-			{
-				if (tempNPC != nullptr && tempNPC->scriptFileRight != "")
-				{
-					NextAction act;
-					if (engine->getKeyPress(KEY_LSHIFT) || engine->getKeyPress(KEY_RSHIFT))
-					{
-						act.action = acRun;
-					}
-					else
-					{
-						act.action = acWalk;
-					}
-					act.destGE = tempNPC;
-					act.destKind = ndTalk;
-					act.dest = tempNPC->getPosition();
-					act.useRightScript = true;
-					submitLegacyWorldAction(act);
-					return true;
-				}
-			}
-			if (std::shared_ptr<Object> tempObject = getClickedObject(gm))
-			{
-				if (tempObject != nullptr && tempObject->scriptFileRight != "")
-				{
-					NextAction act;
-					if (engine->getKeyPress(KEY_LSHIFT) || engine->getKeyPress(KEY_RSHIFT))
-					{
-						act.action = acRun;
-					}
-					else
-					{
-						act.action = acWalk;
-					}
-					act.destGE = tempObject;
-					act.destKind = ndObj;
-					act.dest = tempObject->position;
-					act.useRightScript = true;
-					submitLegacyWorldAction(act);
-					return true;
-				}
-			}
-			if (_last_magic_index >= 0)
-			{
-				NextAction act;
-				act.action = acMagic;
-				if (std::shared_ptr<NPC> target = getClickedNPC(gm))
-				{
-					act.dest = target->getPosition();
-					act.destGE = target;
-				}
-				else
-				{
-					act.dest = gm->getMousePoint();
-				}
-				act.actionParam = _last_magic_index;
-				submitLegacyWorldAction(act);
-				return true;
-			}
+			NextAction act;
+			act.action = acMagic;
+			act.dest = gm->getMousePoint(e.eventX, e.eventY);
+			act.actionParam = _last_magic_index;
+			submitLegacyWorldAction(act);
+			return true;
 		}
 	}
-	else if (std::shared_ptr<NPC> clickedNPC =
-			getPointerHitNPC(gm, e.eventX, e.eventY);
-		dragging == TOUCH_UNTOUCHEDID && e.eventType == ET_MOUSEDOWN
-		&& clickedNPC != nullptr)
+	else if (const auto& clickedNPC = pointerNPC; clickedNPC != nullptr)
 	{
 		if (e.eventData == MBC_MOUSE_RIGHT && clickedNPC->scriptFileRight.empty()
 			&& isFriendlyTargetSkill(_last_magic_index) && Magic::isValidFriendlyTarget(clickedNPC))
@@ -2139,9 +2407,7 @@ bool GameController::onHandleEvent(AEvent & e)
 		act.dest = clickedNPC->getPosition();
 		submitLegacyWorldAction(act);
 	}
-	else if (std::shared_ptr<Object> clickedObject = getClickedObject(gm);
-		dragging == TOUCH_UNTOUCHEDID && e.eventType == ET_MOUSEDOWN
-		&& clickedObject != nullptr)
+	else if (const auto& clickedObject = pointerObject; clickedObject != nullptr)
 	{
 		NextAction act;
 		if (engine->getKeyPress(KEY_LALT) || engine->getKeyPress(KEY_RALT))
@@ -2217,9 +2483,18 @@ void GameController::setFastSelectBtn(
 	button->setStrColor(hostile
 		? HostileFastSelectTextColor
 		: DefaultFastSelectTextColor);
-	button->visible = sVisible;
+	button->visible = sVisible && button->activated;
 	if (button->visible)
 	{
+		if (fitFastInteractionLabels && button->getFontSize() > 0)
+		{
+			const int limit = std::max(1, (button->rect.w - 12) / button->getFontSize());
+			if (convert::GetUtf8LetterCount(str.c_str()) > limit)
+			{
+				const auto chunks = convert::splitString(str, std::max(1, limit - 1));
+				str = chunks.empty() || limit == 1 ? u8"…" : chunks.front() + u8"…";
+			}
+		}
 		button->setUTF8Str(str);
 	}
 	else
@@ -2240,6 +2515,6 @@ Point GameController::getPlayerRelativePosition(float angle, float distance, flo
 		: gm->player->getScreenPosition(gm->camera->position, gm->camera->offset);
 	playerPos.y -= TILE_HEIGHT / 2;
 	relativePos = relativePos + playerPos;
-	relativePos = gm->getMousePoint(relativePos.x, relativePos.y);
-	return relativePos;
+	return gm->worldCanvasToTile(
+		{ static_cast<float>(relativePos.x), static_cast<float>(relativePos.y) });
 }

@@ -48,6 +48,7 @@ private:
 	void showControllerItemDetails(int visibleIndex);
 	void hideControllerItemDetails();
 	int getControllerItemIndex(int visibleIndex) const;
+	void onUpdate() override;
 	virtual void onEvent() override;
 	virtual bool onHandleUIAction(UIAction action) override;
 	void freeResource();

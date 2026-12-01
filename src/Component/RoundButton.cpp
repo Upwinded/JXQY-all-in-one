@@ -89,6 +89,51 @@ void RoundButton::setRange(int range)
 	rect.h = range;
 }
 
+void RoundButton::setLayoutRect(const Rect& bounds, bool useLayoutSize)
+{
+	rect = bounds;
+	roundRange = useLayoutSize ? std::min(bounds.w, bounds.h) : authoredRange;
+	stretch = useLayoutSize || authoredStretch;
+	layoutImageScale = useLayoutSize && authoredRange > 0
+		? static_cast<float>(roundRange) / authoredRange : 1.0f;
+}
+
+bool RoundButton::drawLayoutPreview(const Rect& bounds, bool useLayoutSize)
+{
+	if (!flat && image[0] == nullptr && image[1] == nullptr && image[2] == nullptr &&
+		_iconImage == nullptr && _textImage[0] == nullptr && (drawItem == nullptr || drawItem->impImage == nullptr))
+	{
+		return false;
+	}
+	struct RestoreGeometry
+	{
+		RoundButton& button;
+		Rect bounds;
+		int range;
+		bool stretched;
+		float imageScale;
+
+		~RestoreGeometry()
+		{
+			button.rect = bounds;
+			button.roundRange = range;
+			button.stretch = stretched;
+			button.layoutImageScale = imageScale;
+		}
+	};
+	const RestoreGeometry previous{ *this, rect, roundRange, stretch, layoutImageScale };
+	setLayoutRect(bounds, useLayoutSize);
+	onDraw();
+	return true;
+}
+
+void RoundButton::rememberAuthoredLayout()
+{
+	authoredRange = roundRange;
+	authoredStretch = stretch;
+	layoutImageScale = 1.0f;
+}
+
 int RoundButton::distanceToCenter(int x, int y)
 {
 	return (int)round(sqrt(pow(x - rect.w / 2, 2) + pow(y - rect.h / 2, 2)));
@@ -110,6 +155,7 @@ void RoundButton::initFromIni(INIReader & ini)
 	Button::initFromIni(ini);
 
 	roundRange = ini.GetInteger("Init", "Range", roundRange);
+	rememberAuthoredLayout();
 	_text = ini.Get("Init", "text", "");
 	setText(_text);
 	setIcon(ini.Get("Init", "icon", ""));
@@ -140,6 +186,11 @@ void RoundButton::onClick()
 	}
 }
 
+void RoundButton::drawItemCooldown(const Rect& destination)
+{
+	drawItem->drawCooldown(destination);
+}
+
 void RoundButton::onDraw()
 {
 	Button::onDraw();
@@ -149,7 +200,7 @@ void RoundButton::onDraw()
 		Rect drawRect = { rect.x + (int)round(rect.w * 0.1), rect.y + (int)round(rect.h * 0.1), (int)round(rect.w * 0.8), (int)round(rect.h * 0.8)};
 		if (drawItem->drawImagetoRect(drawRect, true))
 		{
-			drawItem->drawCooldown(drawRect);
+			drawItemCooldown(drawRect);
 			needDrawStr = false;
 		}
 	}

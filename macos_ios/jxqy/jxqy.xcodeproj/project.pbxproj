@@ -91,6 +91,8 @@
 		8DCE5C082AC41A3E00BBCF22 /* Option.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8DCE5B5F2AC41A3D00BBCF22 /* Option.cpp */; };
 		A12500010000000000000001 /* OptionMoreSettings.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A12500010000000000000003 /* OptionMoreSettings.cpp */; };
 		A12500010000000000000002 /* OptionMoreSettings.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A12500010000000000000003 /* OptionMoreSettings.cpp */; };
+		A12500020000000000000001 /* TouchLayout.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A12500020000000000000003 /* TouchLayout.cpp */; };
+		A12500020000000000000002 /* TouchLayout.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A12500020000000000000003 /* TouchLayout.cpp */; };
 		8DCE5C092AC41A3E00BBCF22 /* ColumnMenu.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8DCE5B612AC41A3D00BBCF22 /* ColumnMenu.cpp */; };
 		8DCE5C0A2AC41A3E00BBCF22 /* ColumnMenu.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8DCE5B612AC41A3D00BBCF22 /* ColumnMenu.cpp */; };
 		8DCE5C0B2AC41A3E00BBCF22 /* JoystickPanel.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8DCE5B622AC41A3D00BBCF22 /* JoystickPanel.cpp */; };
@@ -658,6 +660,7 @@
 		8DCE5B5E2AC41A3D00BBCF22 /* SaveLoad.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = SaveLoad.h; sourceTree = "<group>"; };
 		8DCE5B5F2AC41A3D00BBCF22 /* Option.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = Option.cpp; sourceTree = "<group>"; };
 		A12500010000000000000003 /* OptionMoreSettings.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = OptionMoreSettings.cpp; sourceTree = "<group>"; };
+		A12500020000000000000003 /* TouchLayout.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = TouchLayout.cpp; sourceTree = "<group>"; };
 		8DCE5B602AC41A3D00BBCF22 /* EquipMenu.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = EquipMenu.h; sourceTree = "<group>"; };
 		8DCE5B612AC41A3D00BBCF22 /* ColumnMenu.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = ColumnMenu.cpp; sourceTree = "<group>"; };
 		8DCE5B622AC41A3D00BBCF22 /* JoystickPanel.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = JoystickPanel.cpp; sourceTree = "<group>"; };
@@ -1404,6 +1407,7 @@
 				8DCE5B5E2AC41A3D00BBCF22 /* SaveLoad.h */,
 				8DCE5B5F2AC41A3D00BBCF22 /* Option.cpp */,
 				A12500010000000000000003 /* OptionMoreSettings.cpp */,
+				A12500020000000000000003 /* TouchLayout.cpp */,
 				8DCE5B602AC41A3D00BBCF22 /* EquipMenu.h */,
 				8DCE5B612AC41A3D00BBCF22 /* ColumnMenu.cpp */,
 				8DCE5B622AC41A3D00BBCF22 /* JoystickPanel.cpp */,
@@ -2099,6 +2103,7 @@
 				8DCE5C212AC41A3E00BBCF22 /* Title.cpp in Sources */,
 				8DCE5C072AC41A3E00BBCF22 /* Option.cpp in Sources */,
 				A12500010000000000000001 /* OptionMoreSettings.cpp in Sources */,
+				A12500020000000000000001 /* TouchLayout.cpp in Sources */,
 				8DCE5BB72AC41A3D00BBCF22 /* log.cpp in Sources */,
 				DC9FE5D22E4CAFF70099790F /* minilzo.c in Sources */,
 				8DCE5C3B2AC41A3E00BBCF22 /* Map.cpp in Sources */,
@@ -2333,6 +2338,7 @@
 				8DCE5C222AC41A3E00BBCF22 /* Title.cpp in Sources */,
 				8DCE5C082AC41A3E00BBCF22 /* Option.cpp in Sources */,
 				A12500010000000000000002 /* OptionMoreSettings.cpp in Sources */,
+				A12500020000000000000002 /* TouchLayout.cpp in Sources */,
 				8DCE5BB82AC41A3D00BBCF22 /* log.cpp in Sources */,
 				DC9FE5D42E4CAFF70099790F /* minilzo.c in Sources */,
 				8DCE5C3C2AC41A3E00BBCF22 /* Map.cpp in Sources */,
@@ -2651,7 +2657,7 @@
 				CLANG_ENABLE_CPP_STATIC_DESTRUCTORS = YES;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1.2.6;
+				CURRENT_PROJECT_VERSION = 1.2.7;
 				DEVELOPMENT_TEAM = 8G5399D42G;
 				ENABLE_APP_SANDBOX = NO;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -2684,7 +2690,7 @@
 					"@executable_path/Frameworks",
 				);
 				LINK_WITH_STANDARD_LIBRARIES = YES;
-				MARKETING_VERSION = 1.2.6;
+				MARKETING_VERSION = 1.2.7;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.upwinded.jxqy-all-in-one";
 				PRODUCT_NAME = "jxqy-all-in-one";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -2707,7 +2713,7 @@
 				CLANG_ENABLE_CPP_STATIC_DESTRUCTORS = YES;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1.2.6;
+				CURRENT_PROJECT_VERSION = 1.2.7;
 				DEVELOPMENT_TEAM = 8G5399D42G;
 				ENABLE_APP_SANDBOX = NO;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -2740,7 +2746,7 @@
 					"@executable_path/Frameworks",
 				);
 				LINK_WITH_STANDARD_LIBRARIES = YES;
-				MARKETING_VERSION = 1.2.6;
+				MARKETING_VERSION = 1.2.7;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.upwinded.jxqy-all-in-one";
 				PRODUCT_NAME = "jxqy-all-in-one";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -2766,7 +2772,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1.2.6;
+				CURRENT_PROJECT_VERSION = 1.2.7;
 				DEVELOPMENT_TEAM = 8G5399D42G;
 				FRAMEWORK_SEARCH_PATHS = (
 					../../ThirdParty/devel/mac_ios/SDL,
@@ -2795,7 +2801,7 @@
 				);
 				MACH_O_TYPE = mh_execute;
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 1.2.6;
+				MARKETING_VERSION = 1.2.7;
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.upwinded.jxqy-all-in-one";
 				PRODUCT_NAME = "jxqy-all-in-one";
@@ -2822,7 +2828,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1.2.6;
+				CURRENT_PROJECT_VERSION = 1.2.7;
 				DEVELOPMENT_TEAM = 8G5399D42G;
 				ENABLE_HARDENED_RUNTIME = YES;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -2851,7 +2857,7 @@
 				);
 				MACH_O_TYPE = mh_execute;
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 1.2.6;
+				MARKETING_VERSION = 1.2.7;
 				ONLY_ACTIVE_ARCH = NO;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.upwinded.jxqy-all-in-one";
 				PRODUCT_NAME = "jxqy-all-in-one";

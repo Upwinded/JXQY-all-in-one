@@ -1,12 +1,14 @@
 #pragma once
 
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 #include "ActionReleaseFrameRatio.h"
 #include "MagicTimingMode.h"
 #include "ScriptMoveScreenProfile.h"
 #include "ModReleaseMetadata.h"
+#include "../Game/Data/MagicHitRate.h"
 
 enum class DefeatedNpcExperienceMode
 {
@@ -22,6 +24,13 @@ enum class LevelUpThresholdMode
 {
 	GreaterThanOrEqual,
 	GreaterThan
+};
+
+enum class SupportMagicExperienceMode
+{
+	Disabled,
+	OnEffectEnd,
+	OnCast
 };
 
 enum class MagicEffectCalculationMode
@@ -88,6 +97,7 @@ struct ResourceManifest
 	LevelUpThresholdMode levelUpThresholdMode =
 		LevelUpThresholdMode::GreaterThanOrEqual;
 	bool levelUpThresholdModeDefined = false;
+	std::optional<SupportMagicExperienceMode> supportMagicExperienceMode;
 
 	// [OpeningGrowth] applies only to the pack that declares it.
 	int openingGrowthPlayerIndex = -1;
@@ -102,10 +112,10 @@ struct ResourceManifest
 	int runSpeedPixelsPerSecond = 0; // Zero retains the existing projected running speed.
 
 	// [Combat]
+	std::optional<OrdinaryMagicDamageRules> combatDamageProfile;
 	MagicTimingMode magicTimingMode = MagicTimingMode::FixedMilliseconds;
 	bool magicTimingModeDefined = false;
-	// Resource-wide lower bound for one magic damage application. This is
-	// deliberately independent from Game.Type.
+	// Lower bound for shared and direct damage. The trilogy profiles have their own ordinary damage lower bounds.
 	int minimumMagicDamage = 10;
 	bool minimumMagicDamageDefined = false;
 	MagicEffectCalculationMode magicEffectCalculationMode =
@@ -204,15 +214,19 @@ struct ResourceManifest
 
 	// 查询 [Features] 功能开关。未配置时返回 defaultValue。
 	bool isFeatureEnabled(const std::string& featureName, bool defaultValue = false) const;
+	bool resolvedEquipmentSexRestriction() const;
+	bool resolvedSharePartnerDrugEffects() const;
 
 	// 按声明顺序解析 Resource.DependencyId，去除空项和不区分大小写的重复 Id。
 	std::vector<std::string> getDependencyIds() const;
 
 	DefeatedNpcExperienceMode resolvedDefeatedNpcExperienceMode() const;
 	LevelUpThresholdMode resolvedLevelUpThresholdMode() const;
+	SupportMagicExperienceMode resolvedSupportMagicExperienceMode() const;
 	int resolvedPartnerFollowRadius() const;
 	int resolvedPartnerFollowRunRadius() const;
 	int resolvedMinimumMagicDamage() const;
+	OrdinaryMagicDamageRules resolvedCombatDamageProfile() const;
 	MagicEffectCalculationMode resolvedMagicEffectCalculationMode() const;
 	ScriptNpcActionProfile resolvedNpcActionProfile() const;
 	ScriptNpcRuntimeProfile resolvedNpcRuntimeProfile() const;

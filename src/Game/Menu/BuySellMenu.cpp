@@ -1081,6 +1081,7 @@ void BuySellMenu::init()
 			break;
 		}
 		itemComponent->dragType = dtSell;
+		itemComponent->applyDefaultImageCentering();
 		itemComponent->canShowHint = true;
 		item.push_back(itemComponent);
 	}

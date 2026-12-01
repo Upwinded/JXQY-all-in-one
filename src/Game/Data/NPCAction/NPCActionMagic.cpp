@@ -100,6 +100,11 @@ void NPCActionMagic::update(UTime frameTime)
                     gm->magicManager.finishMagicUse(_sourceMagic, _magicToUse->coldMilliSeconds, _magicListIndex >= 0);
                 }
                 _npc->useMagic(_magicToUse, _magicDest, level, _target.lock());
+                if (player != nullptr && player == gm->player.get() && !scripted)
+                {
+                    gm->magicManager.addSupportCastExperience(
+                        _sourceMagic, _magicToUse->level[level], player->level);
+                }
             }
         }
     }

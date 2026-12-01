@@ -33,8 +33,3 @@ inline NPCSpecialDeathKind selectNpcSpecialDeathKind(
 	}
 	return NPCSpecialDeathKind::None;
 }
-
-inline bool shouldNpcSpecialDeathSuppressBody(NPCSpecialDeathKind deathKind)
-{
-	return deathKind != NPCSpecialDeathKind::None;
-}

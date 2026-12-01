@@ -6,10 +6,18 @@
 #include "../libconvert/libconvert.h"
 #include "ComponentRegistry.h"
 #include "TextLayout.h"
+#include <iterator>
 #include <regex>
+#include <string_view>
 
 namespace
 {
+	bool isClosingPunctuation(std::string_view character)
+	{
+		constexpr std::string_view punctuation = u8"，。！？：；、％…）］｝》〉】〕」』”’.,!?:;%)]}";
+		return punctuation.find(character) != std::string_view::npos;
+	}
+
 	bool registeredTalkLabel = []
 	{
 		ComponentRegistry::getInstance().registerType("TalkLabel",
@@ -227,9 +235,8 @@ std::vector<TalkString> TalkLabel::splitTalkString(const std::string & tString)
 	// trailing page when a non-empty dialog ends exactly on a page boundary.
 	result.resize(1);
 	const int charactersPerLine = getCharactersPerLine();
-	const int lineCount = convert_max(
-		getCharactersPerPage() / charactersPerLine,
-		1);
+	const int charactersPerPage = getCharactersPerPage();
+	const int lineCount = convert_max(charactersPerPage / charactersPerLine, 1);
 	int pageIndex = 0;
 	int column = 0;
 	int row = 0;
@@ -248,26 +255,66 @@ std::vector<TalkString> TalkLabel::splitTalkString(const std::string & tString)
 			pageIndex++;
 		}
 	};
+	auto wrapBeforeCharacter = [&](std::string_view character)
+	{
+		const int previousPage = pageIndex;
+		const int previousRow = row;
+		advanceLine();
+		if (pageIndex == previousPage || !isClosingPunctuation(character))
+		{
+			return;
+		}
+
+		// Keep closing marks with text from the preceding line on an automatic page break.
+		result.resize(static_cast<std::size_t>(pageIndex) + 1);
+		auto& previous = result[previousPage].talkChar;
+		const auto needsPrecedingText = [](std::string_view text)
+		{
+			return isClosingPunctuation(text) || text == " " || text == "\t" || text == u8"　";
+		};
+		auto first = std::prev(previous.end());
+		while (first != previous.begin() && std::prev(first)->row == previousRow && needsPrecedingText(first->s))
+		{
+			--first;
+		}
+		const auto count = std::distance(first, previous.end());
+		if (first == previous.begin() || count >= charactersPerPage || needsPrecedingText(first->s))
+		{
+			return;
+		}
+
+		auto& next = result[pageIndex].talkChar;
+		next.assign(std::make_move_iterator(first), std::make_move_iterator(previous.end()));
+		previous.erase(first, previous.end());
+		for (int index = 0; index < count; ++index)
+		{
+			next[index].row = index / charactersPerLine;
+			next[index].column = index % charactersPerLine;
+		}
+		row = static_cast<int>(count) / charactersPerLine;
+		column = static_cast<int>(count) % charactersPerLine;
+	};
 	auto appendText = [&](const std::string& content)
 	{
 		for (size_t k = 0; k < content.length();)
 		{
-			if (column >= charactersPerLine)
-			{
-				advanceLine();
-			}
 			unsigned char c = content[k];
 			size_t utf8Len = convert_max(
 				convert::GetUtf8CharLength(c), 1);
 			utf8Len = convert_min(
 				utf8Len, content.length() - k);
+			const auto characterText = std::string_view(content).substr(k, utf8Len);
+			if (column >= charactersPerLine)
+			{
+				wrapBeforeCharacter(characterText);
+			}
 			if (result.size() <= static_cast<size_t>(pageIndex))
 			{
 				result.resize(static_cast<size_t>(pageIndex) + 1);
 			}
 			TalkChar character;
 			character.color = col;
-			character.s = content.substr(k, utf8Len);
+			character.s = characterText;
 			character.column = column;
 			character.row = row;
 			result[static_cast<size_t>(pageIndex)].talkChar.push_back(

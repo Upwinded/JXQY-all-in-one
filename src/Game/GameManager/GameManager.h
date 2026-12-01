@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 #include "SaveFileManager.h"
+#include "WorldViewport.h"
 #include "WorldInteractionResolver.h"
 #include "../../Input/TouchControlsRecoveryGesture.h"
 #include "../../Input/TouchControlsVisibilityPolicy.h"
@@ -198,6 +199,11 @@ public:
 
 	Point getMousePoint();
 	Point getMousePoint(int x, int y);
+	PointEx screenToWorldCanvas(PointEx point) const;
+	PointEx worldCanvasToScreen(PointEx point) const;
+	Point worldCanvasToTile(PointEx point) const;
+	bool isWorldPointerReady() const;
+	Point worldViewportSize() const;
 	virtual void onWindowResize(int width, int height) override;
 	void loadMap(const std::string & fileName);
 	void loadNPC(const std::string & fileName);
@@ -365,9 +371,20 @@ private:
 	_shared_image worldColorCanvas;
 	_image worldColorOriginalTarget = nullptr;
 	bool drawingWorldColor = false;
+	WorldViewport worldViewport;
+	Point presentedWorldCameraPosition = {};
+	PointEx presentedWorldCameraOffset = {};
+	int lastRequestedWorldZoom = 100;
+	bool worldZoomUnavailable = false;
+	bool worldFrameReady = true;
+	int requestedWorldZoom() const;
+	bool beginWorldComposition(const WorldViewport& viewport);
+	bool finishWorldComposition(const WorldViewport& viewport, bool completed);
+	void publishWorldFrame();
 	virtual bool onBeginDrawComposition() override;
 	virtual bool shouldDrawChildAfterComposition(const PElement& child) const override;
 	virtual void onEndDrawComposition(bool completed) override;
+	void onDrawEnd() override;
 	virtual void onDraw();
 	virtual bool onInitial();
 	virtual void onRun();

@@ -191,8 +191,7 @@ void Camera::clampToMapBounds()
 		return;
 	}
 
-	int w, h;
-	engine->getWindowSize(w, h);
+	const Point viewportSize = gm->worldViewportSize();
 
 	auto clampInt = [](int value, int minValue, int maxValue) {
 		if (value < minValue)
@@ -208,11 +207,12 @@ void Camera::clampToMapBounds()
 
 	PointEx cameraWorldPosition = Map::getTilePositionEx(position, { 0, 0 }, { 0, 0 }, { 0, 0 }) + offset;
 
-	cameraWorldPosition.y = clampVerticalWorldPosition(cameraWorldPosition.y, maph, h);
+	cameraWorldPosition.y = clampVerticalWorldPosition(cameraWorldPosition.y, maph, viewportSize.y);
 	position.y = clampInt((int)round(cameraWorldPosition.y / ((float)TILE_HEIGHT / 2.0f)), 0, maph > 0 ? maph - 1 : 0);
 	offset.y = cameraWorldPosition.y - (float)position.y * ((float)TILE_HEIGHT / 2.0f);
 
-	cameraWorldPosition.x = clampHorizontalWorldPosition(cameraWorldPosition.x, mapw, maph, w);
+	cameraWorldPosition.x = clampHorizontalWorldPosition(cameraWorldPosition.x, mapw, maph, viewportSize.x,
+		gm->map->data->leftEmptyColumns, gm->map->data->rightEmptyColumns);
 	int line = std::abs(position.y) % 2;
 	if (line == 0)
 	{
@@ -401,6 +401,11 @@ void Camera::onWindowResize(int width, int height)
 
 	// A resize can be dispatched while a nested system menu has paused gameplay,
 	// so the regular update loop cannot be relied on to apply the new map bounds.
+	reclampForViewportChange();
+}
+
+void Camera::reclampForViewportChange()
+{
 	clearVibrationOffset();
 	if (followPlayer)
 	{
@@ -411,7 +416,6 @@ void Camera::onWindowResize(int width, int height)
 		clampToMapBounds();
 	}
 
-	// Resizing the viewport is not camera movement. Avoid shifting weather
-	// particles by the potentially large boundary correction on the next frame.
+	// Keep viewport boundary correction out of the weather camera delta.
 	differencePosition = { 0.0, 0.0 };
 }

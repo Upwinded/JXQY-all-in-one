@@ -54,6 +54,7 @@ void PartnerEquipMenu::init()
 			{
 				item[i]->dragIndex = -1;
 				item[i]->dragType = dtGoods;
+				item[i]->applyDefaultImageCentering();
 				item[i]->canDrag = false;
 				item[i]->canDrop = item[i]->canShowHint = true;
 			}
@@ -515,7 +516,7 @@ void PartnerEquipMenu::makeItem(std::shared_ptr<Item>& slotItem, const Rect& ite
 	slotItem->canShowHint = true;
 	slotItem->fontSize = 14;
 	slotItem->drawSlot = gm != nullptr && gm->global.feature.qingyuUi;
-	slotItem->centerImage = slotItem->drawSlot;
+	slotItem->applyDefaultImageCentering();
 	addChild(slotItem);
 }
 

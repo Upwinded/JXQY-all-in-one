@@ -180,6 +180,7 @@ void PracticeMenu::init()
 	{
 		magic->dragIndex = gm->magicManager.practiceIndex();
 		magic->dragType = dtMagic;
+		magic->applyDefaultImageCentering();
 		magic->canShowHint = true;
 	}
 

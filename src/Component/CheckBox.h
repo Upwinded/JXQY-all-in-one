@@ -12,8 +12,10 @@ public:
 	bool checked = false;
 
 	virtual void initFromIni(INIReader & ini);
+	void enableStretchByDefault();
 
 private:
+	bool hasStretchSetting = false;
 	Label textLabel;
 	virtual void onDraw();
 	virtual void onClick();

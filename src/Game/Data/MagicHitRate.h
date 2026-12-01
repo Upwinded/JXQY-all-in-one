@@ -1,6 +1,63 @@
 #pragma once
 
 #include <algorithm>
+#include <limits>
+
+enum class OrdinaryMagicDamageRules
+{
+	Shared,
+	Sword2,
+	MoonShadow,
+	NewSword
+};
+
+inline bool usesLevelBasedMagicDamageRules(OrdinaryMagicDamageRules rules)
+{
+	return rules == OrdinaryMagicDamageRules::MoonShadow || rules == OrdinaryMagicDamageRules::NewSword;
+}
+
+inline int magicPoisonDamagePerTick(OrdinaryMagicDamageRules rules, int targetLevel)
+{
+	if (rules == OrdinaryMagicDamageRules::NewSword)
+	{
+		return targetLevel < 16 ? 3 : 5;
+	}
+	return 10;
+}
+
+inline bool isSword2MagicDamageEvaded(int attackerEvade, int targetEvade, int roll)
+{
+	return roll <= static_cast<long long>(targetEvade) - attackerEvade;
+}
+
+inline bool isSword2MagicHurtRoll(int targetEvade, int roll)
+{
+	return roll >= static_cast<long long>(targetEvade) + 50;
+}
+
+inline bool isSword2MagicStatusHit(int targetEvade, int magicLevel, int roll)
+{
+	return roll > static_cast<long long>(targetEvade) - 10LL * magicLevel;
+}
+
+inline bool isMoonShadowAndNewSwordMagicDamageHit(
+	int attackerEvade, int attackerLevel, int targetEvade, int targetLevel, int roll)
+{
+	const long long evadeDifference = static_cast<long long>(attackerEvade) - targetEvade;
+	const long long levels = static_cast<long long>(attackerLevel) + targetLevel;
+	return roll < std::max(30LL, 60 + 2 * evadeDifference - levels / 5);
+}
+
+inline int moonShadowAndNewSwordHurtRollMaximum(int targetEvade)
+{
+	return static_cast<int>(std::clamp(static_cast<long long>(targetEvade) + 50,
+		0LL, static_cast<long long>(std::numeric_limits<int>::max())));
+}
+
+inline bool isMoonShadowAndNewSwordMagicHurtRoll(int evadeRoll, int chanceRoll)
+{
+	return evadeRoll <= chanceRoll;
+}
 
 // Damage evasion stays within 5..70 percent on the shared ratio curve.
 inline int calculateMagicDamageHitPercent(int attackerEvade, int targetEvade)

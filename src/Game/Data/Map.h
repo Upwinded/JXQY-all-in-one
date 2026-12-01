@@ -137,6 +137,7 @@ public:
 
 	static Point getElementPosition(Point pos, Point cenTile, Point cenScreen, PointEx cenTileOffset);
 	static Point getMousePosition(Point mouse, Point cenTile, Point cenScreen, PointEx cenTileOffset);
+	static Point getMousePositionEx(PointEx mouse, Point cenTile, Point cenScreen, PointEx cenTileOffset);
 	static Point getTilePosition(Point tile, Point cenTile, Point cenScreen = { 0, 0 }, PointEx cenTileOffset = { 0, 0 });
 	static PointEx getTilePositionEx(Point tile, Point cenTile, Point cenScreen = { 0, 0 }, PointEx cenTileOffset = { 0, 0 });
 	static Point getTileCenter(Point tile, Point cenTile, Point cenScreen, PointEx offset);

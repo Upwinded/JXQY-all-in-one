@@ -1,5 +1,6 @@
 #pragma once
 #include "../../Component/Component.h"
+#include <array>
 
 #define SKILL_PANEL_NONE -1
 #define SKILL_PANEL_ATTACK 5
@@ -12,6 +13,8 @@
 #define SKILL_PANEL_SKILL5 4
 #define SKILL_PANEL_JUMP 7
 #define SKILL_PANEL_MINIMAP 8
+#define SKILL_PANEL_MEDICINE_FIRST 9
+#define SKILL_PANEL_MEDICINE_COUNT 3
 
 #define SKILL_PANEL_FAST_SELECT 20
 #define FASTBTN_COUNT 4
@@ -26,9 +29,11 @@ public:
 	SkillsPanel();
 	virtual ~SkillsPanel();
 	void resetInput();
+	void updateMedicineButton(int index, const std::shared_ptr<Item>& item, UTime remainingCooldown, UTime cooldownDuration);
 
 	std::shared_ptr<RoundButton> attackBtn = nullptr;
 	std::shared_ptr<RoundButton> sitBtn = nullptr;
+	std::array<std::shared_ptr<RoundButton>, SKILL_PANEL_MEDICINE_COUNT> medicineBtn{};
 	std::shared_ptr<DragRoundButton> skillBtn[SKILL_PANEL_SKILL_COUNT];
 	std::shared_ptr<TextButton> fastBtn[FASTBTN_COUNT] = { nullptr, nullptr, nullptr, nullptr };
 	std::shared_ptr<DragRoundButton> rightJumpBtn = nullptr;

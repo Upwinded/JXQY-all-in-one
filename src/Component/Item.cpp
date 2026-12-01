@@ -34,7 +34,6 @@ Item::~Item()
 void Item::initFromIni(INIReader & ini)
 {
 	freeResource();
-	centerImage = false;
 
 	rect.x = ini.GetInteger("Init", "Left", rect.x);
 	rect.y = ini.GetInteger("Init", "Top", rect.y);
@@ -44,7 +43,8 @@ void Item::initFromIni(INIReader & ini)
 	fontSize = ini.GetInteger("Init", "Font", fontSize);
 	stretch = ini.GetBoolean("Init", "Stretch", stretch);
 	keepAspect = ini.GetBoolean("Init", "KeepAspect", keepAspect);
-	centerImage = ini.GetBoolean("Init", "CenterImage", centerImage);
+	centerImageConfigured = ini.HasKey("Init", "CenterImage");
+	centerImage = ini.GetBoolean("Init", "CenterImage", false);
 	drawSlot = ini.GetBoolean("Init", "DrawSlot", false);
 	frameIndex = ini.GetInteger("Init", "Frame", frameIndex);
 	std::string impName = ini.Get("Init", "Image", "");
@@ -56,6 +56,14 @@ void Item::initFromIni(INIReader & ini)
 	backImage[0] = loadRes(ini.Get("Init", "BackImage1", ""));
 	backImage[1] = loadRes(ini.Get("Init", "BackImage2", ""));
 	color = ini.GetColor("Init", "Color", color);
+}
+
+void Item::applyDefaultImageCentering()
+{
+	if (!centerImageConfigured)
+	{
+		centerImage = true;
+	}
 }
 
 void Item::setStr(const std::string & s)
@@ -78,10 +86,22 @@ void Item::resetHint()
 	moveInTime = getTime();
 }
 
+void Item::setGoodsCooldown(float fraction, const std::string& seconds)
+{
+	cooldownFraction = fraction;
+	if (goodsCooldownSeconds != seconds)
+	{
+		goodsCooldownSeconds = seconds;
+		goodsCountdownImage = nullptr;
+	}
+}
+
 void Item::freeResource()
 {
 	transferSelected = false;
 	cooldownFraction = 0.0f;
+	goodsCooldownSeconds.clear();
+	goodsCountdownImage = nullptr;
 	impImage = nullptr;
 	backImage[0] = nullptr;
 	backImage[1] = nullptr;
@@ -221,7 +241,11 @@ void Item::onDraw()
 	}
 
 	drawItemImage(rect.x, rect.y);
-	if (cooldownFraction > 0.0f)
+	if (!goodsCooldownSeconds.empty())
+	{
+		drawGoodsCooldown();
+	}
+	else if (cooldownFraction > 0.0f)
 	{
 		drawCooldown(rect);
 	}
@@ -273,20 +297,67 @@ void Item::onDraw()
 	}
 }
 
+void Item::drawGoodsCooldown()
+{
+	const int countdownFont = std::min(fontSize, std::max(1, rect.h / 3));
+	if (goodsCountdownImage == nullptr || countdownFont != goodsCountdownFont)
+	{
+		goodsCountdownImage = engine->createText(goodsCooldownSeconds, countdownFont, 0xFFFFFFFF);
+		goodsCountdownFont = countdownFont;
+	}
+	drawCooldown(rect, cooldownFraction, goodsCountdownImage);
+	drawCooldownQuantity();
+}
+
+void Item::drawCooldownQuantity()
+{
+	if (str.empty() || rect.w < 4 || rect.h < 6)
+	{
+		return;
+	}
+	if (strImage == nullptr)
+	{
+		strImage = engine->createText(str, fontSize, color);
+	}
+	int width = 0, height = 0;
+	if (!engine->getImageSize(strImage, width, height) || width <= 0 || height <= 0)
+	{
+		return;
+	}
+	const double scale = std::min({ 1.0, static_cast<double>(rect.w - 4) / width,
+		static_cast<double>(rect.h / 3) / height });
+	width = std::max(1, static_cast<int>(width * scale));
+	height = std::max(1, static_cast<int>(height * scale));
+	Rect quantityRect{ rect.x + rect.w - width - 2, rect.y + rect.h - height - 1, width, height };
+	const unsigned int brightness = ((color >> 16) & 255) * 3 + ((color >> 8) & 255) * 6 + (color & 255);
+	const uint8_t background = brightness >= 1280 ? 0 : 245;
+	engine->fillRect(quantityRect.x - 1, quantityRect.y, width + 2, height, background, background, background, 230);
+	engine->drawImage(strImage, nullptr, &quantityRect);
+}
+
 void Item::drawCooldown(const Rect& destination)
 {
 	if (cooldownFraction <= 0.0f || destination.w <= 0 || destination.h <= 0)
 	{
 		return;
 	}
-	const int height = static_cast<int>(std::ceil(destination.h * std::min(1.0f, cooldownFraction)));
-	engine->fillRect(destination.x, destination.y + destination.h - height, destination.w, height, 0, 0, 0, 170);
 	if (strImage == nullptr && !str.empty())
 	{
 		strImage = engine->createText(str, fontSize, color);
 	}
+	drawCooldown(destination, cooldownFraction, strImage);
+}
+
+void Item::drawCooldown(const Rect& destination, float fraction, const _shared_image& countdownImage) const
+{
+	if (fraction <= 0.0f || destination.w <= 0 || destination.h <= 0)
+	{
+		return;
+	}
+	const int height = static_cast<int>(std::ceil(destination.h * std::min(1.0f, fraction)));
+	engine->fillRect(destination.x, destination.y + destination.h - height, destination.w, height, 0, 0, 0, 170);
 	int width = 0, textHeight = 0;
-	engine->getImageSize(strImage, width, textHeight);
+	engine->getImageSize(countdownImage, width, textHeight);
 	if (width > 0 && textHeight > 0)
 	{
 		const double scale = std::min({ 1.0, static_cast<double>(destination.w) / width,
@@ -296,7 +367,7 @@ void Item::drawCooldown(const Rect& destination)
 		Rect textRect{ destination.x + (destination.w - width) / 2,
 			destination.y + (destination.h - textHeight) / 2, width, textHeight };
 		engine->fillRect(textRect.x, textRect.y, width, textHeight, 0, 0, 0, 170);
-		engine->drawImage(strImage, nullptr, &textRect);
+		engine->drawImage(countdownImage, nullptr, &textRect);
 	}
 }
 

@@ -1608,38 +1608,17 @@ std::shared_ptr<GameElement> findCurrentScriptSoundSource(GameManager* gameManag
 	return nullptr;
 }
 
-bool tryGetScriptSoundPosition(GameManager* gameManager,
+void recordLastScriptSoundSource(GameManager* gameManager,
 	const std::shared_ptr<GameElement>& source,
-	float& soundX,
-	float& soundY)
+	int sourceType)
 {
-	if (gameManager == nullptr || gameManager->camera == nullptr || source == nullptr)
-	{
-		return false;
-	}
-	PointEx soundOffset = gameManager->camera->offset - source->offset;
-	Point pos = Map::getTilePosition(source->position, gameManager->camera->position, { 0, 0 }, soundOffset);
-	soundX = static_cast<float>(pos.x) * SOUND_FACTOR / static_cast<float>(TILE_WIDTH);
-	soundY = static_cast<float>(pos.y) * SOUND_FACTOR / static_cast<float>(TILE_HEIGHT);
-	return true;
-}
-
-void recordLastScriptSoundState(GameManager* gameManager,
-	const std::shared_ptr<GameElement>& source,
-	int sourceType,
-	float soundX,
-	float soundY)
-{
-	if (gameManager == nullptr)
+	if (gameManager == nullptr || source == nullptr)
 	{
 		return;
 	}
-	gameManager->lastScriptSoundHasPosition = source != nullptr ? 1 : 0;
 	gameManager->lastScriptSoundSourceType = sourceType;
-	gameManager->lastScriptSoundMapX = source != nullptr ? source->position.x : 0;
-	gameManager->lastScriptSoundMapY = source != nullptr ? source->position.y : 0;
-	gameManager->lastScriptSoundOffsetX1000 = static_cast<int>(std::lround(soundX * 1000.0f));
-	gameManager->lastScriptSoundOffsetY1000 = static_cast<int>(std::lround(soundY * 1000.0f));
+	gameManager->lastScriptSoundMapX = source->position.x;
+	gameManager->lastScriptSoundMapY = source->position.y;
 }
 
 std::shared_ptr<Object> findObjectScriptTarget(GameManager* gameManager, const std::string& name)
@@ -6368,16 +6347,8 @@ void ScriptAPI::playSound(const std::string& fileName)
 	{
 		int sourceType = 0;
 		auto source = findCurrentScriptSoundSource(gameManager, sourceType);
-		float soundX = 0.0f;
-		float soundY = 0.0f;
-		if (tryGetScriptSoundPosition(gameManager, source, soundX, soundY))
-		{
-			recordLastScriptSoundState(gameManager, source, sourceType, soundX, soundY);
-			engine->playSound(s, len, soundX, soundY);
-			return;
-		}
-		recordLastScriptSoundState(gameManager, nullptr, 0, 0.0f, 0.0f);
-		engine->playSound(s, len);
+		recordLastScriptSoundSource(gameManager, source, sourceType);
+		engine->playSound(s, len, 0.0f, 0.0f, engine->getSoundVolume(), /*positional=*/false);
 	}
 }
 

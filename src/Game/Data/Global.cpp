@@ -307,6 +307,8 @@ int MagicListLayout::bottomSlot(int index) const
 
 Global::Global()
 {
+	magicConquerAffinities.fill(-1);
+	magicMatchAffinities.fill(-1);
 }
 
 
@@ -328,6 +330,9 @@ void Global::applyResourceManifestFeatures(const ResourceManifest& manifest)
 {
 	scriptPlayerName = manifest.scriptPlayerName;
 	feature = GameFeatureFlags();
+	feature.sharePartnerHealingMagic = manifest.isBaseGame();
+	feature.sharePartnerDrugEffects = manifest.resolvedSharePartnerDrugEffects();
+	feature.equipmentSexRestriction = manifest.resolvedEquipmentSexRestriction();
 	minimumMagicDamage = manifest.resolvedMinimumMagicDamage();
 	magicTimingMode = manifest.magicTimingModeDefined
 		? manifest.magicTimingMode : MagicTimingMode::FixedMilliseconds;
@@ -336,10 +341,12 @@ void Global::applyResourceManifestFeatures(const ResourceManifest& manifest)
 	magicReleaseFrameRatio = manifest.magicReleaseFrameRatio;
 	magicEffectCalculationMode =
 		manifest.resolvedMagicEffectCalculationMode();
+	ordinaryMagicDamageRules = manifest.resolvedCombatDamageProfile();
 	partnerFollowRadius = manifest.resolvedPartnerFollowRadius();
 	partnerFollowRunRadius = manifest.resolvedPartnerFollowRunRadius();
 	runSpeedPixelsPerSecond = manifest.runSpeedPixelsPerSecond;
 	levelUpThresholdMode = manifest.resolvedLevelUpThresholdMode();
+	supportMagicExperienceMode = manifest.resolvedSupportMagicExperienceMode();
 	npcActionProfile = manifest.resolvedNpcActionProfile();
 	moveScreenProfile = manifest.moveScreenProfileDefined
 		? manifest.moveScreenProfile : ScriptMoveScreenProfile::CSharp;
@@ -362,7 +369,6 @@ void Global::applyResourceManifestFeatures(const ResourceManifest& manifest)
 	applyBooleanFeatureOverride(manifest, "NativeNpcAttackAtAnimationEnd", feature.nativeNpcAttackAtAnimationEnd);
 	applyBooleanFeatureOverride(manifest, "RestorePartnerAttributes", feature.partnerCharacterSystem);
 	applyBooleanFeatureOverride(manifest, "EnablePartnerCharacterSystem", feature.partnerCharacterSystem);
-	applyBooleanFeatureOverride(manifest, "SharePartnerDrugEffects", feature.sharePartnerDrugEffects);
 	applyBooleanFeatureOverride(manifest, "UseThewWhenNormalRun", feature.useThewWhenNormalRun);
 	applyBooleanFeatureOverride(manifest, "IgnoreRunDisabled", feature.ignoreRunDisabled);
 	applyBooleanFeatureOverride(manifest, "LumAsBrightness", feature.lumAsBrightness);
@@ -401,6 +407,7 @@ void Global::applyResourceManifestFeatures(const ResourceManifest& manifest)
 		"restorepartnerattributes",
 		"enablepartnercharactersystem",
 		"sharepartnerdrugeffects",
+		"equipmentsexrestriction",
 		"usethewwhennormalrun",
 		"ignorerundisabled",
 		"lumasbrightness",
@@ -444,6 +451,48 @@ void Global::applyResourceManifestFeatures(const ResourceManifest& manifest)
 		feature.equipPlayerNameImages = false;
 		feature.characterPanelImages = false;
 	}
+}
+
+void Global::loadMagicDamageAffinities()
+{
+	magicConquerAffinities.fill(-1);
+	magicMatchAffinities.fill(-1);
+	if (!usesLevelBasedMagicDamageRules(ordinaryMagicDamageRules))
+	{
+		return;
+	}
+	std::unique_ptr<char[]> data;
+	int length = 0;
+	if (!File::readFile("ini/magic/relation.ini", data, length, 64 * 1024)
+		|| data == nullptr || length <= 0)
+	{
+		return;
+	}
+	INIReader ini(data);
+	if (ini.ParseError() != 0)
+	{
+		return;
+	}
+	for (int i = 0; i < static_cast<int>(magicConquerAffinities.size()); ++i)
+	{
+		const auto key = convert::formatString("League%02d", i);
+		magicConquerAffinities[i] = static_cast<int>(ini.GetInteger("Conquer", key, -1));
+		magicMatchAffinities[i] = static_cast<int>(ini.GetInteger("Match", key, -1));
+	}
+}
+
+int Global::getMagicDamageAffinity(int magicBelong, int targetBelong) const
+{
+	const int count = static_cast<int>(magicConquerAffinities.size());
+	if (magicBelong < 0 || magicBelong >= count || targetBelong < 0 || targetBelong >= count)
+	{
+		return 0;
+	}
+	if (magicConquerAffinities[magicBelong] == targetBelong)
+	{
+		return 1;
+	}
+	return magicMatchAffinities[magicBelong] == targetBelong ? -1 : 0;
 }
 
 void Global::loadUiSettings()

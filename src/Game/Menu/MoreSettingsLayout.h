@@ -24,22 +24,27 @@ struct Row
 	const char *auxiliary;
 };
 
-inline const std::array<Row, 15> &rows()
+inline const std::array<Row, 20> &rows()
 {
-	static const std::array<Row, 15> values =
+	static const std::array<Row, 20> values =
 	{{
 		{ "music", u8"音乐音量", 0, Kind::Slider, "musicMuteButton" },
 		{ "sound", u8"音效音量", 0, Kind::Slider, "soundMuteButton" },
 		{ "alphaOption", u8"主角半透明", 0, Kind::Toggle, "" },
 		{ "themeButton", u8"界面主题", 0, Kind::Choice, "" },
+		{ "worldZoomButton", u8"游戏视距", 0, Kind::Choice, "" },
 		{ "pointMove", u8"手指点按移动", 1, Kind::Movement, "" },
 		{ "combatStanceButton", u8"主角战斗姿态", 1, Kind::Toggle, "" },
-		{ "touchControlsButton", u8"触控操作区", 1, Kind::Toggle, "" },
+		{ "touchControlsButton", u8"虚拟按键", 1, Kind::Toggle, "" },
+		{ "touchLayoutButton", u8"虚拟按键布局调整", 1, Kind::Action, "" },
 		{ "combatEnemyTargetsButton", u8"战斗中显示敌人按钮", 1, Kind::Toggle, "" },
+		{ "hideNpcQuickSelectDigitsButton", u8"NPC 名称数字", 1, Kind::Toggle, "" },
 		{ "ignoreRunDisabledButton", u8"忽略剧情禁跑", 1, Kind::Toggle, "" },
 		{ "ignoreJumpDisabledButton", u8"忽略剧情禁跳", 1, Kind::Toggle, "" },
 		{ "speed", u8"游戏速度", 2, Kind::Slider, "speedResetButton" },
 		{ "experienceMultiplierButton", u8"经验倍率", 2, Kind::Choice, "" },
+		{ "partyDamageReductionButton", u8"主角和伙伴减伤", 2, Kind::Choice, "" },
+		{ "evadeAttachedEffectsButton", u8"闪避时避开负面", 2, Kind::Toggle, "" },
 		{ "automaticSaveButton", u8"自动存档", 2, Kind::Toggle, "" },
 		{ "loadingOption", u8"动态加载", 2, Kind::Toggle, "" },
 		{ "cheatSettingsButton", u8"作弊设置", 2, Kind::Action, "" }

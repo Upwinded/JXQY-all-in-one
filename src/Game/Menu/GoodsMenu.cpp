@@ -77,6 +77,7 @@ void GoodsMenu::updateGoods(int index)
 	{
 		item[index]->impImage = nullptr;
 		item[index]->setStr("");
+		item[index]->setGoodsCooldown(0.0f, "");
 		return;
 	}
 
@@ -96,10 +97,11 @@ void GoodsMenu::updateGoodsNumber(int index)
 	{
 		return;
 	}
-	int listIndex = gm->goodsManager.storeBegin() + index + scrollbar->position * scrollbar->lineSize;
-	if (!gm->goodsManager.isStoreIndex(listIndex) || listIndex >= gm->goodsManager.listLength())
+	const int listIndex = getControllerItemIndex(index);
+	if (listIndex < 0)
 	{
 		item[index]->setStr("");
+		item[index]->setGoodsCooldown(0.0f, "");
 		return;
 	}
 	if (gm->goodsManager.goodsList[listIndex].goods != nullptr && gm->goodsManager.goodsList[listIndex].number > 0 && gm->goodsManager.goodsList[listIndex].iniFile != "")
@@ -110,6 +112,19 @@ void GoodsMenu::updateGoodsNumber(int index)
 	{
 		item[index]->setStr("");
 		gm->goodsManager.goodsList[listIndex].clear();
+	}
+	MenuResource::updateGoodsCooldown(item[index], gm->goodsManager, listIndex);
+}
+
+void GoodsMenu::onUpdate()
+{
+	if (visible && gm != nullptr)
+	{
+		for (std::size_t index = 0; index < item.size(); ++index)
+		{
+			MenuResource::updateGoodsCooldown(item[index], gm->goodsManager,
+				getControllerItemIndex(static_cast<int>(index)));
+		}
 	}
 }
 
@@ -410,6 +425,7 @@ void GoodsMenu::init()
 			break;
 		}
 		itemComponent->dragType = dtGoods;
+		itemComponent->applyDefaultImageCentering();
 		itemComponent->canShowHint = true;
 		item.push_back(itemComponent);
 	}

@@ -197,11 +197,12 @@ ChooseMenuLayoutRectangle toViewportRectangle(
 	};
 }
 
-bool canUseCompactDialogAlignedTwoChoice(
+bool tryLayoutCompactDialogAlignedTwoChoice(
 	const ChooseMenuLayoutInput& input,
 	const std::vector<ChooseMenuLayoutItem>& visibleItems,
 	int viewportWidth,
-	int viewportHeight)
+	int viewportHeight,
+	ChooseMenuLayoutOutput& output)
 {
 	if (!input.compactDialogAlignedTwoChoice
 		|| input.multipleFooter
@@ -222,16 +223,10 @@ bool canUseCompactDialogAlignedTwoChoice(
 	const ChooseMenuLayoutRectangle panelLocalBounds = {
 		0, 0, input.preferredPanel.width, input.preferredPanel.height
 	};
-	const int rowGap = std::max(0, input.rowGap);
-	const ChooseMenuLayoutRectangle secondOption = {
-		input.preferredOption.x,
-		input.preferredOption.y + input.preferredOption.height + rowGap,
-		input.preferredOption.width,
-		input.preferredOption.height
-	};
-	if (!rectangleFitsInside(input.preferredMessage, panelLocalBounds)
-		|| !rectangleFitsInside(input.preferredOption, panelLocalBounds)
-		|| !rectangleFitsInside(secondOption, panelLocalBounds))
+	ChooseMenuLayoutRectangle message = input.preferredMessage;
+	ChooseMenuLayoutRectangle option = input.preferredOption;
+	if (!rectangleFitsInside(message, panelLocalBounds)
+		|| !rectangleFitsInside(option, panelLocalBounds))
 	{
 		return false;
 	}
@@ -239,10 +234,17 @@ bool canUseCompactDialogAlignedTwoChoice(
 	int messageLineCount = 0;
 	const int messageHeight = measureWrappedTextHeight(input, input.message,
 		input.preferredMessage.width, input.messageFontSize, &messageLineCount);
-	if (!input.message.empty()
-		&& (messageLineCount != 1 || messageHeight > input.preferredMessage.height))
+	if (!input.message.empty())
 	{
-		return false;
+		if (messageLineCount != 1 || (!input.fitTextInCompactRows && messageHeight > message.height))
+		{
+			return false;
+		}
+		if (input.fitTextInCompactRows)
+		{
+			message.height = std::max(message.height, messageHeight);
+			option.y = std::max(option.y, message.bottom());
+		}
 	}
 
 	for (const ChooseMenuLayoutItem& item : visibleItems)
@@ -250,10 +252,29 @@ bool canUseCompactDialogAlignedTwoChoice(
 		int lineCount = 0;
 		const int height = measureWrappedTextHeight(input, item.text,
 			input.preferredOption.width, input.optionFontSize, &lineCount);
-		if (lineCount != 1 || height > input.preferredOption.height)
+		if (lineCount != 1 || (!input.fitTextInCompactRows && height > option.height))
 		{
 			return false;
 		}
+		option.height = std::max(option.height, height);
+	}
+	const int rowStep = option.height + std::max(0, input.rowGap);
+	ChooseMenuLayoutRectangle secondOption = option;
+	secondOption.y += rowStep;
+	if (!rectangleFitsInside(secondOption, panelLocalBounds))
+	{
+		return false;
+	}
+
+	output.panel = input.preferredPanel;
+	if (!input.message.empty())
+	{
+		output.message = toViewportRectangle(output.panel, message);
+	}
+	for (const auto& item : visibleItems)
+	{
+		output.pageItems.push_back({ item.originalIndex, item.text, toViewportRectangle(output.panel, option) });
+		option.y += rowStep;
 	}
 	return true;
 }
@@ -284,7 +305,6 @@ ChooseMenuLayoutOutput calculateChooseMenuLayout(const ChooseMenuLayoutInput& in
 	const int horizontalMargin = std::min(VIEWPORT_MARGIN, viewportWidth / 4);
 	const int verticalMargin = std::min(VIEWPORT_MARGIN, viewportHeight / 4);
 	const int maximumPanelWidth = std::max(1, viewportWidth - horizontalMargin * 2);
-	const int maximumPanelHeight = std::max(1, viewportHeight - verticalMargin * 2);
 
 	std::vector<ChooseMenuLayoutItem> visibleItems;
 	visibleItems.reserve(input.visibleItems.size());
@@ -298,27 +318,23 @@ ChooseMenuLayoutOutput calculateChooseMenuLayout(const ChooseMenuLayoutInput& in
 	output.totalVisibleItems = static_cast<int>(std::min<std::size_t>(
 		visibleItems.size(),
 		static_cast<std::size_t>(std::numeric_limits<int>::max())));
-	if (canUseCompactDialogAlignedTwoChoice(
-		input, visibleItems, viewportWidth, viewportHeight))
+	if (tryLayoutCompactDialogAlignedTwoChoice(
+		input, visibleItems, viewportWidth, viewportHeight, output))
 	{
-		output.panel = input.preferredPanel;
-		if (!input.message.empty())
-		{
-			output.message = toViewportRectangle(output.panel, input.preferredMessage);
-		}
-		const int rowGap = std::max(0, input.rowGap);
-		for (std::size_t itemIndex = 0; itemIndex < visibleItems.size(); ++itemIndex)
-		{
-			ChooseMenuLayoutRectangle optionRectangle = input.preferredOption;
-			optionRectangle.y += static_cast<int>(itemIndex)
-				* (input.preferredOption.height + rowGap);
-			output.pageItems.push_back({
-				visibleItems[itemIndex].originalIndex,
-				visibleItems[itemIndex].text,
-				toViewportRectangle(output.panel, optionRectangle)
-			});
-		}
 		return output;
+	}
+	const int lowestPanelBottom = viewportHeight - verticalMargin;
+	const int viewportPanelHeight = lowestPanelBottom - verticalMargin;
+	const int minimumBottomClearance = std::min(DESKTOP_PANEL_BOTTOM_CLEARANCE, viewportHeight / 4);
+	int panelBottom = std::min(input.preferredPanel.bottom(), viewportHeight - minimumBottomClearance);
+	int maximumPanelHeight = viewportPanelHeight;
+	if (input.panelAnchor == ChooseMenuPanelAnchor::PreferredBottom)
+	{
+		// Paginate within the space above the dialog bottom. If the template
+		// itself is cut off by the viewport, leave enough room for its base size.
+		const int baseHeight = clampInteger(input.preferredPanel.height, 1, viewportPanelHeight);
+		panelBottom = clampInteger(input.preferredPanel.bottom(), verticalMargin + baseHeight, lowestPanelBottom);
+		maximumPanelHeight = panelBottom - verticalMargin;
 	}
 	const int maximumUsefulColumnCount = visibleItems.empty()
 		? 1
@@ -466,28 +482,9 @@ ChooseMenuLayoutOutput calculateChooseMenuLayout(const ChooseMenuLayoutInput& in
 		preferredPanelCenterX - panelWidth / 2,
 		horizontalMargin,
 		viewportWidth - horizontalMargin - panelWidth);
-	int panelY = 0;
-	if (input.anchorPanelToPreferredTop)
-	{
-		panelY = clampInteger(
-			input.preferredPanel.y,
-			verticalMargin,
-			viewportHeight - verticalMargin - panelHeight);
-	}
-	else
-	{
-		const int preferredPanelBottom = input.preferredPanel.y + input.preferredPanel.height;
-		const int minimumBottomClearance = std::min(
-			DESKTOP_PANEL_BOTTOM_CLEARANCE,
-			std::max(verticalMargin, viewportHeight / 4));
-		const int anchoredPanelBottom = std::min(
-			preferredPanelBottom,
-			viewportHeight - minimumBottomClearance);
-		panelY = clampInteger(
-			anchoredPanelBottom - panelHeight,
-			verticalMargin,
-			viewportHeight - verticalMargin - panelHeight);
-	}
+	const int preferredPanelY = input.panelAnchor == ChooseMenuPanelAnchor::PreferredTop
+		? input.preferredPanel.y : panelBottom - panelHeight;
+	const int panelY = clampInteger(preferredPanelY, verticalMargin, lowestPanelBottom - panelHeight);
 	output.panel = clampRectangle({ panelX, panelY, panelWidth, panelHeight }, viewportWidth, viewportHeight);
 
 	const int visiblePortraitSize = std::min(portraitSize, headerHeight);

@@ -36,5 +36,4 @@ protected:
 	virtual void onMouseLeftDown(int x, int y);
 	virtual void onMouseLeftUp(int x, int y);
 	virtual void onClick();
-	void drawNavigationHighlight();
 };

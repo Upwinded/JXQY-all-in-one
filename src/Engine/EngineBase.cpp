@@ -1089,12 +1089,12 @@ bool EngineBase::getCursorVisible() const
 	return !softwareCursorHidden;
 }
 
-void EngineBase::drawImage(_shared_image image, SDL_Rect * src, SDL_Rect * dst)
+bool EngineBase::drawImage(_shared_image image, SDL_Rect * src, SDL_Rect * dst)
 {
 	if (image == nullptr ||
 		!canPrepareRenderFrame())
 	{
-		return;
+		return false;
 	}
 	SDL_FRect fsrc, fdst, *pfsrc = nullptr, *pfdst = nullptr;
 	
@@ -1111,7 +1111,9 @@ void EngineBase::drawImage(_shared_image image, SDL_Rect * src, SDL_Rect * dst)
 	if (!SDL_RenderTexture(renderer, image.get(), pfsrc, pfdst))
 	{
 		GameLog::write("SDL_RenderTexture Error: %s", SDL_GetError());
+		return false;
 	}
+	return true;
 }
 
 void EngineBase::drawImage(_shared_image image, SDL_Rect * rect)
@@ -1861,11 +1863,11 @@ void EngineBase::drawImage(_shared_image image, Rect * rect)
 	drawImage(image, nullptr, rect);
 }
 
-void EngineBase::drawImage(_shared_image image, Rect * src, Rect * dst)
+bool EngineBase::drawImage(_shared_image image, Rect * src, Rect * dst)
 {
 	if (image == nullptr)
 	{
-		return;
+		return false;
 	}
 	SDL_Rect s;
 	SDL_Rect d;
@@ -1887,7 +1889,7 @@ void EngineBase::drawImage(_shared_image image, Rect * src, Rect * dst)
 		d.h = dst->h;
 		pDestRect = &d;
 	}
-	drawImage(image, pSourceRect, pDestRect);
+	return drawImage(image, pSourceRect, pDestRect);
 }
 
 void EngineBase::drawImageEx(_shared_image image, Rect* src, Rect* dst, float angle, const PointEx* center)
@@ -3695,7 +3697,8 @@ void EngineBase::handleEvent()
 				int tempWidth = 0;
 				int tempHeight = 0;
 				SDL_GetWindowSize(window, &tempWidth, &tempHeight);
-				if (handleWindowSizeChanged(tempWidth, tempHeight))
+				if (handleWindowSizeChanged(tempWidth, tempHeight) ||
+					e.type == SDL_EVENT_WINDOW_SAFE_AREA_CHANGED)
 				{
 					resizeEventGenerated = true;
 					queuedResizeGeneration =
@@ -7869,6 +7872,24 @@ int EngineBase::lzoDecompress(const void * src, unsigned int srcLen, void * dst,
 		return 0;
 	}
 	return -1;
+}
+
+Rect EngineBase::getLogicalSafeArea() const
+{
+	const Rect logicalWindow{ 0, 0, width, height };
+	const SDL_Rect renderedArea{ rect.x, rect.y, rect.w, rect.h };
+	SDL_Rect safe;
+	SDL_Rect visible;
+	if (window == nullptr || rect.w <= 0 || rect.h <= 0 ||
+		!SDL_GetWindowSafeArea(window, &safe) || !SDL_GetRectIntersection(&safe, &renderedArea, &visible))
+	{
+		return logicalWindow;
+	}
+	const int left = static_cast<int>(std::ceil(static_cast<double>(visible.x - rect.x) * width / rect.w));
+	const int top = static_cast<int>(std::ceil(static_cast<double>(visible.y - rect.y) * height / rect.h));
+	const int right = static_cast<int>(std::floor(static_cast<double>(visible.x + visible.w - rect.x) * width / rect.w));
+	const int bottom = static_cast<int>(std::floor(static_cast<double>(visible.y + visible.h - rect.y) * height / rect.h));
+	return { left, top, right - left, bottom - top };
 }
 
 void EngineBase::calculateCursorReferencePosition(int inX, int inY, int* outX, int* outY)

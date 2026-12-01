@@ -18,8 +18,10 @@ constexpr int SelectionBoxLeftInset = 10;
 constexpr int SelectionBoxLaneWidth = 34;
 constexpr int SelectionBoxOuterPadding = 3;
 constexpr int DescriptionButtonWidth = 72;
-constexpr int DescriptionButtonHeight = 44;
+constexpr int DescriptionButtonHeight = 29;
 constexpr int DescriptionButtonGap = 10;
+constexpr int DescriptionButtonBottomInset = 12;
+constexpr int CenteredDescriptionRowHeight = 32;
 constexpr int OnlineOnlyBadgeWidth = 60;
 constexpr int RecentSelectionBadgeWidth = 74;
 constexpr int CardBadgeHeight = 22;
@@ -27,7 +29,12 @@ constexpr int CardBadgeFontSize = 14;
 constexpr int CardBadgeGap = 6;
 constexpr int CardBadgeTopInset = 6;
 constexpr int CardVerticalInset = 4;
-constexpr int StackedDescriptionHeight = CardBadgeTopInset + CardBadgeHeight
+constexpr int ShortTitleTopInset = 7;
+constexpr int StackedTitleTopInset = 11;
+constexpr int StackedTitleMinimumHeight = 32;
+constexpr int TitleDescriptionGap = 2;
+constexpr int StackedTitleAreaHeight = StackedTitleTopInset + TitleFontSize;
+constexpr int StackedDescriptionHeight = StackedTitleAreaHeight + TitleDescriptionGap
 	+ DescriptionButtonHeight + CardVerticalInset;
 constexpr int MinimumVisibleTitleWidth = 36;
 constexpr int MinimumTextWidth = 1;
@@ -217,7 +224,7 @@ void ResourcePackCard::updateDescriptionButtonLayout()
 	const bool canShow =
 		content.showDescriptionAction
 		&& rect.w >= requiredWidth
-		&& rect.h >= DescriptionButtonHeight;
+		&& rect.h >= CenteredDescriptionRowHeight;
 	descriptionButton->visible = canShow;
 	descriptionButton->activated = canShow;
 	if (!canShow)
@@ -231,8 +238,10 @@ void ResourcePackCard::updateDescriptionButtonLayout()
 	{
 		rect.x + rect.w - horizontalPadding - DescriptionButtonWidth,
 		rect.h >= StackedDescriptionHeight
-			? rect.y + rect.h - CardVerticalInset - DescriptionButtonHeight
-			: rect.y + (rect.h - DescriptionButtonHeight) / 2,
+			? rect.y + std::max(StackedTitleAreaHeight,
+				rect.h - DescriptionButtonBottomInset - DescriptionButtonHeight)
+			: rect.y + (rect.h - CenteredDescriptionRowHeight) / 2
+				+ CenteredDescriptionRowHeight - DescriptionButtonHeight,
 		DescriptionButtonWidth,
 		DescriptionButtonHeight
 	};
@@ -313,10 +322,23 @@ void ResourcePackCard::updateTextLayout(bool hovered, bool usingFrameImage)
 	int metadataY = lineY + titleHeight + lineGap;
 	if (showDescription)
 	{
-		lineY = rect.y + CardVerticalInset;
-		titleHeight = stackedDescription
-			? descriptionButton->rect.y - lineY - 2 : rect.h - CardVerticalInset * 2;
+		lineY = rect.y + (stackedDescription ? StackedTitleTopInset : ShortTitleTopInset);
+		if (stackedDescription)
+		{
+			const int buttonTop = descriptionButton->rect.y;
+			titleHeight = std::max(StackedTitleMinimumHeight, buttonTop - lineY - TitleDescriptionGap);
+			lineY = std::min(lineY, buttonTop - titleHeight);
+		}
+		else
+		{
+			titleHeight = rect.h - CardVerticalInset * 2;
+		}
 		metadataY = descriptionButton->rect.y + (descriptionButton->rect.h - authorVersionFontSize) / 2;
+	}
+	else
+	{
+		const int titleBottom = showAuthorVersion ? metadataY : rect.y + rect.h;
+		lineY = std::min(lineY + 1, titleBottom - titleHeight);
 	}
 
 	titleLabel->visible = true;

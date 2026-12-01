@@ -65,6 +65,7 @@ private:
 	void configureMoreSettingsFocus(const std::string& preferredFocusId);
 	void activateMoreSetting(const std::string& name);
 	void openMoreSettings();
+	void openTouchLayout();
 	void syncConfigControls();
 	bool usesManagedSettings() const
 	{

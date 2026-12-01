@@ -155,6 +155,9 @@ private:
 	virtual void onDrawEnd() override;
 	virtual void onExit();
 	virtual bool onHandleEvent(AEvent& event);
+	bool onHandleMouseWheel(AEvent& event) override;
+	bool onPointerInteractionCanceled(EventTouchID pointerId) override;
+	void onAllPointerInteractionsCanceled() override;
 	virtual bool onHandleUIAction(UIAction action) override;
 	virtual void onWindowResize(int width, int height) override;
 
@@ -171,6 +174,7 @@ private:
 	void presentPendingProgramUpdateDialog();
 	void refreshCheckUpdatesButton();
 	void refreshProgramActionButton();
+	void exitApplication();
 	void activateCheckUpdatesButton();
 	void activateProgramActionButton();
 	void refreshOnlineActionButton();
@@ -300,6 +304,10 @@ private:
 	void drawResourceInstallOverlay();
 	int layoutDetailTitle(int width);
 	void drawResourceDetails();
+	void drawInlineResourceDescription(const Rect& area, unsigned int color);
+	void updateDescriptionScrollbar(const Rect& area, int page, int pageCount);
+	bool handleResourceDescriptionTouch(AEvent& event);
+	void turnInlineResourceDescriptionPage(int offset);
 	void drawCover();
 	void drawTextLine(const std::string& text, int x, int y, int fontSize,
 		unsigned int color, int maxWidth, int minimumFontSize = 10);
@@ -337,6 +345,11 @@ private:
 		std::string releaseDate;
 		std::string runStatus;
 		std::string description;
+		std::vector<std::string> descriptionLines;
+		int descriptionWidth = 0;
+		int descriptionPage = 0;
+		int descriptionRows = 1;
+		int descriptionPageCount = 1;
 		std::string onlineVersion;
 		bool onlineAvailable = false;
 		bool onlineOnly = false;
@@ -405,9 +418,15 @@ private:
 	std::shared_ptr<FlatTextButton> saveExportButton;
 	std::shared_ptr<FlatTextButton> saveImportButton;
 	std::shared_ptr<FlatTextButton> displaySettingsButton;
-	std::array<std::shared_ptr<FlatTextButton>, 5>
+#if defined(__ANDROID__)
+	static constexpr int DisplaySettingsRowCount = 6;
+	bool pendingCloseAndroidProcessOnExit = false;
+#else
+	static constexpr int DisplaySettingsRowCount = 5;
+#endif
+	std::array<std::shared_ptr<FlatTextButton>, DisplaySettingsRowCount>
 		displaySettingsPreviousButtons;
-	std::array<std::shared_ptr<FlatTextButton>, 5>
+	std::array<std::shared_ptr<FlatTextButton>, DisplaySettingsRowCount>
 		displaySettingsNextButtons;
 	std::vector<ResourceFonts::FontChoice> fontChoices;
 	std::string pendingFontId;
@@ -416,6 +435,8 @@ private:
 	std::shared_ptr<FlatTextButton> displaySettingsClearCacheButton;
 	std::shared_ptr<FlatTextButton> displaySettingsBackButton;
 	std::shared_ptr<FlatTextButton> cheatHelpCloseButton;
+	PElement descriptionFocusArea;
+	std::shared_ptr<FlatScrollbar> descriptionScrollbar;
 	std::shared_ptr<FlatTextButton> externalResourceConfirmButton;
 	std::shared_ptr<FlatTextButton> externalResourceCancelButton;
 	std::shared_ptr<FlatTextButton> resourceInstallPrimaryButton;
@@ -443,6 +464,9 @@ private:
 	Rect detailArea = { 0, 0, 0, 0 };
 	Rect detailTitleArea = { 0, 0, 0, 0 };
 	Rect detailBodyArea = { 0, 0, 0, 0 };
+	Rect inlineDescriptionArea = {};
+	EventTouchID descriptionTouchId = TOUCH_UNTOUCHEDID;
+	Point descriptionTouchStart = {};
 	Rect coverArea = { 0, 0, 0, 0 };
 	bool wideDetailLayout = false;
 	bool compactVerticalLayout = false;

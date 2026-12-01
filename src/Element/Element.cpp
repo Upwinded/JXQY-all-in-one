@@ -1157,6 +1157,10 @@ bool Element::checkAllTouchDown(EventTouchID id, int x, int y)
 		return true;
 	}
 	bool TouchChecked = false;
+	if (!acceptsPointerContact(id))
+	{
+		return false;
+	}
 	if (activated && needEvents && visible)
 	{
 		for (auto& child : children)
@@ -1226,6 +1230,10 @@ bool Element::checkAllTouchUp(EventTouchID id, int x, int y)
 		return true;
 	}
 	bool TouchChecked = false;
+	if (!acceptsPointerContact(id))
+	{
+		return false;
+	}
 	if (activated && needEvents && visible)
 	{
 		for (auto& child : children)
@@ -1259,6 +1267,10 @@ bool Element::checkAllTouchMotion(EventTouchID id, int x, int y, bool touchCheck
 		return true;
 	}
 	bool _touchChecked = touchChecked;
+	if (!acceptsPointerContact(id))
+	{
+		return touchChecked;
+	}
 	if (activated && needEvents && visible)
 	{
 		for (auto& child : children)

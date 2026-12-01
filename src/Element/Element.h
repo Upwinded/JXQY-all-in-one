@@ -291,6 +291,7 @@ protected:
 	// consumption. Transaction owners use this to retain the original down
 	// even when the concrete control handles the raw event itself.
 	virtual void onPreviewPointerEvent(AEvent& e) { (void)e; };
+	virtual bool acceptsPointerContact(EventTouchID) const { return true; }
 	virtual bool onHandleMouseWheel(AEvent& e) { (void)e; return false; }
 	//处理事件，已处理返回true，未处理返回false，未处理的事件将继续交给其它元素进行处理
 	virtual bool onHandleEvent(AEvent & e) { return false; };

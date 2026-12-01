@@ -204,6 +204,12 @@ void Engine::getWindowSize(int& w, int& h)
 	getLogicalWindowSize(w, h);
 }
 
+Rect Engine::getLogicalSafeArea()
+{
+	ConditionalLock locker(_mutex, multiThreadedMode);
+	return EngineBase::getLogicalSafeArea();
+}
+
 void Engine::setWindowSize(int w, int h)
 {
 	LogicalResolutionPolicy::constrain(w, h);
@@ -642,11 +648,13 @@ void Engine::drawImageWithColor(_shared_image image, int x, int y, unsigned char
 	EngineBase::drawImageWithColor(image, x, y, r, g, b, angle / 3.14159265 * 180, center);
 }
 
-void Engine::drawImageWithColor(_shared_image image, Rect * src, Rect * dst, unsigned char r, unsigned char g, unsigned char b)
+bool Engine::drawImageWithColor(_shared_image image, Rect * src, Rect * dst, unsigned char r, unsigned char g, unsigned char b)
 {
-	setImageColorMode(image, r, g, b);
-	drawImage(image, src, dst);
-	setImageColorMode(image, 255, 255, 255);
+	ConditionalLock locker(_mutex, multiThreadedMode);
+	EngineBase::setImageColorMode(image, r, g, b);
+	const bool drawn = EngineBase::drawImage(image, src, dst);
+	EngineBase::setImageColorMode(image, 255, 255, 255);
+	return drawn;
 }
 
 void Engine::setImageColorMode(_shared_image image, unsigned char r, unsigned char g, unsigned char b)
@@ -1364,9 +1372,10 @@ void Engine::stopAllSounds()
 	EngineBase::stopSoundsExcept(channelBGM, channelTalk);
 }
 
-_channel Engine::playSound(const std::unique_ptr<char[]>& data, int size, float x, float y, float volume)
+_channel Engine::playSound(const std::unique_ptr<char[]>& data, int size, float x, float y,
+	float volume, bool positional)
 {
-	_music m = loadSound(data, size);
+	_music m = createMusic(data, size, false, positional);
 	if (m == nullptr)
 	{
 		return nullptr;

@@ -82,6 +82,27 @@ bool magicInfoIsUsable(const MagicInfo& info)
 		&& info.level <= MAGIC_MAX_LEVEL;
 }
 
+bool isSupportExperienceMagic(const MagicLevel& level)
+{
+	// Damaging area pulses already award experience through their hits.
+	if (level.moveKind != mmkSelf || level.rangeDamage > 0)
+	{
+		return false;
+	}
+	switch (level.specialKind)
+	{
+	case mskAddLife:
+	case mskAddThew:
+	case mskClearAbnormalState:
+	case mskAddDamageReduceShield:
+	case mskBlockDamage:
+	case mskAddShield:
+		return true;
+	default:
+		return false;
+	}
+}
+
 std::shared_ptr<Magic> loadMagicResource(
 	const std::string& magicName,
 	const char* context)
@@ -931,10 +952,10 @@ void MagicManager::addUseExperience(const std::string& magicFile, int addexp)
 	}
 }
 
-void MagicManager::addUseExperience(MagicInfo& info, int addexp)
+void MagicManager::addUseExperience(MagicInfo& info, int addexp, int maximumLevel)
 {
 	info.exp = addExperienceSaturated(info, addexp);
-	if (tryAdvanceMagicLevel(info))
+	if (tryAdvanceMagicLevel(info, maximumLevel))
 	{
 		refreshPlayerMagicAttributes();
 		if (gm != nullptr && gm->menu != nullptr && gm->menu->practiceMenu != nullptr)
@@ -1046,6 +1067,41 @@ void MagicManager::addHitExp(std::shared_ptr<Effect> e, int targetLevel)
 	else if (auto* info = findExperienceOwner({ true, currentUseMagic }))
 	{
 		addUseExperience(*info, hitExperience);
+	}
+}
+
+void MagicManager::addSupportCastExperience(const std::shared_ptr<Magic>& sourceMagic,
+	const MagicLevel& castLevel, int casterLevel)
+{
+	if (gm->global.supportMagicExperienceMode != SupportMagicExperienceMode::OnCast
+		|| !isSupportExperienceMagic(castLevel))
+	{
+		return;
+	}
+	const int experience = hitExperienceForTargetLevel(casterLevel);
+	if (experience <= 0)
+	{
+		return;
+	}
+	if (auto* learned = findExperienceOwner({ true, sourceMagic }))
+	{
+		addUseExperience(*learned, experience);
+	}
+}
+
+void MagicManager::addSupportEffectEndExperience(const Effect& effect)
+{
+	if (gm->global.supportMagicExperienceMode != SupportMagicExperienceMode::OnEffectEnd
+		|| gm->player == nullptr || effect.launcherKind != lkSelf
+		|| !isSupportExperienceMagic(effect.magic.level[effect.level]))
+	{
+		return;
+	}
+	auto* learned = findExperienceOwner(Magic::getExperienceOwner(effect.magicDispatchContext));
+	if (learned != nullptr && learned->level < MAGIC_MAX_LEVEL
+		&& learned->level <= gm->player->level / 4)
+	{
+		addUseExperience(*learned, 60 + learned->level, learned->level + 1);
 	}
 }
 

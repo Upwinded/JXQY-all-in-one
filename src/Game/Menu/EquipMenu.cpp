@@ -876,6 +876,7 @@ void EquipMenu::init()
 		if (item[i])
 		{
 			item[i]->dragType = dtGoods;
+			item[i]->applyDefaultImageCentering();
 			item[i]->dragIndex = gm->goodsManager.equipIndex(static_cast<int>(i));
 			item[i]->canShowHint = true;
 		}
@@ -892,6 +893,7 @@ void EquipMenu::init()
 			break;
 		}
 		magicItem->dragType = dtMagic;
+		magicItem->applyDefaultImageCentering();
 		magicItem->dragIndex = gm->magicManager.storeBegin() + i - 1;
 		magicItem->canDrop = true;
 		magicItem->canShowHint = true;

@@ -7,6 +7,8 @@
 #include "../../File/INIReader.h"
 #include "../../Resource/ResourceManifest.h"
 #include "AttributePoints.h"
+#include "MagicHitRate.h"
+#include <array>
 
 enum MapTime
 {
@@ -77,7 +79,9 @@ struct GameFeatureFlags
 	bool petrifyVisualEffect = true;
 	bool nativeNpcAttackAtAnimationEnd = false;
 	bool partnerCharacterSystem = false;
+	bool sharePartnerHealingMagic = false;
 	bool sharePartnerDrugEffects = false;
+	bool equipmentSexRestriction = false;
 	bool useThewWhenNormalRun = true;
 	bool ignoreRunDisabled = false;
 	bool lumAsBrightness = true;
@@ -158,6 +162,7 @@ public:
 	ActionReleaseFrameRatio magicReleaseFrameRatio{4, 5};
 	MagicEffectCalculationMode magicEffectCalculationMode =
 		MagicEffectCalculationMode::ReplaceAttack;
+	OrdinaryMagicDamageRules ordinaryMagicDamageRules = OrdinaryMagicDamageRules::Shared;
 	int partnerFollowRadius = NPC_FOLLOW_RADIUS;
 	int partnerFollowRunRadius = NPC_FOLLOW_RADIUS_RUN;
 	int runSpeedPixelsPerSecond = 0;
@@ -170,6 +175,8 @@ public:
 	std::map<int, std::string> skillTreeFiles;
 	LevelUpThresholdMode levelUpThresholdMode =
 		LevelUpThresholdMode::GreaterThanOrEqual;
+	SupportMagicExperienceMode supportMagicExperienceMode =
+		SupportMagicExperienceMode::Disabled;
 	ScriptMoveScreenProfile moveScreenProfile = ScriptMoveScreenProfile::CSharp;
 	ScriptNpcActionProfile npcActionProfile =
 		ScriptNpcActionProfile::Legacy;
@@ -188,6 +195,8 @@ public:
 
 	// 覆盖顺序：通用默认值 -> UI.Profile 布局族 -> [Features] 显式开关。
 	void applyResourceManifestFeatures(const ResourceManifest& manifest);
+	void loadMagicDamageAffinities();
+	int getMagicDamageAffinity(int magicBelong, int targetBelong) const;
 	std::string resolveScriptCharacterName(const std::string& name) const;
 	std::string resolveScriptText(const std::string& text) const;
 	int getPartnerFollowRadius() const;
@@ -197,4 +206,7 @@ public:
 	bool load();
 	bool save();
 
+private:
+	std::array<int, 14> magicConquerAffinities;
+	std::array<int, 14> magicMatchAffinities;
 };

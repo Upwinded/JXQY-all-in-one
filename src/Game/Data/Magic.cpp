@@ -72,6 +72,13 @@ bool isPlayerCaster(const std::shared_ptr<NPC>& caster)
 	return caster != nullptr && caster->kind == nkPlayer;
 }
 
+bool isPartyHealingMagic(const MagicLevel& level)
+{
+	return gm != nullptr && gm->global.feature.sharePartnerHealingMagic
+		&& level.moveKind == mmkSelf && level.specialKind == mskAddLife
+		&& level.effect >= 0;
+}
+
 UTime readNonNegativeTime(const INIReader& ini, const std::string& section, const std::string& name, UTime defaultValue)
 {
 	long value = ini.GetInteger(section, name, static_cast<long>(defaultValue));
@@ -399,7 +406,8 @@ bool Magic::supportsFriendlyTarget(int effectLevel) const
 	return effectLevel >= 1 && effectLevel <= MAGIC_MAX_LEVEL
 		&& level[effectLevel].moveKind == mmkSelf
 		&& level[effectLevel].specialKind >= mskAddLife
-		&& level[effectLevel].specialKind <= mskChangeFlyIni;
+		&& level[effectLevel].specialKind <= mskChangeFlyIni
+		&& !isPartyHealingMagic(level[effectLevel]);
 }
 
 bool Magic::isValidFriendlyTarget(const std::shared_ptr<NPC>& target)
@@ -1779,8 +1787,19 @@ std::vector<std::shared_ptr<Effect>> Magic::addEffect(
 			recipientAmount = getPrimaryDamageForMagic(srcMagic, recipient, lvl, 0) + levelInfo.effectExt;
 			recipientAmount = applyCasterMagicEffectBonus(user, *srcMagic, recipientAmount);
 		}
-		return finish(addSelfEffect(srcMagic, recipient, from, to, lvl, recipientAmount, evade,
-			launcher, srcMagic->level[lvl].specialKind));
+		auto effects = addSelfEffect(srcMagic, recipient, from, to, lvl, recipientAmount, evade,
+			launcher, levelInfo.specialKind);
+		if (recipientAmount > 0 && !effects.empty() && isPartyHealingMagic(levelInfo) && user == gm->player)
+		{
+			for (const auto& partner : gm->partnerManager.findPartnersFromNPCManager())
+			{
+				if (partner->isLivingPartner() && !partner->isHiddenByCarryMagic())
+				{
+					partner->addLife(recipientAmount);
+				}
+			}
+		}
+		return finish(std::move(effects));
 		break;
 	}
 	case mmkTimeStop:

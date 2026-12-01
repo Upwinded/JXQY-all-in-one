@@ -99,7 +99,7 @@ bool GambleMenu::loadResourceLayout()
 
 	initFromIniFileName(gambleUiFile("window.ini"));
 
-	auto addImage = [this](const std::string& fileName) -> std::shared_ptr<ImageContainer>
+	auto addImage = [this](const std::string& fileName, unsigned char priority = epImage) -> std::shared_ptr<ImageContainer>
 	{
 		std::string path = gambleUiFile(fileName);
 		if (!File::fileExist(path))
@@ -108,6 +108,7 @@ bool GambleMenu::loadResourceLayout()
 		}
 		auto component = std::make_shared<ImageContainer>();
 		component->initFromIniFileName(path);
+		component->setPriority(priority);
 		addChild(component);
 		return component;
 	};
@@ -167,9 +168,11 @@ bool GambleMenu::loadResourceLayout()
 	resourceDiceImage[2] = addImage("dice3.ini");
 	resourceGoldImage = addImage("gold.ini");
 	resourceMessageBox = addImage("message.ini");
-	resourcePlayerFace = addImage("playerface.ini");
-	resourceBossFace = addImage("bossface.ini");
-	resourceLuFace = addImage("luface.ini");
+	// Both the closed board and the reveal artwork can overlap the portraits.
+	constexpr unsigned char portraitPriority = epImage - 1;
+	resourcePlayerFace = addImage("playerface.ini", portraitPriority);
+	resourceBossFace = addImage("bossface.ini", portraitPriority);
+	resourceLuFace = addImage("luface.ini", portraitPriority);
 
 	resourceChipInButton = addButton("chipin.ini");
 	resourceLeaveButton = addButton("quit.ini");

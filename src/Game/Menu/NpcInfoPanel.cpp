@@ -4,6 +4,7 @@
 #include "../GameManager/GameManager.h"
 #include "../GameManager/GameController.h"
 #include "../../File/INIReader.h"
+#include <cmath>
 
 NpcInfoPanel::NpcInfoPanel()
 {
@@ -51,9 +52,8 @@ void NpcInfoPanel::onDraw()
 		return;
 	}
 
-	bool isBattle = (selectedNPC->kind == nkBattle);
-	bool isPartnerCombat = (selectedNPC->kind == nkPartner && gm->global.data.PartnerCombat);
-	if (friendlyTarget == nullptr && !isBattle && !isPartnerCombat)
+	if (friendlyTarget == nullptr && !NPC::shouldDrawLifeBarKindRelation(
+		selectedNPC->kind, selectedNPC->relation, gm->global.data.PartnerCombat))
 	{
 		return;
 	}
@@ -66,9 +66,12 @@ void NpcInfoPanel::onDraw()
 	drawLifeBar(selectedNPC, screenCenterX, topY);
 	if (friendlyTarget != nullptr)
 	{
-		const auto position = friendlyTarget->getScreenPosition(gm->camera->position, gm->camera->offset);
-		engine->fillRect(position.x - 10, position.y - 1, 20, 2, 80, 255, 100, 230);
-		engine->fillRect(position.x - 1, position.y - 6, 2, 12, 80, 255, 100, 230);
+		const Point anchor = friendlyTarget->getScreenPosition(gm->camera->position, gm->camera->offset);
+		const PointEx screen = gm->worldCanvasToScreen({ static_cast<float>(anchor.x), static_cast<float>(anchor.y) });
+		const int x = static_cast<int>(std::lround(screen.x));
+		const int y = static_cast<int>(std::lround(screen.y));
+		engine->fillRect(x - 10, y - 1, 20, 2, 80, 255, 100, 230);
+		engine->fillRect(x - 1, y - 6, 2, 12, 80, 255, 100, 230);
 	}
 }
 

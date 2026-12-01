@@ -142,7 +142,8 @@ bool validateGoodsUserRestriction(std::shared_ptr<Goods> goods, std::shared_ptr<
 		}
 		return false;
 	}
-	if (equipmentUse && goods->sex > 0 && user != nullptr
+	if (equipmentUse && gm != nullptr && gm->global.feature.equipmentSexRestriction
+		&& goods->sex > 0 && user != nullptr
 		&& (user->sex == 0 ? 1 : user->sex) != goods->sex)
 	{
 		if (message != nullptr)

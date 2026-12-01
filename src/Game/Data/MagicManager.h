@@ -44,6 +44,8 @@ public:
 	bool addPracticeExperienceToNextLevel();
 	void addUseExp(std::shared_ptr<Effect> e, int addexp);
 	void addHitExp(std::shared_ptr<Effect> e, int targetLevel);
+	void addSupportCastExperience(const std::shared_ptr<Magic>& sourceMagic, const MagicLevel& castLevel, int casterLevel);
+	void addSupportEffectEndExperience(const Effect& effect);
 	void saveExperienceOwner(INIReader& ini, const std::string& section, const MagicExperienceOwner& owner);
 	MagicExperienceOwner loadExperienceOwner(const INIReader& ini, const std::string& section);
 	void addKillExp(std::shared_ptr<Effect> e, double scaledAutomaticExperience);
@@ -109,7 +111,7 @@ private:
 	std::vector<MagicInfo>& primaryMagicList();
 	const std::vector<MagicInfo>& primaryMagicList() const;
 	void addUseExperience(const std::string& magicFile, int addexp);
-	void addUseExperience(MagicInfo& info, int addexp);
+	void addUseExperience(MagicInfo& info, int addexp, int maximumLevel = MAGIC_MAX_LEVEL);
 	MagicInfo* findExperienceOwner(const MagicExperienceOwner& owner,
 		std::string* listKey = nullptr, int* slot = nullptr);
 	bool tryAdvanceMagicLevel(MagicInfo& info, int maximumLevel = MAGIC_MAX_LEVEL);

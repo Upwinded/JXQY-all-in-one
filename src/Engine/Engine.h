@@ -76,6 +76,7 @@ public:
 	void destroyEngine();
 	//获取窗口尺寸
 	void getWindowSize(int& w, int& h);
+	Rect getLogicalSafeArea();
 	//设置窗口尺寸
 	void setWindowSize(int w, int h);
 	//获取是否全屏
@@ -148,7 +149,7 @@ public:
 	void drawImageWithAlpha(_shared_image image, int x, int y, unsigned char alpha, float angle = 0.0f, const PointEx* center = nullptr);
 	void drawImageWithAlpha(_shared_image image, Rect *src, Rect * dst, unsigned char alpha);
 	void drawImageWithColor(_shared_image image, int x, int y, unsigned char r, unsigned char g, unsigned char b, float angle = 0.0f, const PointEx* center = nullptr);
-	void drawImageWithColor(_shared_image image, Rect* src, Rect* dst, unsigned char r, unsigned char g, unsigned char b);
+	bool drawImageWithColor(_shared_image image, Rect* src, Rect* dst, unsigned char r, unsigned char g, unsigned char b);
 	void setImageColorMode(_shared_image image, unsigned char r, unsigned char g, unsigned char b);
 	void setImageAlpha(_shared_image image, unsigned char a);
 	void drawImageWithBlendAlpha(_shared_image image, int x, int y, unsigned char alpha, SDL_BlendMode blendMode, float angle = 0.0f, const PointEx* center = nullptr);
@@ -321,7 +322,8 @@ public:
 	void stopAllSounds();
 
 	//播放结束自动释放
-	_channel playSound(const std::unique_ptr<char[]>& data, int size, float x = 0.0f, float y = 0.0f, float volume = -1.0f);
+	_channel playSound(const std::unique_ptr<char[]>& data, int size, float x = 0.0f, float y = 0.0f,
+		float volume = -1.0f, bool positional = true);
 //	_channel playSound(char * data, int size, float x = 0.0f, float y = 0.0f, float volume = -1.0f);
 	//按照背景音乐的默认设置来读取和播放声音
 	_music loadBGM(const std::unique_ptr<char[]>& data, int size);

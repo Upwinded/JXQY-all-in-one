@@ -632,6 +632,7 @@ void MagicMenu::init()
 			break;
 		}
 		itemComponent->dragType = dtMagic;
+		itemComponent->applyDefaultImageCentering();
 		itemComponent->canShowHint = true;
 		item.push_back(itemComponent);
 	}

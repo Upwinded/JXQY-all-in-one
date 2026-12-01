@@ -5,6 +5,164 @@
 #include "../../File/File.h"
 #include "../../Engine/LogicalResolutionPolicy.h"
 
+#include <cmath>
+#include <sstream>
+
+namespace
+{
+constexpr int TouchLayoutVersion = 2;
+constexpr long MaximumTouchLayoutUnits = 100000;
+constexpr const char* TouchLayoutSection = "TouchLayout";
+#if defined(__MOBILE__)
+constexpr bool DefaultShowVirtualButtons = true;
+#else
+constexpr bool DefaultShowVirtualButtons = false;
+#endif
+
+void loadSkillSlots(const std::string& text, std::size_t minimum, std::array<int, MAGIC_TOOLBAR_COUNT>& slots)
+{
+	std::istringstream values(text);
+	std::array<int, MAGIC_TOOLBAR_COUNT> selected{};
+	std::array<bool, MAGIC_TOOLBAR_COUNT> used{};
+	std::size_t index = 0;
+	while (true)
+	{
+		int slot = 0;
+		if (!(values >> slot) || slot < 1 || slot > MAGIC_TOOLBAR_COUNT || used[slot - 1])
+		{
+			return;
+		}
+		selected[index++] = slot - 1;
+		used[slot - 1] = true;
+		if ((values >> std::ws).eof())
+		{
+			break;
+		}
+		if (index == selected.size() || values.get() != ',')
+		{
+			return;
+		}
+	}
+	if (index < minimum)
+	{
+		return;
+	}
+	for (std::size_t slot = 0; slot < used.size(); ++slot)
+	{
+		if (!used[slot])
+		{
+			selected[index++] = static_cast<int>(slot);
+		}
+	}
+	slots = selected;
+}
+
+std::string skillSlotsText(const std::array<int, MAGIC_TOOLBAR_COUNT>& slots)
+{
+	std::ostringstream values;
+	for (std::size_t index = 0; index < slots.size(); ++index)
+	{
+		if (index > 0)
+		{
+			values << ',';
+		}
+		values << slots[index] + 1;
+	}
+	return values.str();
+}
+
+TouchLayout::Settings loadTouchLayout(const INIReader& ini)
+{
+	TouchLayout::Settings settings;
+	const long version = ini.GetInteger(TouchLayoutSection, "Version", 0);
+	if (version != 1 && version != TouchLayoutVersion)
+	{
+		return settings;
+	}
+	if (version == 1)
+	{
+		if (ini.Get(TouchLayoutSection, "Preset", "") == "Compact")
+		{
+			settings.skillCount = 3;
+			loadSkillSlots(ini.Get(TouchLayoutSection, "VisibleSkillSlots", ""), 3, settings.skillSlots);
+			settings.medicineCount = ini.GetBoolean(TouchLayoutSection, "MedicineEnabled", false) ? 1 : 0;
+		}
+	}
+	else
+	{
+		const long skillCount = ini.GetInteger(TouchLayoutSection, "SkillCount", settings.skillCount);
+		if (skillCount >= 3 && skillCount <= static_cast<long>(settings.skillSlots.size()))
+		{
+			settings.skillCount = static_cast<int>(skillCount);
+		}
+		const long medicineCount = ini.GetInteger(TouchLayoutSection, "MedicineCount", settings.medicineCount);
+		if (medicineCount >= 0 && medicineCount <= GOODS_TOOLBAR_COUNT)
+		{
+			settings.medicineCount = static_cast<int>(medicineCount);
+		}
+		loadSkillSlots(ini.Get(TouchLayoutSection, "SkillSlots", ""), settings.skillCount, settings.skillSlots);
+	}
+
+	for (std::size_t index = 0; index < settings.overrides.size(); ++index)
+	{
+		const auto control = static_cast<TouchLayout::Control>(index);
+		const std::string section = std::string(TouchLayoutSection) + "." + TouchLayout::controlName(control);
+		const auto anchor = ini.Get(section, "Anchor", "");
+		const long x = ini.GetInteger(section, "InsetX", -1);
+		const long y = ini.GetInteger(section, "InsetY", -1);
+		const long diameter = ini.GetInteger(section, "Diameter", 0);
+		const long maximumSize = control == TouchLayout::Control::FastInteractions
+			? MaximumTouchLayoutUnits : TouchLayout::CoordinateUnit;
+		if ((anchor == "BottomLeft" || anchor == "BottomRight")
+			&& x >= 0 && x <= MaximumTouchLayoutUnits
+			&& y >= 0 && y <= MaximumTouchLayoutUnits
+			&& diameter > 0 && diameter <= maximumSize)
+		{
+			settings.overrides[index] = TouchLayout::Placement{
+				anchor == "BottomLeft" ? TouchLayout::Anchor::BottomLeft : TouchLayout::Anchor::BottomRight,
+				static_cast<int>(x), static_cast<int>(y), static_cast<int>(diameter)
+			};
+		}
+	}
+	return settings;
+}
+
+void saveTouchLayout(INIReader& ini, const TouchLayout::Settings& settings)
+{
+	ini.SetInteger(TouchLayoutSection, "Version", TouchLayoutVersion);
+	ini.SetInteger(TouchLayoutSection, "SkillCount", settings.skillCount);
+	ini.Set(TouchLayoutSection, "SkillSlots", skillSlotsText(settings.skillSlots));
+	ini.SetInteger(TouchLayoutSection, "MedicineCount", settings.medicineCount);
+	for (const char* key : { "Preset", "VisibleSkillSlots", "MedicineEnabled", "MedicineSlot", "MedicineSlots" })
+	{
+		ini.Remove(TouchLayoutSection, key);
+	}
+	for (const char* key : { "Anchor", "InsetX", "InsetY", "Diameter" })
+	{
+		ini.Remove("TouchLayout.medicineBtn", key);
+	}
+	for (std::size_t index = 0; index < settings.overrides.size(); ++index)
+	{
+		const std::string section = std::string(TouchLayoutSection) + "."
+			+ TouchLayout::controlName(static_cast<TouchLayout::Control>(index));
+		if (const auto& placement = settings.overrides[index])
+		{
+			ini.Set(section, "Anchor", placement->anchor == TouchLayout::Anchor::BottomLeft ? "BottomLeft" : "BottomRight");
+			ini.SetInteger(section, "InsetX", placement->insetX);
+			ini.SetInteger(section, "InsetY", placement->insetY);
+			ini.SetInteger(section, "Diameter", placement->diameter);
+		}
+		else
+		{
+			for (const char* key : { "Anchor", "InsetX", "InsetY", "Diameter" })
+			{
+				ini.Remove(section, key);
+			}
+		}
+	}
+}
+}
+
 FullScreenMode Config::fullScreenMode = FullScreenMode::window;
 FullScreenSolutionMode Config::fullScreenSolutionMode = FullScreenSolutionMode::original;
 bool Config::playerAlpha = true;
@@ -14,14 +172,23 @@ bool Config::loadAsync = false;
 bool Config::loadAsync = true;
 #endif
 bool Config::externalResourcesEnabled = false;
+#if defined(__ANDROID__)
+bool Config::closeAndroidProcessOnExit = false;
+#endif
 bool Config::useQingyuUi = false;
 bool Config::automaticSaveEnabled = false;
 Config::TouchMoveMode Config::touchMoveMode = Config::TouchMoveMode::Automatic;
+TouchLayout::Settings Config::touchLayout;
+bool Config::showVirtualButtons = DefaultShowVirtualButtons;
+int Config::worldZoomPercent = 100;
 bool Config::showCombatStance = true;
 bool Config::showEnemyButtonsInCombat = false;
+bool Config::hideNpcQuickSelectDigits = false;
 bool Config::ignoreRunDisabled = false;
 bool Config::ignoreJumpDisabled = false;
 int Config::experienceMultiplier = 2;
+int Config::partyDamageReductionPercent = 20;
+bool Config::evadeAttachedNegativeEffects = true;
 std::string Config::fontId = "default";
 int Config::windowWidth = DEFAULT_WINDOW_WIDTH;
 int Config::windowHeight = DEFAULT_WINDOW_HEIGHT;
@@ -70,17 +237,29 @@ void Config::load()
 	playerAlpha = ini.GetBoolean("game", "playeralpha", playerAlpha);
 	loadAsync = ini.GetBoolean("game", "loadAsync", loadAsync);
 	externalResourcesEnabled = ini.GetBoolean("game", "externalresources", externalResourcesEnabled);
+#if defined(__ANDROID__)
+	closeAndroidProcessOnExit = ini.GetBoolean("game", "closeandroidprocessonexit", false);
+#endif
 	useQingyuUi = ini.GetBoolean("game", "qingyuui", false);
 	automaticSaveEnabled = ini.GetBoolean("game", "automaticsave", false);
 	const std::string pointMove = ini.Get("game", "touchmovemode", "automatic");
 	touchMoveMode = pointMove == "walk" ? TouchMoveMode::Walk
 		: pointMove == "run" ? TouchMoveMode::Run : TouchMoveMode::Automatic;
+	const long zoom = ini.GetInteger("game", "WorldZoomPercent", 100);
+	worldZoomPercent = zoom == 125 || zoom == 150 ? static_cast<int>(zoom) : 100;
+	touchLayout = loadTouchLayout(ini);
+	showVirtualButtons = ini.GetBoolean("game", "showvirtualbuttons", DefaultShowVirtualButtons);
 	showCombatStance = ini.GetBoolean("game", "showcombatstance", true);
 	showEnemyButtonsInCombat = ini.GetBoolean("game", "showenemybuttonsincombat", false);
+	hideNpcQuickSelectDigits = ini.GetBoolean("game", "hidenpcquickselectdigits", false);
 	ignoreRunDisabled = ini.GetBoolean("game", "ignorerundisabled", false);
 	ignoreJumpDisabled = ini.GetBoolean("game", "ignorejumpdisabled", false);
 	const std::string multiplier = ini.Get("game", "experiencemultiplier", "2");
 	experienceMultiplier = multiplier == "1" ? 1 : multiplier == "3" ? 3 : 2;
+	const long reduction = ini.GetInteger("game", "PartyDamageReductionPercent", 20);
+	partyDamageReductionPercent = reduction >= 0 && reduction <= 50 && reduction % 10 == 0
+		? static_cast<int>(reduction) : 20;
+	evadeAttachedNegativeEffects = ini.GetBoolean("game", "EvadeAttachedNegativeEffects", true);
 	fontId = ini.Get("game", "font", "default");
 
 	auto speed = ini.GetInteger("game", "speed", convSpeedToInt(SPEED_TIME_DEFAULT));
@@ -108,7 +287,7 @@ void Config::load()
 	Engine::getInstance()->setSoundVolume(soundVolume);
 }
 
-void Config::save()
+bool Config::save()
 {
 	LogicalResolutionPolicy::constrain(windowWidth, windowHeight);
 	std::unique_ptr<char[]> configData;
@@ -120,12 +299,19 @@ void Config::save()
 	ini.SetBoolean("game", "loadAsync", loadAsync);
 	ini.SetBoolean("game", "playeralpha", playerAlpha);
 	ini.SetBoolean("game", "externalresources", externalResourcesEnabled);
+#if defined(__ANDROID__)
+	ini.SetBoolean("game", "closeandroidprocessonexit", closeAndroidProcessOnExit);
+#endif
 	ini.SetBoolean("game", "qingyuui", useQingyuUi);
 	ini.SetBoolean("game", "automaticsave", automaticSaveEnabled);
 	ini.Set("game", "touchmovemode", touchMoveMode == TouchMoveMode::Walk ? "walk"
 		: touchMoveMode == TouchMoveMode::Run ? "run" : "automatic");
+	ini.SetInteger("game", "WorldZoomPercent", worldZoomPercent);
+	saveTouchLayout(ini, touchLayout);
+	ini.SetBoolean("game", "showvirtualbuttons", showVirtualButtons);
 	ini.SetBoolean("game", "showcombatstance", showCombatStance);
 	ini.SetBoolean("game", "showenemybuttonsincombat", showEnemyButtonsInCombat);
+	ini.SetBoolean("game", "hidenpcquickselectdigits", hideNpcQuickSelectDigits);
 	ini.SetBoolean("game", "ignorerundisabled", ignoreRunDisabled);
 	ini.SetBoolean("game", "ignorejumpdisabled", ignoreJumpDisabled);
 	if (experienceMultiplier < 1 || experienceMultiplier > 3)
@@ -133,6 +319,8 @@ void Config::save()
 		experienceMultiplier = 2;
 	}
 	ini.SetInteger("game", "experiencemultiplier", experienceMultiplier);
+	ini.SetInteger("game", "PartyDamageReductionPercent", partyDamageReductionPercent);
+	ini.SetBoolean("game", "EvadeAttachedNegativeEffects", evadeAttachedNegativeEffects);
 	ini.Set("game", "font", fontId);
 	float musicVolume = Engine::getInstance()->getBGMVolume();
 	float soundVolume = Engine::getInstance()->getSoundVolume();
@@ -154,8 +342,8 @@ void Config::save()
 	{
 		soundVolume = 1.0f;
 	}
-	ini.SetInteger("game", "musicvolume", (int)(musicVolume * 100));
-	ini.SetInteger("game", "soundvolume", (int)(soundVolume * 100));
+	ini.SetInteger("game", "musicvolume", std::lround(musicVolume * 100.0f));
+	ini.SetInteger("game", "soundvolume", std::lround(soundVolume * 100.0f));
 	ini.SetInteger("game", "windowwidth", windowWidth);
 	ini.SetInteger("game", "windowheight", windowHeight);
 	ini.SetInteger("game", "display", display);
@@ -164,7 +352,9 @@ void Config::save()
 		static_cast<int>(configText.size())))
 	{
 		GameLog::write("Can not save shared application config %s\n", CONFIG_INI);
+		return false;
 	}
+	return true;
 }
 
 float Config::getMusicVolume()

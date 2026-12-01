@@ -23,6 +23,13 @@ struct ChooseMenuLayoutItem
 	std::string text;
 };
 
+enum class ChooseMenuPanelAnchor
+{
+	AboveHud,
+	PreferredTop,
+	PreferredBottom,
+};
+
 struct ChooseMenuLayoutInput
 {
 	int viewportWidth = 1280;
@@ -41,14 +48,13 @@ struct ChooseMenuLayoutInput
 	int columnGap = 8;
 	int columnCount = 1;
 	int requestedPageIndex = 0;
-	// Ordinary YYCS two-option choices share the dialog panel's top edge.
-	// Extended and multiple-choice menus keep their safer bottom anchor so
-	// growing or paginated content remains clear of the HUD.
-	bool anchorPanelToPreferredTop = false;
-	// A short, ordinary YYCS choice uses the native dialog rectangles exactly.
+	// Dialog-aligned choices can keep the template edge as content grows.
+	ChooseMenuPanelAnchor panelAnchor = ChooseMenuPanelAnchor::AboveHud;
+	// A short, ordinary choice can use the native dialog panel size.
 	// The layout falls back to the responsive path if any text wraps, the panel
 	// is outside the viewport, or the presentation has extended UI elements.
 	bool compactDialogAlignedTwoChoice = false;
+	bool fitTextInCompactRows = false;
 	bool multipleFooter = false;
 	bool showSpeaker = false;
 	bool speakerRight = false;

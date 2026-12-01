@@ -161,9 +161,13 @@ void Label::initFromIni(INIReader & ini)
 	elideOverflow = ini.GetBoolean("Init", "ElideOverflow", elideOverflow);
 	minimumFontSize = ini.GetInteger("Init", "MinimumFont", minimumFontSize);
 	autoNextLine = ini.GetBoolean("Init", "AutoNextLine", autoNextLine);
-	if (ini.GetBoolean("Init", "CenterText", false))
+	const bool centerText = ini.GetBoolean("Init", "CenterText", false);
+	if (centerText || ini.GetBoolean("Init", "CenterTextHorizontally", false))
 	{
 		horizontalAlignment = TextHorizontalAlignment::Center;
+	}
+	if (centerText)
+	{
 		verticalAlignment = TextVerticalAlignment::Center;
 	}
 	setStr(ini.Get("Init", "Text", ""));

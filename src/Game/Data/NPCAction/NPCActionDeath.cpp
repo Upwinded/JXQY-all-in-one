@@ -48,13 +48,17 @@ void NPCActionDeath::enter()
 
     _npc->clearAbnormalState();
 
-    if (shouldNpcSpecialDeathSuppressBody(specialDeathKind))
+    if (!_npc->specialDeathAction.empty())
     {
-        _npc->noAddBody = true;
         _npc->loadSpecialAction(_npc->specialDeathAction);
-        if (_npc->res.special.imagePackage != nullptr)
+        if (_npc->canDoAction(&_npc->res.special))
         {
             _npc->useSpecialDeath = true;
+            _npc->noAddBody = true;
+        }
+        else
+        {
+            _npc->specialDeathAction.clear();
         }
     }
 

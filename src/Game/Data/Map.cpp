@@ -595,7 +595,9 @@ bool Map::parsePreparedLoadCandidate(
 		size -= reservedLen;
 	}
 
-	//read data
+	// Keep visible or traversable edge columns within the camera bounds.
+	int firstContentColumn = parsedData->head.width;
+	int lastContentColumn = -1;
 	parsedData->tile.resize(parsedData->head.height);
 	for (int i = 0; i < parsedData->head.height; i++)
 	{
@@ -621,7 +623,19 @@ bool Map::parsePreparedLoadCandidate(
 			mapReadData(&parsedData->tile[i][j].trap, 1);
 			mapReadData(&parsedData->tile[i][j].end[0], 1);
 			mapReadData(&parsedData->tile[i][j].end[1], 1);
+			const auto& tile = parsedData->tile[i][j];
+			if (tile.layer[0].mpc != 0 || tile.layer[1].mpc != 0 || tile.layer[2].mpc != 0
+				|| tile.trap != 0 || tileObstacleAllowsWalk(tile.obstacle) || tileObstacleAllowsJump(tile.obstacle))
+			{
+				firstContentColumn = std::min(firstContentColumn, j);
+				lastContentColumn = std::max(lastContentColumn, j);
+			}
 		}
+	}
+	if (lastContentColumn >= 0)
+	{
+		parsedData->leftEmptyColumns = firstContentColumn;
+		parsedData->rightEmptyColumns = parsedData->head.width - 1 - lastContentColumn;
 	}
 
 	MapSpatialIndex preparedSpatialIndex;
@@ -660,12 +674,18 @@ Point Map::getElementPosition(Point pos, Point cenTile, Point cenScreen, PointEx
 
 Point Map::getMousePosition(Point mouse, Point cenTile, Point cenScreen, PointEx cenTileOffset)
 {
+	return getMousePositionEx({ static_cast<float>(mouse.x), static_cast<float>(mouse.y) },
+		cenTile, cenScreen, cenTileOffset);
+}
+
+Point Map::getMousePositionEx(PointEx mouse, Point cenTile, Point cenScreen, PointEx cenTileOffset)
+{
 	Point point;
 	int line = std::abs(cenTile.y % 2);
 	cenScreen.x -= (int)round(cenTileOffset.x);
 	cenScreen.y -= (int)round(cenTileOffset.y);
-	float x = (float)(mouse.x - cenScreen.x);
-	float y = (float)(mouse.y - cenScreen.y);
+	float x = mouse.x - cenScreen.x;
+	float y = mouse.y - cenScreen.y;
 	float lx = y / TILE_HEIGHT - x / TILE_WIDTH;
 	float ly = x / TILE_WIDTH + y / TILE_HEIGHT;
 	int px = 0;
@@ -1921,9 +1941,10 @@ void Map::drawMap()
 	Point cenScreen;
 	cenScreen.x = (int)w / 2;
 	cenScreen.y = (int)h / 2;
+	const Point viewportSize = gm->worldViewportSize();
 	int xscal, yscal;
-	xscal = cenScreen.x / TILE_WIDTH + 2 + LUM_MASK_WIDTH / TILE_WIDTH + 1;
-	yscal = cenScreen.y / TILE_HEIGHT * 2 + 2 + LUM_MASK_HEIGHT / TILE_HEIGHT + 1;
+	xscal = viewportSize.x / 2 / TILE_WIDTH + 2 + LUM_MASK_WIDTH / TILE_WIDTH + 1;
+	yscal = viewportSize.y / 2 / TILE_HEIGHT * 2 + 2 + LUM_MASK_HEIGHT / TILE_HEIGHT + 1;
 	int tileHeightScal = 15;
 	Point cenTile = gm->camera->position;
 	PointEx offset = gm->camera->offset;

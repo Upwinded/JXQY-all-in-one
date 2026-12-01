@@ -473,6 +473,7 @@ bool ChooseMenu::prepareSelection(const SelectionConfiguration& configuration)
 		isInSelecting = false;
 		visible = false;
 	}
+	updateKeyboardNavigationIndicator(validSelection);
 	return validSelection;
 }
 
@@ -708,12 +709,25 @@ void ChooseMenu::updateChoiceButtons()
 	layoutInput.columnCount = multipleSelectionMode ? multipleColumnCount : 1;
 	layoutInput.requestedPageIndex = currentPageIndex;
 	GameManager* gameManager = GameManager::getInstance();
-	const bool useYycsDialogAlignment = dialogAlignedPresentation
-		&& gameManager != nullptr
-		&& gameManager->global.feature.menuResourceProfile == mrpYycs;
-	layoutInput.anchorPanelToPreferredTop = useYycsDialogAlignment
-		&& !gameManager->global.feature.qingyuUi;
-	layoutInput.compactDialogAlignedTwoChoice = useYycsDialogAlignment;
+	if (dialogAlignedPresentation && gameManager != nullptr)
+	{
+		const auto& feature = gameManager->global.feature;
+		const bool moonShadow = feature.menuResourceProfile == mrpYycs;
+		const bool newSword = feature.menuResourceProfile == mrpXjxqy && !feature.qingyuUi;
+		layoutInput.compactDialogAlignedTwoChoice = moonShadow || newSword;
+		layoutInput.fitTextInCompactRows = newSword;
+		if (layoutInput.compactDialogAlignedTwoChoice && !feature.qingyuUi)
+		{
+			if (align == alBottomCenter || align == alBottom || align == alLBCorner || align == alRBCorner)
+			{
+				layoutInput.panelAnchor = ChooseMenuPanelAnchor::PreferredBottom;
+			}
+			else if (moonShadow)
+			{
+				layoutInput.panelAnchor = ChooseMenuPanelAnchor::PreferredTop;
+			}
+		}
+	}
 	layoutInput.multipleFooter = multipleSelectionMode;
 	layoutInput.showSpeaker = choosePlusPresentation
 		&& (currentDialogPosition == 0 || currentDialogPosition == 1)

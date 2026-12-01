@@ -41,6 +41,16 @@ constexpr UTime CriticalDamageTipDurationMilliseconds = 600;
 constexpr int CriticalDamageTipFontSize = 20;
 constexpr unsigned int CriticalDamageTipColor = 0xFFFF8C00;
 
+bool usesOriginalOrdinarySpecialKind(OrdinaryMagicDamageRules rules, int specialKind)
+{
+	if (rules == OrdinaryMagicDamageRules::Sword2)
+	{
+		return specialKind == mskImmobilize || specialKind == mskPoison;
+	}
+	return usesLevelBasedMagicDamageRules(rules)
+		&& (specialKind == mskFreeze || specialKind == mskPoison || specialKind == mskPetrify);
+}
+
 void assignPhysicalCaster(std::weak_ptr<GameElement>& reference,
 	std::shared_ptr<GameElement>& retainedSnapshot,
 	const std::shared_ptr<GameElement>& caster)
@@ -2886,6 +2896,14 @@ void NPC::saveToIni(INIReader * ini, const std::string & section)
 	ini->SetInteger(section, "Defend3", defend3);
 	ini->SetInteger(section, "Evade", evade);
 	ini->SetInteger(section, "Duck", duck);
+	if (belong != 0)
+	{
+		ini->SetInteger(section, "Belong", belong);
+	}
+	else
+	{
+		ini->Remove(section, "Belong");
+	}
 	if (hasDodgeBeginFrameField || dodgeBeginFrame != 0)
 	{
 		ini->SetInteger(section, "Dodge_BeginFrame", dodgeBeginFrame);
@@ -3159,6 +3177,16 @@ void NPC::loadActionFile(const std::string & fileName, int act)
 
 // ===================== 属性操作 =====================
 
+int NPC::applyPartyDamageReduction(int amount) const
+{
+	if (kind != nkPlayer && kind != nkPartner)
+	{
+		return amount;
+	}
+	const auto scaled = static_cast<std::int64_t>(amount) * (100 - Config::partyDamageReductionPercent);
+	return static_cast<int>((scaled + (amount < 0 ? -50 : 50)) / 100);
+}
+
 void NPC::addLife(int value)
 {
 	if (value < 0) resetPartnerRecovery();
@@ -3171,7 +3199,7 @@ void NPC::addLife(int value)
 		life = std::min(getLifeMax(), addRepeatedSaturated(life, value, 1));
 		return;
 	}
-	life += value;
+	life = addRepeatedSaturated(life, applyPartyDamageReduction(value), 1);
 }
 
 void NPC::addLifeWithoutDeath(int value)
@@ -3256,12 +3284,13 @@ void NPC::hurtLife(int damage, bool ignoreDefense)
 		}
 	}
 
+	damage = applyPartyDamageReduction(damage);
 	if (damage <= 0)
 	{
 		return;
 	}
 
-	addLife(-damage);
+	addLifeWithoutDeath(-damage);
 	if (life <= 0)
 	{
 		life = 0;
@@ -3272,17 +3301,36 @@ void NPC::hurtLife(int damage, bool ignoreDefense)
 	beginHurt();
 }
 
-int NPC::calculateEffectDamage(std::shared_ptr<Effect> effect, bool evaded)
+int NPC::calculateEffectDamage(std::shared_ptr<Effect> effect, bool evaded,
+	OrdinaryMagicDamageRules rules)
 {
 	if (effect == nullptr)
 	{
 		return 0;
 	}
 
+	const bool levelBasedDamage = usesLevelBasedMagicDamageRules(rules);
+	if (evaded && levelBasedDamage)
+	{
+		return 0;
+	}
 	const int powerDivisor = evaded ? 10 : 1;
-	int damage = effect->damage / powerDivisor - getDefend();
-	int damage2 = effect->damage2 / powerDivisor - getDefend2();
-	int damage3 = effect->damage3 / powerDivisor - getDefend3();
+	long long damage = static_cast<long long>(effect->damage / powerDivisor) - getDefend();
+	long long damage2 = static_cast<long long>(effect->damage2 / powerDivisor) - getDefend2();
+	long long damage3 = static_cast<long long>(effect->damage3 / powerDivisor) - getDefend3();
+
+	if (gm != nullptr && levelBasedDamage)
+	{
+		const int affinity = gm->global.getMagicDamageAffinity(effect->magic.belong, belong);
+		if (affinity > 0)
+		{
+			damage *= 2;
+		}
+		else if (affinity < 0)
+		{
+			damage /= 3;
+		}
+	}
 
 	for (auto it = shieldEffects.begin(); it != shieldEffects.end(); )
 	{
@@ -3313,11 +3361,20 @@ int NPC::calculateEffectDamage(std::shared_ptr<Effect> effect, bool evaded)
 	{
 		damage += damage2;
 	}
-
-	const int minimumMagicDamage = gm != nullptr
+	int minimumMagicDamage = gm != nullptr
 		? gm->global.minimumMagicDamage
 		: ResourceManifest().resolvedMinimumMagicDamage();
-	return std::max(damage, minimumMagicDamage);
+	if (levelBasedDamage)
+	{
+		minimumMagicDamage = std::max(0, level);
+	}
+	else if (rules == OrdinaryMagicDamageRules::Sword2)
+	{
+		minimumMagicDamage = 50;
+	}
+
+	return static_cast<int>(std::clamp(damage, static_cast<long long>(minimumMagicDamage),
+		static_cast<long long>(INT_MAX)));
 }
 
 int NPC::applyCriticalDamageFromEffect(const std::shared_ptr<Effect>& effect, int damage, bool* wasCritical)
@@ -5267,6 +5324,13 @@ bool NPC::mouseInRect(int x, int y)
 	{
 		return false;
 	}
+	if (auto* scene = gm; scene != nullptr)
+	{
+		if (!scene->isWorldPointerReady()) return false;
+		const PointEx canvas = scene->screenToWorldCanvas({ static_cast<float>(x), static_cast<float>(y) });
+		x = static_cast<int>(std::floor(canvas.x));
+		y = static_cast<int>(std::floor(canvas.y));
+	}
 
 	_shared_image image = getActionImage(nullptr, nullptr);
 	if (engine->pointInImage(image, x - rect.x, y - rect.y))
@@ -5277,6 +5341,79 @@ bool NPC::mouseInRect(int x, int y)
 	{
 		return false;
 	}
+}
+
+int NPC::resolveMagicHitRoll(int hitRoll) const
+{
+#ifdef JXQY_ENABLE_TEST_HOOKS
+	if (testMagicHitRoll >= 0)
+	{
+		return testMagicHitRoll;
+	}
+#endif
+	return hitRoll >= 0 ? hitRoll : engine->getRand(99);
+}
+
+bool NPC::isOrdinaryMagicDamageEvaded(const Effect& effect,
+	int targetEvade, int statusRoll)
+{
+	if (effect.rangeDamageEvaded.has_value())
+	{
+		return *effect.rangeDamageEvaded;
+	}
+	const auto rules = gm->global.ordinaryMagicDamageRules;
+	if (rules == OrdinaryMagicDamageRules::Shared)
+	{
+		return !isMagicDamageHit(effect.evade, targetEvade, statusRoll);
+	}
+
+	const auto caster = std::dynamic_pointer_cast<NPC>(effect.user.lock());
+	const int attackerEvade = caster != nullptr ? caster->getEvade() : effect.evade;
+	const bool sword2Rules = rules == OrdinaryMagicDamageRules::Sword2;
+	const int maximumRoll = sword2Rules ? 99 : 100;
+	int damageRoll;
+#ifdef JXQY_ENABLE_TEST_HOOKS
+	if (testMagicHitRoll >= 0)
+	{
+		// A low test hit roll represents a favorable attack in every profile.
+		damageRoll = sword2Rules ? 99 - testMagicHitRoll : testMagicHitRoll;
+	}
+	else
+#endif
+	{
+		damageRoll = engine->getRand(maximumRoll);
+	}
+	if (sword2Rules)
+	{
+		return isSword2MagicDamageEvaded(attackerEvade, targetEvade, damageRoll);
+	}
+
+	const int attackerLevel = caster != nullptr ? caster->level : 0;
+	return !isMoonShadowAndNewSwordMagicDamageHit(attackerEvade, attackerLevel, targetEvade, level, damageRoll);
+}
+
+bool NPC::shouldBeginOrdinaryMagicHurt(int damage, bool handledSpecialEffect, bool evaded)
+{
+	const auto rules = gm->global.ordinaryMagicDamageRules;
+	if (rules == OrdinaryMagicDamageRules::Shared)
+	{
+		return shouldBeginHurtActionAfterMagicDamage(
+			engine->getRand(3), handledSpecialEffect, immobilized, petrified);
+	}
+	if (damage <= 0 || handledSpecialEffect || immobilized || petrified)
+	{
+		return false;
+	}
+	if (rules == OrdinaryMagicDamageRules::Sword2)
+	{
+		return isSword2MagicHurtRoll(getEvade(), engine->getRand(99));
+	}
+	if (evaded || poisoned)
+	{
+		return false;
+	}
+	const int evadeRoll = engine->getRand(moonShadowAndNewSwordHurtRollMaximum(getEvade()));
+	return isMoonShadowAndNewSwordMagicHurtRoll(evadeRoll, engine->getRand(100));
 }
 
 void NPC::hurt(std::shared_ptr<Effect> e, int hitRoll)
@@ -5301,16 +5438,16 @@ void NPC::hurt(std::shared_ptr<Effect> e, int hitRoll)
 	}
 	int effectLevel = clampMagicLevelForNpc(e->level);
 	const int targetEvade = getEvade();
-#ifdef JXQY_ENABLE_TEST_HOOKS
-	if (testMagicHitRoll >= 0) hitRoll = testMagicHitRoll;
-#endif
-	if (hitRoll < 0) hitRoll = engine->getRand(99);
-	int damage = calculateEffectDamage(e, !isMagicDamageHit(e->evade, targetEvade, hitRoll));
+	hitRoll = resolveMagicHitRoll(hitRoll);
+	const bool evaded = isOrdinaryMagicDamageEvaded(*e, targetEvade, hitRoll);
+	const bool applyAttachedEffects = !evaded || !Config::evadeAttachedNegativeEffects;
+	const auto rules = gm->global.ordinaryMagicDamageRules;
+	int damage = calculateEffectDamage(e, evaded, rules);
 	bool handledSpecialEffect = false;
-	if (isMagicAbnormalStateHit(e->evade, targetEvade, hitRoll))
+	if (applyAttachedEffects && isMagicAbnormalStateHit(e->evade, targetEvade, hitRoll))
 	{
 		applyEffectRuntimeStates(*e);
-		handledSpecialEffect = applyPreDamageMagicStatus(*e, effectLevel);
+		handledSpecialEffect = applyPreDamageMagicStatus(*e, effectLevel, rules);
 	}
 
 	if (addexp)
@@ -5342,9 +5479,11 @@ void NPC::hurt(std::shared_ptr<Effect> e, int hitRoll)
 			shieldLife -= damage;
 			damage = 0;
 			triggerMagicWhenBeAttacked(*e);
+			applyOriginalOrdinaryMagicStatus(*e, effectLevel, applyAttachedEffects);
 			return;
 		}
 	}
+	damage = applyPartyDamageReduction(damage);
 	if (wasCritical && damage > 0)
 	{
 		showCriticalDamageTip(damage);
@@ -5363,7 +5502,7 @@ void NPC::hurt(std::shared_ptr<Effect> e, int hitRoll)
 	}
 	else
 	{
-		addLife(-damage);
+		addLifeWithoutDeath(-damage);
 		triggerMagicWhenBeAttacked(*e);
 		applyBounceFromEffect(*e);
 		applyBounceFlyFromEffect(*e);
@@ -5390,11 +5529,11 @@ void NPC::hurt(std::shared_ptr<Effect> e, int hitRoll)
 			}
 		}
 		Point fd = gm->map->getSubPoint(position, d);
-		if (shouldBeginHurtActionAfterMagicDamage(
-			engine->getRand(3), handledSpecialEffect, immobilized, petrified))
+		if (shouldBeginOrdinaryMagicHurt(damage, handledSpecialEffect, evaded))
 		{
 			beginHurt(fd);
 		}
+		applyOriginalOrdinaryMagicStatus(*e, effectLevel, applyAttachedEffects);
 	}
 }
 
@@ -5433,6 +5572,7 @@ void NPC::directHurt(std::shared_ptr<Effect> e)
 	{
 		damage = 0;
 	}
+	damage = applyPartyDamageReduction(damage);
 	if (wasCritical && damage > 0)
 	{
 		showCriticalDamageTip(damage);
@@ -5450,7 +5590,7 @@ void NPC::directHurt(std::shared_ptr<Effect> e)
 	}
 	else
 	{
-		addLife(-damage);
+		addLifeWithoutDeath(-damage);
 		triggerMagicWhenBeAttacked(*e);
 		if (!isNotFightBackWhenBeHit() && !(blindMilliseconds > 0 && kind != nkPlayer))
 		{
@@ -6628,7 +6768,7 @@ void NPC::reviveFromDeath()
 	}
 }
 
-bool NPC::hasActiveSelfMagic(int specialKind) const
+bool NPC::hasActiveSelfMagic(int specialKind, int minimumLevel) const
 {
 	for (const auto& weakEffect : shieldEffects)
 	{
@@ -6642,7 +6782,7 @@ bool NPC::hasActiveSelfMagic(int specialKind) const
 			if (effectLevel < 1) effectLevel = 1;
 			if (effectLevel > MAGIC_MAX_LEVEL) effectLevel = MAGIC_MAX_LEVEL;
 			const auto& levelInfo = effect->magic.level[effectLevel];
-			if (levelInfo.moveKind == mmkSelf && levelInfo.specialKind == specialKind)
+			if (effectLevel >= minimumLevel && levelInfo.moveKind == mmkSelf && levelInfo.specialKind == specialKind)
 			{
 				return true;
 			}
@@ -6815,13 +6955,74 @@ void NPC::rewardPoisonKillExperience()
 	}
 }
 
-bool NPC::applyPreDamageMagicStatus(const Effect& effect, int effectLevel)
+bool NPC::applyPreDamageMagicStatus(const Effect& effect, int effectLevel, OrdinaryMagicDamageRules rules)
+{
+	effectLevel = clampMagicLevelForNpc(effectLevel);
+	const bool handledSpecialEffect = !usesOriginalOrdinarySpecialKind(rules, effect.magic.level[effectLevel].specialKind)
+		&& applyMagicSpecialKindStatus(effect, effectLevel);
+	if (!usesLevelBasedMagicDamageRules(rules))
+	{
+		applyAdditionalAttackEffect(effect, effectLevel);
+	}
+	return handledSpecialEffect;
+}
+
+void NPC::applyOriginalOrdinaryMagicStatus(const Effect& effect, int effectLevel, bool applyAttachedEffects)
+{
+	if (!applyAttachedEffects)
+	{
+		return;
+	}
+	const auto rules = gm->global.ordinaryMagicDamageRules;
+	const bool usesWeaponStatus = usesLevelBasedMagicDamageRules(rules)
+		&& effect.additionalEffect != maeNone;
+	if (!usesWeaponStatus && !usesOriginalOrdinarySpecialKind(rules, effect.magic.level[effectLevel].specialKind))
+	{
+		return;
+	}
+	const bool combatTarget = kind == nkPlayer || kind == nkBattle
+		|| (usesLevelBasedMagicDamageRules(rules) && kind == nkPartner);
+	if (!combatTarget || life <= 0 || isDying() || isImmuneToAbnormalState())
+	{
+		return;
+	}
+	const int casterRelation = NPCManager::getRelationOf(effect.user.lock(), effect.launcherKind);
+	const auto target = std::static_pointer_cast<NPC>(getMySharedPtr());
+	const int targetRelation = NPCManager::getRelationOf(target);
+	if ((casterRelation != nrFriendly || targetRelation != nrHostile)
+		&& (casterRelation != nrHostile || targetRelation != nrFriendly))
+	{
+		return;
+	}
+
+	if (rules == OrdinaryMagicDamageRules::Sword2)
+	{
+		if (!isSword2MagicStatusHit(getEvade(), effectLevel, engine->getRand(99)))
+		{
+			return;
+		}
+	}
+	else if (hasActiveSelfMagic(mskAddDamageReduceShield, 6))
+	{
+		return;
+	}
+
+	if (usesWeaponStatus)
+	{
+		applyAdditionalAttackEffect(effect, effectLevel);
+	}
+	else
+	{
+		applyMagicSpecialKindStatus(effect, effectLevel);
+	}
+}
+
+bool NPC::applyMagicSpecialKindStatus(const Effect& effect, int effectLevel)
 {
 	if (isImmuneToAbnormalState())
 	{
 		return false;
 	}
-	effectLevel = clampMagicLevelForNpc(effectLevel);
 	const MagicLevel& levelInfo = effect.magic.level[effectLevel];
 	bool handledSpecialEffect = false;
 	bool showSpecialKindVisualEffect = effect.magic.noSpecialKindEffect <= 0;
@@ -6868,7 +7069,6 @@ bool NPC::applyPreDamageMagicStatus(const Effect& effect, int effectLevel)
 		clearImmobilizedState();
 		handledSpecialEffect = true;
 	}
-	applyAdditionalAttackEffect(effect, effectLevel);
 	return handledSpecialEffect;
 }
 
@@ -8047,7 +8247,8 @@ void NPC::initFromIni(INIReader * ini, const std::string & section)
 	bool savedPendingDeathScript = ini->GetBoolean(section, "PendingDeathScript", false);
 	bool savedUseSpecialDeath = ini->GetBoolean(section, "UseSpecialDeath", false);
 	std::string savedSpecialDeathAction = ini->Get(section, "SpecialDeathAction", "");
-	bool savedNoAddBody = noAddBody;
+	// Older saves kept the candidate animation name and suppressed the body even when loading failed.
+	const bool savedNoAddBody = noAddBody && (savedUseSpecialDeath || savedSpecialDeathAction.empty());
 	visibleVariableName = ini->Get(section, "VisibleVariableName", "");
 	visibleVariableValue = ini->GetInteger(section, "VisibleVariableValue", 0);
 	isVisibleByVariable = true;
@@ -8094,6 +8295,7 @@ void NPC::initFromIni(INIReader * ini, const std::string & section)
 	defend2 = ini->GetInteger(section, "Defend2", 0);
 	defend3 = ini->GetInteger(section, "Defend3", 0);
 	evade = ini->GetInteger(section, "Evade", 0);
+	belong = ini->GetInteger(section, "Belong", 0);
 	duck = ini->GetInteger(section, "Duck", 0);
 	dodgeBeginFrame = ini->GetInteger(section, "Dodge_BeginFrame", 0);
 	hasDodgeBeginFrameField = hasIniKey(ini, section, "Dodge_BeginFrame");
@@ -8203,16 +8405,21 @@ void NPC::initFromIni(INIReader * ini, const std::string & section)
 	if (savedDeathInvoked && !savedDeathCompleted)
 	{
 		actionManager->resetActionIgnoringTransitions(acDeath);
-		noAddBody = savedNoAddBody;
-		specialDeathAction = savedSpecialDeathAction;
+		specialDeathAction.clear();
 		useSpecialDeath = false;
-		if (savedUseSpecialDeath && !specialDeathAction.empty())
+		if (savedUseSpecialDeath && !savedSpecialDeathAction.empty())
 		{
-			loadSpecialAction(specialDeathAction);
-			useSpecialDeath = res.special.imagePackage != nullptr;
+			loadSpecialAction(savedSpecialDeathAction);
+			useSpecialDeath = canDoAction(&res.special);
+			if (useSpecialDeath)
+			{
+				specialDeathAction = std::move(savedSpecialDeathAction);
+			}
 		}
+		noAddBody = savedNoAddBody && (!savedUseSpecialDeath || useSpecialDeath);
 		actionBeginTime = getTime();
-		actionLastTime = savedDeathActionRemainingMilliseconds;
+		actionLastTime = savedUseSpecialDeath && !useSpecialDeath
+			? getActionTime(acDeath) : savedDeathActionRemainingMilliseconds;
 		if (savedPendingDeathScript)
 		{
 			result |= erRunDeathScript;
@@ -8221,6 +8428,10 @@ void NPC::initFromIni(INIReader * ini, const std::string & section)
 	else if (savedDeathInvoked)
 	{
 		actionManager->resetActionIgnoringTransitions(acHide);
+		if (isBodyIniAdded == 0)
+		{
+			noAddBody = savedNoAddBody;
+		}
 		if (isBodyIniAdded == 0 || leftMillisecondsToRevive == 0)
 		{
 			result |= erLifeExhaust;
@@ -8428,6 +8639,7 @@ void NPC::onUpdate()
 				if (!shield->vanishing)
 				{
 					shield->vanishing = true;
+					gm->magicManager.addSupportEffectEndExperience(*shield);
 					shield->beginExplode(shield->position);
 				}
 			}
@@ -8477,7 +8689,7 @@ void NPC::onUpdate()
 			if (poisonedDamageTimer >= 250)
 			{
 				poisonedDamageTimer -= 250;
-				addLife(-10);
+				addLife(-magicPoisonDamagePerTick(gm->global.ordinaryMagicDamageRules, level));
 				if (life <= 0)
 				{
 					rewardPoisonKillExperience();

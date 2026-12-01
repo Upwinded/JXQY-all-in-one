@@ -1,5 +1,4 @@
 #include "ChooseTextButton.h"
-#include "../Engine/Engine.h"
 #include "ComponentRegistry.h"
 
 namespace
@@ -108,10 +107,6 @@ void ChooseTextButton::initFromIni(INIReader & ini)
 void ChooseTextButton::onDraw()
 {
 	Button::onDraw();
-	if (navigationHighlighted && !isFocused())
-	{
-		drawNavigationHighlight();
-	}
 	Label* currentLabel = &normalLabel;
 	if (touchingDownID != TOUCH_UNTOUCHEDID || (dragging != TOUCH_UNTOUCHEDID && currentDragItem == getMySharedPtr()))
 	{
@@ -134,33 +129,6 @@ void ChooseTextButton::onDraw()
 		currentLabel->rect.y += (rect.h - renderedTextHeight) / 2;
 	}
 	currentLabel->onDraw();
-}
-
-void ChooseTextButton::drawNavigationHighlight()
-{
-	if (rect.w < 2 || rect.h < 2)
-	{
-		return;
-	}
-	constexpr int NavigationBorderWidth = 2;
-	constexpr uint8_t NavigationRed = 72;
-	constexpr uint8_t NavigationGreen = 196;
-	constexpr uint8_t NavigationBlue = 255;
-	constexpr uint8_t NavigationAlpha = 240;
-	engine->fillRect(
-		rect.x, rect.y, rect.w, NavigationBorderWidth,
-		NavigationRed, NavigationGreen, NavigationBlue, NavigationAlpha);
-	engine->fillRect(
-		rect.x, rect.y + rect.h - NavigationBorderWidth,
-		rect.w, NavigationBorderWidth,
-		NavigationRed, NavigationGreen, NavigationBlue, NavigationAlpha);
-	engine->fillRect(
-		rect.x, rect.y, NavigationBorderWidth, rect.h,
-		NavigationRed, NavigationGreen, NavigationBlue, NavigationAlpha);
-	engine->fillRect(
-		rect.x + rect.w - NavigationBorderWidth, rect.y,
-		NavigationBorderWidth, rect.h,
-		NavigationRed, NavigationGreen, NavigationBlue, NavigationAlpha);
 }
 
 void ChooseTextButton::onMouseMoveIn(int x, int y)

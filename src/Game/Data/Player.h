@@ -113,6 +113,7 @@ public:
 	virtual void addThewMax(int value);
 	virtual void addManaMax(int value);
 	virtual void addLife(int value);
+	void addLife(int value, bool applyDamageReduction);
 	void addLifeWithoutDeath(int value) override;
 	virtual void addThew(int value);
 	virtual void addMana(int value);

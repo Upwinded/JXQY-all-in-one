@@ -26,7 +26,6 @@
 
 //经验倍率
 //伤害倍率
-#define DAMAGE_RATE ((float)0.8)
 
 #define CONFIG_INI "common\\config\\config.ini"
 //存档列表文件名
@@ -387,6 +386,8 @@ struct MapData
 	std::string mpcPath;                    //MAP 3.0 扩展 MPC 路径；旧格式读取时等于 head.path
 	MapMpcPath mpc;                         //MPC路径信息
 	std::vector<std::vector<MapTile>> tile; //地图格子二维数组
+	int leftEmptyColumns = 0;
+	int rightEmptyColumns = 0;
 };
 
 //MPC资源

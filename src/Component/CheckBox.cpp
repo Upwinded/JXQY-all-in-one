@@ -35,6 +35,7 @@ void CheckBox::initFromIni(INIReader & ini)
 	rect.y = ini.GetInteger("Init", "Top", rect.y);
 	rect.w = ini.GetInteger("Init", "Width", rect.w);
 	rect.h = ini.GetInteger("Init", "Height", rect.h);
+	hasStretchSetting = ini.HasKey("Init", "Stretch");
 	stretch = ini.GetBoolean("Init", "Stretch", stretch);
 	std::string impName = ini.Get("Init", "Image", "");
 	if (impName.empty())
@@ -64,6 +65,14 @@ void CheckBox::initFromIni(INIReader & ini)
 	textLabel.setStr(ini.Get("Init", "Text", ""));
 
 	impImage = nullptr;
+}
+
+void CheckBox::enableStretchByDefault()
+{
+	if (!hasStretchSetting)
+	{
+		stretch = true;
+	}
 }
 
 void CheckBox::onDraw()

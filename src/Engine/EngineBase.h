@@ -401,6 +401,7 @@ protected:
 	bool applyDesktopDisplaySettings(
 		const DesktopDisplaySettings& settings);
 	void getLogicalWindowSize(int& w, int& h) const;
+	Rect getLogicalSafeArea() const;
 	void calculateLogicalSizeForScreen(int screenWidth, int screenHeight, int& logicalWidth, int& logicalHeight) const;
 	bool recreateLogicalScreenTexture();
 	bool resizeLogicalScreen(int logicalWidth, int logicalHeight, bool resizeWindow);
@@ -482,7 +483,7 @@ protected:
 
 	std::unordered_map<Image_t*, CachedGrayscaleImage> grayscaleImageCache;
 
-	void drawImage(_shared_image image, SDL_Rect * src, SDL_Rect * dst);
+	bool drawImage(_shared_image image, SDL_Rect * src, SDL_Rect * dst);
 	void drawImage(_shared_image image, SDL_Rect * rect);
 	bool pointInImage(_shared_image image, int x, int y);
 	_shared_image createNewImageFromImage(_shared_image image);
@@ -501,7 +502,7 @@ protected:
 	_shared_image createImageFromSurface(Surface_t* surface);
 	void drawImage(_shared_image image, int x, int y, float angle = 0.0f, const PointEx* center = nullptr);
 	void drawImage(_shared_image image, Rect * rect);
-	void drawImage(_shared_image image, Rect * src, Rect * dst);
+	bool drawImage(_shared_image image, Rect * src, Rect * dst);
 	void drawImageEx(_shared_image image, Rect* src, Rect* dst, float angle, const PointEx* center);
 	void drawAspectFitImage(
 		_shared_image image,

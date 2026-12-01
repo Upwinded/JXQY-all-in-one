@@ -1749,6 +1749,10 @@ void resolveEffectiveProgressionSettings(
 					source.levelUpThresholdMode;
 				materializedManifest.levelUpThresholdModeDefined = true;
 			}
+			if (!materializedManifest.supportMagicExperienceMode)
+			{
+				materializedManifest.supportMagicExperienceMode = source.supportMagicExperienceMode;
+			}
 			if (!materializedManifest.levelUpMessageDefined
 				&& source.levelUpMessageDefined)
 			{
@@ -2190,6 +2194,11 @@ void resolveInheritedRuntimeOptions(
 			continue;
 		}
 		const ResourceManifest& source = pack->manifest;
+		if (!destination.combatDamageProfile.has_value() && !source.resourceOnly
+			&& (!source.typeDefined || source.type == destination.type))
+		{
+			destination.combatDamageProfile = source.combatDamageProfile;
+		}
 		if (!destination.moveScreenProfileDefined && source.moveScreenProfileDefined)
 		{
 			destination.moveScreenProfile = source.moveScreenProfile;
