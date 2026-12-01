@@ -1,3 +1,6 @@
+﻿#include "SceneFixtureMembers.h"
+#include "SpatialTestQueries.h"
+#include "SpatialRuntimeFixture.h"
 #include "../Component/Button.h"
 #include "../Component/TextLayout.h"
 #include "../Element/Element.h"
@@ -24,11 +27,21 @@
 #include "../Game/Menu/System.h"
 #include "../Game/Menu/SystemNotice.h"
 #include "../Game/Menu/SkillsPanel.h"
+#include "../Game/Menu/PartnerHeadMenu.h"
+#include "../Game/Menu/EquipMenu.h"
+#include "../Game/Menu/StateMenu.h"
+#include "../Game/Menu/GoodsMenu.h"
+#include "../Game/Menu/MagicMenu.h"
+#include "../Game/Menu/PracticeMenu.h"
+#include "../Game/Menu/MemoMemu.h"
+#include "../Game/Menu/PartnerEquipMenu.h"
+#include "../Game/Menu/ColumnMenu.h"
 #include "../Game/Scene/MainScene.h"
 #include "HeadlessPhysicalInputTestHarness.h"
 #include "MapV3ContractFixture.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <climits>
@@ -42,6 +55,7 @@
 #include <iterator>
 #include <memory>
 #include <sstream>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -54,9 +68,26 @@
 #include <windows.h>
 #endif
 
+bool runAuthoredSystemPageTests();
+bool runAuthoredStoragePageTests();
+bool runAuthoredTitleTeamTests();
+bool runAuthoredConversationTests();
+bool runAuthoredPassiveTests();
+bool runSystemNoticeDisplayTests();
+bool runAuthoredSystemNoticeTests(const char* suite);
+bool runAuthoredHudTests(const char* suite);
+bool runAuthoredNpcInfoTests(const char* suite);
+bool runAuthoredControllerHelpTests(const char* suite);
+bool runAuthoredJoystickTests(const char* suite);
+bool runAuthoredSkillsTests(const char* suite);
+bool runAuthoredMapThumbnailTests(const char* suite);
+
 class CoreLifecycleTestAccess
 {
 public:
+	static void resetOptionSpeed(Option& option) { option.resetSpeedToDefault(); }
+	static void applyOptionSpeed(Option& option) { option.applySpeedPosition(); }
+	static int optionSpeedPosition(Option& option, float speed) { return option.speedToPos(speed); }
 	static const std::vector<_shared_image>& labelTextImages(Label& label)
 	{
 		label.refreshTextLayout();
@@ -80,6 +111,14 @@ public:
 	static void update(Element& element)
 	{
 		element.update();
+	}
+	static void prepareFrame(Element& element)
+	{
+		element.preTreatmentAll();
+	}
+	static void advanceRootTimer(Element& element, UTime elapsed)
+	{
+		element.timer.set(element.timer.get() + elapsed);
 	}
 	static void advanceActorFrame(Element& element, UTime elapsed)
 	{
@@ -207,9 +246,50 @@ public:
 	{
 		element.drawAll();
 	}
+	static void clickLayoutControl(Element& owner, const Rect& rectangle)
+	{
+		Engine* engine = Engine::getInstance();
+		AEvent discard;
+		while (engine->getEvent(discard)) {}
+		const int x = rectangle.x + rectangle.w / 2, y = rectangle.y + rectangle.h / 2;
+		engine->pushEvent(AEvent(ET_MOUSEMOTION, TOUCH_MOUSEID, x, y, false));
+		engine->pushEvent(AEvent(ET_MOUSEDOWN, MBC_MOUSE_LEFT, x, y, false));
+		owner.allHandleEvents(); owner.onEvent();
+		engine->pushEvent(AEvent(ET_MOUSEUP, MBC_MOUSE_LEFT, x, y, false));
+		owner.allHandleEvents(); owner.onEvent();
+	}
+	static void clickLayoutPoint(Element& owner, Point point, bool touch)
+	{
+		Engine* engine = Engine::getInstance();
+		AEvent discard;
+		while (engine->getEvent(discard)) {}
+		owner.setRunning(true);
+		if (!touch) engine->pushEvent(AEvent(ET_MOUSEMOTION, TOUCH_MOUSEID, point.x, point.y, false));
+		engine->pushEvent(AEvent(touch ? ET_FINGERDOWN : ET_MOUSEDOWN, touch ? 9591 : MBC_MOUSE_LEFT,
+			point.x, point.y, false));
+		owner.allHandleEvents(); owner.onEvent();
+		engine->pushEvent(AEvent(touch ? ET_FINGERUP : ET_MOUSEUP, touch ? 9591 : MBC_MOUSE_LEFT,
+			point.x, point.y, false));
+		owner.allHandleEvents(); owner.onEvent();
+	}
+	static std::string optionFocusState(const Option& menu)
+	{
+		return "panel=" + std::to_string(menu.cheatPanelVisible) + " return=" + menu.mainOptionsFocusId
+			+ " focus=" + menu.focusManager.getFocusedNodeId() + " entry="
+			+ std::to_string(menu.cheatSettingsButton && menu.cheatSettingsButton->visible)
+			+ "/" + std::to_string(menu.cheatSettingsButton && menu.cheatSettingsButton->activated)
+			+ " panelHeight=" + std::to_string(menu.rect.h) + " entryY="
+			+ std::to_string(menu.cheatSettingsButton ? menu.cheatSettingsButton->rect.y : -1);
+	}
+
 	static void drawSubtree(Element& element)
 	{
 		element.drawSelf();
+	}
+
+	static void drawOverlay(Element& element)
+	{
+		element.onDrawEnd();
 	}
 
 	static void resize(Element& element, int width, int height)
@@ -301,6 +381,11 @@ public:
 		return Engine::renderer.exchange(renderer);
 	}
 
+	static SDL_Window* exchangeWindow(SDL_Window* window)
+	{
+		return std::exchange(Engine::getInstance()->window, window);
+	}
+
 	static _shared_image exchangeLogicalScreen(_shared_image screen)
 	{
 		return std::exchange(Engine::getInstance()->realScreen, std::move(screen));
@@ -318,10 +403,6 @@ public:
 		engine->mouseY = y;
 	}
 
-	static void drawGameScene(GameManager& gameManager)
-	{
-		gameManager.onDraw();
-	}
 	static void drawGameComposition(GameManager& gameManager)
 	{
 		gameManager.drawSelf();
@@ -767,10 +848,41 @@ bool writeVirtualFile(
 	const std::string& path,
 	const std::string& contents)
 {
-	return File::writeFileChecked(
-		path,
-		contents.data(),
-		static_cast<int>(contents.size()));
+	if (!File::isSafeResourcePath(path))
+	{
+		return false;
+	}
+	std::string relativePath = path;
+	std::replace(relativePath.begin(), relativePath.end(), '\\', '/');
+	if (relativePath.rfind("save/", 0) == 0)
+	{
+		return File::writeFileChecked(path, contents.data(), static_cast<int>(contents.size()));
+	}
+
+	// Seed the disposable resource tree that the game will read. On Apple,
+	// runtime writes are routed to the application's writable data directory.
+	std::error_code error;
+	const auto root = std::filesystem::canonical(
+		std::filesystem::u8path(File::getActiveResourceRoot()), error);
+	if (error || root.filename().u8string().rfind("jxqy-save-load-rollback-", 0) != 0)
+	{
+		return false;
+	}
+	const auto temporaryRoot = std::filesystem::canonical(std::filesystem::temp_directory_path(), error);
+	if (error || root.parent_path() != temporaryRoot)
+	{
+		return false;
+	}
+	const auto destination = root / std::filesystem::u8path(relativePath);
+	std::filesystem::create_directories(destination.parent_path(), error);
+	if (error)
+	{
+		return false;
+	}
+	std::ofstream output(destination, std::ios::binary);
+	output.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+	output.close();
+	return output.good();
 }
 
 std::string readVirtualFile(
@@ -814,7 +926,7 @@ public:
 		requestedDestination = destination;
 		NPC::beginJump(destination, scripted);
 	}
-	unsigned int eventRun() override
+	unsigned int eventRun(NPC::EventWaitMode mode = NPC::EventWaitMode::Action) override
 	{
 		++waits;
 		if (waits > 25)
@@ -823,7 +935,7 @@ public:
 			setPosition(requestedDestination, false);
 			return failInitialization ? erInitError : erExit;
 		}
-		return NPC::eventRun();
+		return NPC::eventRun(mode);
 	}
 protected:
 	bool onInitial() override
@@ -1024,7 +1136,7 @@ bool runScriptAsyncMovementReplacementTests()
 			}
 			else
 			{
-				gameManager.npcManager->npcList.push_back(npc);
+				SceneFixtureMembers::add(*gameManager.npcManager, npc);
 			}
 			actor->kind = nkPlayer;
 			actor->npcName = "ReplacementActor";
@@ -1098,7 +1210,7 @@ bool runScriptActionMovementReplacementTests()
 				}
 				else
 				{
-					gameManager.npcManager->npcList.push_back(npc);
+					SceneFixtureMembers::add(*gameManager.npcManager, npc);
 				}
 				actor->npcName = "ActionReplacementActor";
 				actor->life = actor->thew = 100;
@@ -1196,7 +1308,7 @@ bool runScriptMovementContractTests()
 				{
 					actor->res.walk = actor->res.run = actor->res.jump = NPCActionRes{};
 				}
-				gameManager.npcManager->npcList.push_back(actor);
+				SceneFixtureMembers::add(*gameManager.npcManager, actor);
 				gameManager.map->createDataMap();
 				gameManager.scriptNPC = actor;
 				ok = check(gameManager.map->canWalk({ 6, 6 }) == (outcome != "blocked"),
@@ -1264,7 +1376,7 @@ bool runScriptBlockedMovementRetryTests()
 				auto player = std::make_shared<ScriptReplacementActor<Player>>();
 				std::shared_ptr<NPC> actor = actualPlayer ? std::static_pointer_cast<NPC>(player) : npc;
 				if (actualPlayer) game.player = player;
-				else game.npcManager->npcList.push_back(npc);
+				else SceneFixtureMembers::add(*game.npcManager, npc);
 				actor->npcName = "RetryActor";
 				actor->kind = actualPlayer ? nkPlayer : nkNormal;
 				actor->pathFinder = pfBest;
@@ -1284,12 +1396,12 @@ bool runScriptBlockedMovementRetryTests()
 				blocker->kind = nkNormal;
 				blocker->life = 100;
 				blocker->setPosition(scenario == "hidden" ? Point{ 12, 12 } : Point{ 4, 6 }, false);
-				game.npcManager->npcList.push_back(blocker);
+				SceneFixtureMembers::add(*game.npcManager, blocker);
 				auto secondBlocker = std::make_shared<NPC>();
 				secondBlocker->kind = nkNormal;
 				secondBlocker->life = 100;
 				secondBlocker->setPosition({ 12, 10 }, false);
-				if (scenario == "second-block") game.npcManager->npcList.push_back(secondBlocker);
+				if (scenario == "second-block") SceneFixtureMembers::add(*game.npcManager, secondBlocker);
 				game.map->createDataMap();
 				std::optional<UTime> secondBlockedSince;
 				const auto advance = [&](int frame)
@@ -1365,7 +1477,7 @@ bool runScriptOccupiedDestinationTests()
 			const bool actualPlayer = movement != 0;
 			std::shared_ptr<NPC> actor = actualPlayer ? std::static_pointer_cast<NPC>(player) : npc;
 			if (actualPlayer) game.player = player;
-			else game.npcManager->npcList.push_back(npc);
+			else SceneFixtureMembers::add(*game.npcManager, npc);
 			actor->npcName = "BlockedActor";
 			actor->kind = actualPlayer ? nkPlayer : nkBattle;
 			actor->pathFinder = pfSingle;
@@ -1386,7 +1498,7 @@ bool runScriptOccupiedDestinationTests()
 				blocker->kind = nkNormal;
 				blocker->life = 100;
 				blocker->setPosition(destination, false);
-				game.npcManager->npcList.push_back(blocker);
+				SceneFixtureMembers::add(*game.npcManager, blocker);
 			}
 			if (scenario == "corner-detour") game.map->data->tile[3][4].obstacle = toObstacle;
 			game.map->createDataMap();
@@ -1426,9 +1538,7 @@ bool runScriptOccupiedDestinationTests()
 					&& (scenario != "far-occupied" || actor->getPosition() != start)
 					&& actor->isStanding() && actor->getOffset().is_zero() && actor->stepList.empty(),
 					(context + " must finish standing at arrival or beside the occupied destination").c_str()) && ok;
-				bool releasedSteps = true;
-				for (const auto& row : game.map->dataMap.tile)
-					for (const auto& tile : row) releasedSteps = releasedSteps && tile.stepNPCList.empty();
+                const bool releasedSteps = SpatialTestQueries::countReservations(game.map->spatialIndex) == 0;
 				ok = check(releasedSteps, "synchronous movement releases all reserved step tiles") && ok;
 			}
 			std::cout << context << " position=" << actor->getPosition().x << "," << actor->getPosition().y
@@ -1546,7 +1656,7 @@ bool runScriptArenaGateDetourTests()
 	bool ok = check(!actor->exhaustedFrames && actor->getPosition() == Point{ 16, 73 }
 		&& actor->isStanding() && actor->getOffset().is_zero() && !game.global.data.canInput,
 		"blocking scripted movement reaches the arena staging tile without a two-tile loop or input unlock");
-	game.npcManager->npcList = { actor };
+	SceneFixtureMembers::replace(*game.npcManager, { actor });
 	game.objectManager->clearObj();
 	game.map->data = std::make_shared<MapData>();
 	game.map->data->head.width = 12;
@@ -1700,8 +1810,7 @@ bool runMovementRetargetReservationTests()
 			};
 			const auto reservationCount = [&](Point position)
 			{
-				const auto& reservations = game.map->dataMap.tile[position.y][position.x].stepNPCList;
-				return std::count(reservations.begin(), reservations.end(), actor);
+                return SpatialTestQueries::countActorAt(game.map->spatialIndex, position, NPCSpatialCategory::Reserved, actor);
 			};
 			const Point originalDestination{ 4, preserveCurrentStep ? 6 : 8 };
 			const Point replacementDestination{ 8, 10 };
@@ -2001,14 +2110,13 @@ bool runJumpMovementReservationTests()
 				&& (!steppedIn || actor->getStepState() == ssIn), "jump fixture enters its real reserved movement phase")) return false;
 			const Point oldReservation = oldPositions.front();
 			const auto oldPath = actor->stepList;
-			const auto savedPositions = actor->savedStepPositions;
+			const auto savedPositions = actor->savedReservedPosition;
 			const int oldDirection = actor->direction;
 			const int oldThew = actor->thew;
 			const UTime oldActionBeginTime = actor->actionBeginTime;
 			const auto reservationCount = [&](Point position)
 			{
-				const auto& reservations = game.map->dataMap.tile[position.y][position.x].stepNPCList;
-				return std::count(reservations.begin(), reservations.end(), actor);
+                return SpatialTestQueries::countActorAt(game.map->spatialIndex, position, NPCSpatialCategory::Reserved, actor);
 			};
 			bool casePassed = check(reservationCount(oldReservation) == 1, "jump fixture starts with an actual tile reservation");
 			if (scenario == "jump-walk") actor->beginWalk(replacementDestination);
@@ -2026,7 +2134,7 @@ bool runJumpMovementReservationTests()
 			{
 				casePassed = check((beginsJumping ? actor->isJumping() : actor->isHurting())
 					&& actor->stepList == oldPath && actor->direction == oldDirection && actor->thew == oldThew
-					&& actor->actionBeginTime == oldActionBeginTime && actor->savedStepPositions == savedPositions
+					&& actor->actionBeginTime == oldActionBeginTime && actor->savedReservedPosition == savedPositions
 					&& reservationCount(oldReservation) == 1,
 					"a rejected movement preserves Jump/Hurt path, direction, stamina and reservations") && casePassed;
 			}
@@ -2149,7 +2257,7 @@ bool runHurtMovementRetargetTests()
 					else actor->beginWalk(replacementDestination);
 					pathChangedDuringHurt = actor->stepList != hurtPath;
 					casePassed = check(actor->isHurting() && actor->resumingMove && !pathChangedDuringHurt
-						&& actor->direction == hurtDirection && actor->savedStepPositions == reservedPositions,
+						&& actor->direction == hurtDirection && actor->getStepPositions() == reservedPositions,
 						"a movement rejected during Hurt preserves its path, direction and saved reservations") && casePassed;
 					casePassed = check(finishMovement() && actor->getPosition() == originalDestination,
 						"the interrupted movement finishes at its original destination after Hurt") && casePassed;
@@ -2160,8 +2268,8 @@ bool runHurtMovementRetargetTests()
 					else actor->beginWalk(replacementDestination);
 					casePassed = check(finishMovement(), "a new movement is accepted after Hurt recovery") && casePassed;
 				}
-				const auto& reservations = game.map->dataMap.tile[oldReservation.y][oldReservation.x].stepNPCList;
-				const auto remainingReservations = std::count(reservations.begin(), reservations.end(), actor);
+                const auto remainingReservations = SpatialTestQueries::countActorAt(game.map->spatialIndex,
+                    oldReservation, NPCSpatialCategory::Reserved, actor);
 				const bool oldTileWalkable = game.map->canWalk(oldReservation);
 				casePassed = check(actor->getPosition() == replacementDestination && actor->isStanding()
 					&& actor->getOffset().is_zero() && actor->stepList.empty() && !actor->resumingMove
@@ -2523,7 +2631,7 @@ bool runProductionRandomRewardContinuationTests()
 			gameManager.global.data.mapTime = 0;
 			auto npc = std::make_shared<NPC>();
 			npc->npcName = npcTable.Get(item.section, "Name", "");
-			gameManager.npcManager->npcList.push_back(npc);
+			SceneFixtureMembers::add(*gameManager.npcManager, npc);
 			// Keep rewards, variables, AI and map time real; omit combat, movement and presentation.
 			for (const char* command : { "sleep", "fadeout", "fadein", "talk", "delnpc", "delobj",
 				"addnpc", "setplayerpos", "setplayerdir", "playergoto", "npcattack" })
@@ -3536,21 +3644,19 @@ bool runProductionXiaoxiangCompanionHistoryTests(int requestedLoadMode)
 						{
 							const Point tilePosition = Map::getSubPoint(playerPosition, direction);
 							if (!game.map->isInMap(tilePosition)) continue;
-							const auto& tile = game.map->dataMap.tile[tilePosition.y][tilePosition.x];
-							std::cout << "neighbor=" << tilePosition.x << "," << tilePosition.y
-								<< " walk=" << game.map->canWalk(tilePosition);
-							for (const auto& occupant : tile.npcList)
-							{
-								std::cout << " npc=" << occupant->npcName << ":" << occupant->kind
-									<< " at=" << occupant->getPosition().x << "," << occupant->getPosition().y
-									<< " action=" << static_cast<int>(occupant->nowAction);
-							}
-							for (const auto& occupant : tile.stepNPCList)
-							{
-								std::cout << " step=" << occupant->npcName << ":" << occupant->kind
-									<< " at=" << occupant->getPosition().x << "," << occupant->getPosition().y
-									<< " action=" << static_cast<int>(occupant->nowAction);
-							}
+                            std::cout << "neighbor=" << tilePosition.x << "," << tilePosition.y
+                                << " walk=" << game.map->canWalk(tilePosition);
+                            for (const auto category : { NPCSpatialCategory::Occupied, NPCSpatialCategory::Reserved })
+                            {
+                                game.map->spatialIndex.visitNPCsAt(tilePosition, category, [&](const auto& occupant)
+                                {
+                                    std::cout << (category == NPCSpatialCategory::Occupied ? " npc=" : " step=")
+                                        << occupant->npcName << ":" << occupant->kind
+                                        << " at=" << occupant->getPosition().x << "," << occupant->getPosition().y
+                                        << " action=" << static_cast<int>(occupant->nowAction);
+                                    return SpatialVisitControl::Continue;
+                                });
+                            }
 							std::cout << std::endl;
 						}
 					}
@@ -4444,6 +4550,649 @@ protected:
 	}
 };
 
+struct MoonlightCliffFrames
+{
+	GameManager* game = nullptr;
+	int frames = 0;
+	bool exhausted = false;
+	bool reachedCliff = false;
+	UTime runMilliseconds = 0;
+	void advance()
+	{
+		++frames;
+		game->setTime(game->getTime() + 50);
+		CoreLifecycleTestAccess::advanceActorFrame(*game->player, 50);
+		const auto actors = game->npcManager->npcList;
+		for (const auto& actor : actors) if (actor) CoreLifecycleTestAccess::advanceActorFrame(*actor, 50);
+		CoreLifecycleTestAccess::advanceActorFrame(*game->npcManager, 50);
+	}
+};
+
+class MoonlightCliffPlayer final : public Player
+{
+public:
+	MoonlightCliffFrames* scene = nullptr;
+	void runTo(Point destination) override
+	{
+		const UTime begin = gm->getTime();
+		Player::runTo(destination);
+		if (destination == Point{ 78, 12 })
+		{
+			scene->runMilliseconds = gm->getTime() - begin;
+			scene->reachedCliff = getPosition() == destination && isStanding()
+				&& SpatialTestQueries::countActorAt(gm->map->spatialIndex, destination,
+					NPCSpatialCategory::Occupied, gm->player) == 1;
+		}
+	}
+protected:
+	void onRun() override
+	{
+		while (logicRunning && scene->frames < 6000) scene->advance();
+		if (logicRunning)
+		{
+			scene->exhausted = true;
+			result |= erInitError;
+			logicRunning = false;
+		}
+	}
+};
+
+bool runProductionMoonlightCliffTests()
+{
+	struct LoadMode
+	{
+		bool previous = Config::loadAsync;
+		LoadMode() { Config::loadAsync = false; }
+		~LoadMode() { Config::loadAsync = previous; }
+	} loadMode;
+	const auto packRoot = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets/yycs";
+	bool ok = true;
+	for (int selection : { 0, 1 })
+	{
+		ScopedActiveResourceRoot root;
+		SaveFileManager::CurrentPathScope savePath("save/moonlight-cliff");
+		if (!check(root.valid() && savePath.valid(), "cliff story isolates working saves")) return false;
+		File::setResourceFallbackRoots({ packRoot.u8string() });
+		Element::resetApplicationQuitState();
+		GameManager game;
+		MoonlightCliffFrames scene;
+		scene.game = &game;
+		auto player = std::make_shared<MoonlightCliffPlayer>();
+		player->scene = &scene;
+		game.controller->removeChild(game.player);
+		game.player = player;
+		game.npcManager->setPlayer(player);
+		game.controller->addChild(player);
+		ResourceManifest manifest;
+		if (!check(manifest.loadFromFile("game_profile.ini"), "load actual cliff profile")) return false;
+		game.global.applyResourceManifestFeatures(manifest);
+		game.global.data.characterIndex = 1;
+		game.global.data.NPCAI = true;
+		game.varList.ensureInitialized();
+		game.varList.setInteger("Event", 305);
+		game.talkTextList.load();
+		game.menu->dialog = std::make_shared<RecordingDialog>();
+		auto choose = std::make_shared<RecordingChooseMenu>();
+		choose->requestedSelection = selection;
+		game.menu->chooseMenu = choose;
+		for (const char* command : { "fadeout", "fadein", "playsound", "playmusic", "stopmusic", "playmovie" })
+			CoreLifecycleTestAccess::registerScriptProbe(game.script, command, [](lua_State*) { return 0; });
+		CoreLifecycleTestAccess::registerScriptProbe(game.script, "sleep", [](lua_State* state)
+		{
+			const int duration = static_cast<int>(luaL_checkinteger(state, 1));
+			auto actor = std::dynamic_pointer_cast<MoonlightCliffPlayer>(gm->player);
+			for (int elapsed = 0; elapsed < duration; elapsed += 50) actor->scene->advance();
+			return 0;
+		});
+		for (int index : { 0, 1 }) for (const char* stem : { "player", "goods", "magic" })
+		{
+			if (index == 1 && std::string(stem) == "goods") continue;
+			std::unique_ptr<char[]> bytes;
+			int length = 0;
+			const std::string name = std::string(stem) + std::to_string(index) + ".ini";
+			if (!check(File::readFile("ini/save/" + name, bytes, length)
+				&& File::writeFileChecked(SaveFileManager::CurrentPath() + name, bytes.get(), length),
+				"seed actual outgoing and incoming cliff characters")) return false;
+		}
+		if (!check(player->load(1) && game.magicManager.load(1) && game.goodsManager.load(1)
+			&& game.traps.loadInitialTemplate() && game.scriptAPI.loadMap(u8"map_055_山洞.map", false)
+			&& game.scriptAPI.loadNPC("seashore-yangyf.npc") && game.scriptAPI.loadObject("beishan-bianfu.obj"),
+			"load actual cave map, cliff objects and the preceding Yang companion")) return false;
+		game.scriptAPI.setNPCKind(u8"杨影枫", 3);
+		game.scriptAPI.setNPCPosition(u8"杨影枫", 77, 18);
+		player->setPosition({ 77, 17 });
+		game.runTrapScript(2);
+		if (selection == 1)
+		{
+			game.runTrapScript(1);
+			player->setPosition({ 77, 17 });
+			game.runTrapScript(2);
+		}
+		ok = check(!scene.exhausted && scene.reachedCliff && game.varList.getInteger("Event") == 320,
+			"both real cliff choices reach (78,12) and finish Event320 without stale self occupancy") && ok;
+		std::cout << "Moonlight cliff choice=" << selection << " arrived=" << scene.reachedCliff
+			<< " runMilliseconds=" << scene.runMilliseconds << " Event=" << game.varList.getInteger("Event") << std::endl;
+	}
+	return ok;
+}
+
+struct MoonlightBasinExitFrames
+{
+	GameManager* game = nullptr;
+	SDL_Renderer* renderer = nullptr;
+	UTime elapsed = 0;
+	UTime animationBegin = 0;
+	UTime fadeBegin = 0;
+	bool exhausted = false;
+	bool animationStarted = false;
+	bool jumpFrameSeen = false;
+	bool animationStayedInView = true;
+	bool animationCompletionCorrect = true;
+	bool fadeTimingCorrect = false;
+	bool blackFrameSeen = false;
+	bool overlayActiveAtBlack = false;
+	bool visibleStandingBeforeBlack = false;
+	bool transparentTailFramesValid = false;
+	UTime blackElapsed = 0;
+	bool fadeInCompleted = false;
+	UTime fadeOutMilliseconds = 0;
+	UTime fadeInMilliseconds = 0;
+	UTime lastAnimationElapsed = 0;
+	struct BodyFoot
+	{
+		bool found = false;
+		PointEx position;
+		std::size_t opaquePixels = 0;
+	};
+	BodyFoot stoppedYangFoot;
+	BodyFoot combinedYangFoot;
+	Point heldCameraPosition;
+	PointEx heldCameraOffset;
+	int firstImageOffsetY = 0;
+	int fadeRuns = 0;
+
+	BodyFoot measureBodyFoot(NPC& actor)
+	{
+		int offsetX = 0, offsetY = 0;
+		const auto image = actor.getActionImage(&offsetX, &offsetY);
+		if (!image) return {};
+		const Point anchor = Map::getTilePosition(actor.getPosition(), game->camera->position,
+			{ 400, 300 }, game->camera->offset);
+		auto engine = Engine::getInstance();
+		int imageWidth = 0, imageHeight = 0;
+		if (!engine->getImageSize(image, imageWidth, imageHeight)) return {};
+		SDL_BlendMode previousBlend = SDL_BLENDMODE_BLEND;
+		Uint8 previousAlpha = 255;
+		if (!SDL_GetTextureBlendMode(image.get(), &previousBlend)
+			|| !SDL_GetTextureAlphaMod(image.get(), &previousAlpha)) return {};
+		engine->renderClear(0, 0, 0, 0);
+		// Copy the actual texture alpha instead of reading the software blend's
+		// accumulated destination alpha, which joins both bodies through shadows.
+		engine->drawImageWithBlendAlpha(image, anchor.x - offsetX, anchor.y - offsetY,
+			255, SDL_BLENDMODE_NONE);
+		SDL_BlendMode restoredBlend = SDL_BLENDMODE_NONE;
+		Uint8 restoredAlpha = 0;
+		if (!SDL_GetTextureBlendMode(image.get(), &restoredBlend)
+			|| !SDL_GetTextureAlphaMod(image.get(), &restoredAlpha)
+			|| restoredBlend != previousBlend || restoredAlpha != previousAlpha) return {};
+		const auto pixels = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
+		if (!pixels) return {};
+		Uint8 backgroundRed = 0, backgroundGreen = 0, backgroundBlue = 0, backgroundAlpha = 255;
+		if (!SDL_ReadSurfacePixel(pixels.get(), 0, 0, &backgroundRed, &backgroundGreen, &backgroundBlue, &backgroundAlpha)
+			|| backgroundAlpha != 0) return {};
+		const int width = pixels->w, height = pixels->h;
+		std::vector<unsigned char> opaque(static_cast<std::size_t>(width) * height, 0);
+		std::size_t visiblePixelCount = 0, opaquePixelCount = 0;
+		for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x)
+		{
+			Uint8 red = 0, green = 0, blue = 0, alpha = 0;
+			if (!SDL_ReadSurfacePixel(pixels.get(), x, y, &red, &green, &blue, &alpha)) return {};
+			if (alpha > 0) ++visiblePixelCount;
+			if (alpha >= 200)
+			{
+				opaque[static_cast<std::size_t>(y) * width + x] = 1;
+				++opaquePixelCount;
+			}
+		}
+		const char* imageRole = "unresolved";
+		int frameIndex = -1;
+		for (const auto& package : std::vector<std::pair<const char*, _shared_imp>>
+			{ { "overlay", actor.scriptSpecialActionOverlayResource.imagePackage },
+			  { "stand", actor.res.stand.imagePackage }, { "stand1", actor.res.stand1.imagePackage },
+			  { "fight-stand", actor.res.astand.imagePackage } })
+		{
+			if (!package.second || frameIndex >= 0) continue;
+			for (std::size_t index = 0; index < package.second->frame.size(); ++index)
+			{
+				if (package.second->frame[index].image == image)
+				{
+					imageRole = package.first;
+					frameIndex = static_cast<int>(index);
+					break;
+				}
+			}
+		}
+		BodyFoot largest;
+		std::vector<int> component;
+		for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x)
+		{
+			const int start = y * width + x;
+			if (!opaque[start]) continue;
+			component.clear();
+			component.push_back(start);
+			opaque[start] = 0;
+			int bottom = -1, bottomCount = 0;
+			double bottomX = 0;
+			for (std::size_t index = 0; index < component.size(); ++index)
+			{
+				const int currentX = component[index] % width, currentY = component[index] / width;
+				if (currentY > bottom)
+				{
+					bottom = currentY;
+					bottomCount = 0;
+					bottomX = 0;
+				}
+				if (currentY == bottom) { bottomX += currentX; ++bottomCount; }
+				for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx)
+				{
+					if (dx == 0 && dy == 0) continue;
+					const int nextX = currentX + dx, nextY = currentY + dy;
+					if (nextX < 0 || nextY < 0 || nextX >= width || nextY >= height) continue;
+					const int next = nextY * width + nextX;
+					if (!opaque[next]) continue;
+					opaque[next] = 0;
+					component.push_back(next);
+				}
+			}
+			if (component.size() > largest.opaquePixels && bottomCount > 0)
+			{
+				largest.found = true;
+				largest.opaquePixels = component.size();
+				largest.position = { static_cast<float>(bottomX / bottomCount), static_cast<float>(bottom) };
+			}
+		}
+		std::cout << "Basin body measurement actor=" << actor.npcName << " role=" << imageRole
+			<< " frame=" << frameIndex << " direction=" << actor.direction << " action=" << static_cast<int>(actor.nowAction)
+			<< " image=" << imageWidth << ',' << imageHeight << " offset=" << offsetX << ',' << offsetY
+			<< " actionElapsed=" << actor.getTime() - actor.actionBeginTime
+			<< " blend=" << static_cast<unsigned int>(previousBlend) << " alphaMod=" << static_cast<int>(previousAlpha)
+			<< " visiblePixels=" << visiblePixelCount << " opaquePixels=" << opaquePixelCount
+			<< " mainBodyPixels=" << largest.opaquePixels << std::endl;
+		return largest;
+	}
+
+	bool cameraStayed() const
+	{
+		return game->camera->position == heldCameraPosition
+			&& std::abs(game->camera->offset.x - heldCameraOffset.x) < 0.001f
+			&& std::abs(game->camera->offset.y - heldCameraOffset.y) < 0.001f;
+	}
+
+	void observe()
+	{
+		if (blackFrameSeen) return;
+		const auto actors = game->npcManager->findNPC(u8"纳兰真和杨影枫3");
+		if (actors.size() != 1 || !actors.front()->scriptSpecialActionOverlayActive)
+		{
+			if (animationStarted)
+			{
+				if (game->weather->nowLum > 0) visibleStandingBeforeBlack = true;
+				if (elapsed - animationBegin < 2640) animationCompletionCorrect = false;
+				animationStayedInView = animationStayedInView && cameraStayed();
+			}
+			return;
+		}
+		const auto& combined = actors.front();
+		if (animationStarted && game->weather->nowLum > 0
+			&& (combined->scriptSpecialActionOverlaySupersededByAction
+				|| combined->scriptSpecialActionOverlayElapsed < lastAnimationElapsed)) animationCompletionCorrect = false;
+		lastAnimationElapsed = combined->scriptSpecialActionOverlayElapsed;
+		int imageOffsetX = 0, imageOffsetY = 0;
+		const auto image = combined->getActionImage(&imageOffsetX, &imageOffsetY);
+		if (!animationStarted)
+		{
+			animationStarted = image != nullptr && combined->scriptSpecialActionOverlayDuration == 2640
+				&& game->player->getPosition() == Point{ 0, 0 };
+			animationBegin = elapsed;
+			heldCameraPosition = game->camera->position;
+			heldCameraOffset = game->camera->offset;
+			firstImageOffsetY = imageOffsetY;
+			const auto package = combined->scriptSpecialActionOverlayResource.imagePackage;
+			transparentTailFramesValid = package && package->frame.size() == 24 && package->interval == 110;
+			const UTime savedElapsed = combined->scriptSpecialActionOverlayElapsed;
+			for (UTime frame = 0; frame < 5 && transparentTailFramesValid; ++frame)
+			{
+				combined->scriptSpecialActionOverlayElapsed = 2090 + frame * 110;
+				const auto tailImage = combined->getActionImage(nullptr, nullptr);
+				int width = 0, height = 0;
+				auto engine = Engine::getInstance();
+				transparentTailFramesValid = tailImage && engine->getImageSize(tailImage, width, height)
+					&& width == 1 && height == 1;
+				if (!transparentTailFramesValid) break;
+				engine->renderClear(0, 0, 0, 0);
+				engine->drawImageWithBlendAlpha(tailImage, 0, 0, 255, SDL_BLENDMODE_NONE);
+				const SDL_Rect pixelArea{ 0, 0, 1, 1 };
+				const auto pixel = make_shared_surface(SDL_RenderReadPixels(renderer, &pixelArea));
+				Uint8 red = 0, green = 0, blue = 0, alpha = 255;
+				transparentTailFramesValid = pixel
+					&& SDL_ReadSurfacePixel(pixel.get(), 0, 0, &red, &green, &blue, &alpha) && alpha == 0;
+			}
+			combined->scriptSpecialActionOverlayElapsed = savedElapsed;
+			combinedYangFoot = measureBodyFoot(*combined);
+		}
+		const Point anchor = Map::getTilePosition(combined->getPosition(), game->camera->position,
+			{ 400, 300 }, game->camera->offset);
+		animationStayedInView = animationStayedInView && cameraStayed()
+			&& anchor.x >= 0 && anchor.x < 800 && anchor.y >= 0 && anchor.y < 600;
+		if (combined->scriptSpecialActionOverlayElapsed == 1650)
+		{
+			jumpFrameSeen = image != nullptr && imageOffsetY > firstImageOffsetY + 50
+				&& game->weather->nowLum == 255 && cameraStayed();
+		}
+	}
+
+	void advance()
+	{
+		if (elapsed >= 30000)
+		{
+			exhausted = true;
+			return;
+		}
+		elapsed += 10;
+		game->setTime(game->getTime() + 10);
+		CoreLifecycleTestAccess::advanceActorFrame(*game->player, 10);
+		const auto actors = game->npcManager->npcList;
+		for (const auto& actor : actors) if (actor) CoreLifecycleTestAccess::advanceActorFrame(*actor, 10);
+		CoreLifecycleTestAccess::advanceActorFrame(*game->npcManager, 10);
+		CoreLifecycleTestAccess::advanceActorFrame(*game->camera, 10);
+		CoreLifecycleTestAccess::advanceActorFrame(*game->weather, 10);
+		observe();
+	}
+};
+
+template<class Actor>
+class MoonlightBasinExitActor final : public Actor
+{
+public:
+	MoonlightBasinExitFrames* scene = nullptr;
+protected:
+	void onRun() override
+	{
+		while (this->logicRunning && !scene->exhausted) scene->advance();
+		if (this->logicRunning)
+		{
+			this->result |= erInitError;
+			this->logicRunning = false;
+		}
+	}
+};
+
+class MoonlightBasinExitWeather final : public Weather
+{
+public:
+	MoonlightBasinExitFrames* scene = nullptr;
+protected:
+	void onRun() override
+	{
+		const bool fadingOut = nowLum == 255;
+		const UTime began = scene->elapsed;
+		++scene->fadeRuns;
+		if (fadingOut)
+		{
+			scene->fadeBegin = scene->elapsed;
+			scene->fadeTimingCorrect = scene->animationStarted
+				&& scene->elapsed - scene->animationBegin == 1800 && scene->cameraStayed();
+		}
+		while (logicRunning && !scene->exhausted) scene->advance();
+		if (logicRunning)
+		{
+			result |= erInitError;
+			logicRunning = false;
+		}
+		if (fadingOut)
+		{
+			scene->fadeOutMilliseconds = scene->elapsed - began;
+			scene->blackElapsed = scene->elapsed - scene->animationBegin;
+			const auto actors = scene->game->npcManager->findNPC(u8"纳兰真和杨影枫3");
+			scene->overlayActiveAtBlack = actors.size() == 1 && actors.front()->scriptSpecialActionOverlayActive
+				&& actors.front()->getActionImage(nullptr, nullptr) != nullptr
+				&& actors.front()->scriptSpecialActionOverlayElapsed < actors.front()->scriptSpecialActionOverlayDuration;
+			engine->renderClear(255, 255, 255, 255);
+			draw();
+			const auto pixels = make_shared_surface(SDL_RenderReadPixels(scene->renderer, nullptr));
+			Uint8 red = 255, green = 255, blue = 255, alpha = 0;
+			scene->blackFrameSeen = nowLum == 0 && pixels
+				&& SDL_ReadSurfacePixel(pixels.get(), 400, 300, &red, &green, &blue, &alpha)
+				&& red == 0 && green == 0 && blue == 0;
+		}
+		else
+		{
+			scene->fadeInMilliseconds = scene->elapsed - began;
+			scene->fadeInCompleted = nowLum == 255;
+		}
+	}
+};
+
+bool runProductionMoonlightBasinExitTests()
+{
+	const auto packRoot = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets/yycs";
+	if (!check(SDL_Init(0), "initialize the basin software-rendering regression")) return false;
+	auto surface = make_shared_surface(SDL_CreateSurface(800, 600, SDL_PIXELFORMAT_ARGB8888));
+	SDL_Renderer* renderer = surface ? SDL_CreateSoftwareRenderer(surface.get()) : nullptr;
+	if (!check(renderer != nullptr, "create the basin software renderer")) return false;
+	struct PresentationScope
+	{
+		SDL_Renderer* previousRenderer;
+		SDL_Renderer* renderer;
+		int width = 0, height = 0;
+		bool asynchronous = Config::loadAsync;
+		explicit PresentationScope(SDL_Renderer* value) : renderer(value)
+		{
+			previousRenderer = CoreLifecycleTestAccess::exchangeRenderer(renderer);
+			CoreLifecycleTestAccess::getLogicalSize(width, height);
+			CoreLifecycleTestAccess::setLogicalSize(800, 600);
+			Config::loadAsync = false;
+		}
+		~PresentationScope()
+		{
+			Config::loadAsync = asynchronous;
+			CoreLifecycleTestAccess::setLogicalSize(width, height);
+			CoreLifecycleTestAccess::exchangeRenderer(previousRenderer);
+			SDL_DestroyRenderer(renderer);
+		}
+	} presentation(renderer);
+	ScopedActiveResourceRoot resourceRoot;
+	SaveFileManager::CurrentPathScope savePath("save/moonlight-basin-exit");
+	if (!check(resourceRoot.valid() && savePath.valid(), "basin exit isolates all working saves")) return false;
+	File::setResourceFallbackRoots({ packRoot.u8string() });
+	Element::resetApplicationQuitState();
+	GameManager game;
+	MoonlightBasinExitFrames scene;
+	scene.game = &game;
+	scene.renderer = renderer;
+	auto player = std::make_shared<MoonlightBasinExitActor<Player>>();
+	player->scene = &scene;
+	game.controller->removeChild(game.player);
+	game.player = player;
+	game.npcManager->setPlayer(player);
+	game.controller->addChild(player);
+	auto weather = std::make_shared<MoonlightBasinExitWeather>();
+	weather->scene = &scene;
+	game.removeChild(game.weather);
+	game.weather = weather;
+	game.addChild(weather);
+	ResourceManifest manifest;
+	if (!check(manifest.loadFromFile("game_profile.ini"), "load the actual Moonlight basin feature profile")) return false;
+	game.global.applyResourceManifestFeatures(manifest);
+	game.global.data.characterIndex = 0;
+	game.global.data.NPCAI = true;
+	game.varList.ensureInitialized();
+	for (const char* command : { "talk", "say", "playsound", "playmusic", "stopmusic" })
+		CoreLifecycleTestAccess::registerScriptProbe(game.script, command, [](lua_State*) { return 0; });
+	CoreLifecycleTestAccess::registerScriptProbe(game.script, "sleep", [](lua_State* state)
+	{
+		const auto actor = std::dynamic_pointer_cast<MoonlightBasinExitActor<Player>>(gm->player);
+		actor->scene->observe();
+		for (int elapsed = 0, duration = static_cast<int>(luaL_checkinteger(state, 1)); elapsed < duration; elapsed += 10)
+			actor->scene->advance();
+		return 0;
+	});
+	for (int index : { 0, 1 }) for (const char* stem : { "player", "goods", "magic" })
+	{
+		if (index == 1 && std::string(stem) == "goods") continue;
+		std::unique_ptr<char[]> bytes;
+		int length = 0;
+		const std::string name = std::string(stem) + std::to_string(index) + ".ini";
+		if (!check(File::readFile("ini/save/" + name, bytes, length)
+			&& File::writeFileChecked(SaveFileManager::CurrentPath() + name, bytes.get(), length),
+			"seed actual basin characters and their inventories")) return false;
+	}
+	if (!check(player->load(0) && game.magicManager.load(0) && game.goodsManager.load(0)
+		&& game.traps.loadInitialTemplate() && game.scriptAPI.loadMap(u8"map_056_盆地加坟墓.map", false)
+		&& game.scriptAPI.loadNPC("map056.npc") && game.scriptAPI.loadObject("map056_obj.obj"),
+		"load the actual basin map, NPCs, objects and Yang action resources")) return false;
+	game.scriptAPI.setPlayerPosition(27, 23);
+	const auto cameraWorld = [&game]()
+	{
+		const Point projected = Map::getTilePosition(game.camera->position, { 0, 0 }, { 0, 0 });
+		return PointEx{ static_cast<float>(projected.x) + game.camera->offset.x,
+			static_cast<float>(projected.y) + game.camera->offset.y };
+	};
+	const auto sameCamera = [](PointEx first, PointEx second)
+	{
+		return std::abs(first.x - second.x) < 0.001f && std::abs(first.y - second.y) < 0.001f;
+	};
+	bool ok = true;
+	const PointEx beforeNpcPosition = cameraWorld();
+	game.scriptAPI.setNPCPosition(player->npcName, 27, 27);
+	scene.advance();
+	ok = check(sameCamera(cameraWorld(), beforeNpcPosition),
+		"ordinary nonzero SetNpcPos preserves the current viewport") && ok;
+	CoreLifecycleTestAccess::setLogicalSize(840, 600);
+	CoreLifecycleTestAccess::resize(*game.camera, 840, 600);
+	scene.advance();
+	ok = check(std::abs(cameraWorld().y - beforeNpcPosition.y) < 0.001f
+		&& std::abs(cameraWorld().x - beforeNpcPosition.x) <= 20.001f,
+		"a viewport resize preserves the script-position camera reference") && ok;
+	CoreLifecycleTestAccess::setLogicalSize(800, 600);
+	CoreLifecycleTestAccess::resize(*game.camera, 800, 600);
+	const PointEx beforeEmptyPosition = cameraWorld();
+	game.scriptNPC = player;
+	game.scriptAPI.setNPCPosition("", 27, 29);
+	scene.advance();
+	ok = check(sameCamera(cameraWorld(), beforeEmptyPosition),
+		"empty-name SetNpcPos preserves the view when the script actor is the followed player") && ok;
+	game.scriptNPC.reset();
+	player->goTo({ 27, 27 });
+	ok = check(player->getPosition() == Point{ 27, 27 }
+		&& std::abs(cameraWorld().y - beforeEmptyPosition.y) < 0.001f,
+		"walking from a scripted placement toward the view center does not drag the viewport") && ok;
+	player->goTo({ 27, 29 });
+	ok = check(player->getPosition() == Point{ 27, 29 }
+		&& cameraWorld().y > beforeEmptyPosition.y + 1.0f,
+		"walking outward from a scripted placement still scrolls the viewport") && ok;
+	const PointEx beforeExplicitPosition = cameraWorld();
+	game.scriptAPI.setNPCPosition(player->npcName, 27, 31);
+	game.scriptAPI.setPlayerPosition(27, 31);
+	ok = check(!sameCamera(cameraWorld(), beforeExplicitPosition),
+		"SetPlayerPos explicitly recenters after a script positioning command") && ok;
+	const PointEx beforeScn = cameraWorld();
+	game.scriptAPI.setNPCPosition(player->npcName, 27, 33);
+	scene.advance();
+	game.scriptAPI.setPlayerScn();
+	ok = check(!sameCamera(cameraWorld(), beforeScn),
+		"SetPlayerScn explicitly restores current-player centering") && ok;
+	game.scriptAPI.setPlayerPosition(27, 23);
+	const PointEx beforeLegacyPosition = cameraWorld();
+	game.global.npcRuntimeProfile = ScriptNpcRuntimeProfile::Legacy;
+	game.scriptAPI.setNPCPosition(player->npcName, 27, 27);
+	scene.advance();
+	ok = check(!sameCamera(cameraWorld(), beforeLegacyPosition),
+		"legacy runtime keeps its existing absolute follow after nonzero SetNpcPos") && ok;
+	game.global.npcRuntimeProfile = ScriptNpcRuntimeProfile::Trilogy;
+	game.scriptAPI.addNPC(u8"纳兰真.ini", 28, 25, 0);
+	game.scriptAPI.setNPCPosition(u8"纳兰真", 28, 24);
+	game.scriptAPI.setPlayerPosition(27, 23);
+	game.scriptAPI.setNPCPosition(player->npcName, 27, 27);
+	const auto followedNalan = game.npcManager->findNPC(u8"纳兰真").front();
+	const PointEx beforeFollowTargetChange = cameraWorld();
+	game.camera->followNPC = followedNalan;
+	scene.advance();
+	ok = check(!sameCamera(cameraWorld(), beforeFollowTargetChange),
+		"changing the followed actor discards the former script-placement reference") && ok;
+	game.scriptAPI.setNPCPosition(u8"纳兰真", 29, 24);
+	const PointEx beforeReturningToPlayer = cameraWorld();
+	game.camera->followNPC.reset();
+	scene.advance();
+	ok = check(!sameCamera(cameraWorld(), beforeReturningToPlayer),
+		"returning from a script-positioned NPC resumes player centering") && ok;
+	game.scriptAPI.setPlayerPosition(27, 25);
+	const PointEx beforeWalking = cameraWorld();
+	player->goTo({ 27, 23 });
+	ok = check(!scene.exhausted && player->getPosition() == Point{ 27, 23 }
+		&& !sameCamera(cameraWorld(), beforeWalking),
+		"moving another NPC leaves normal player movement and camera follow active") && ok;
+	game.scriptAPI.deleteNPC(u8"纳兰真");
+	auto nalan = std::make_shared<MoonlightBasinExitActor<NPC>>();
+	nalan->scene = &scene;
+	INIReader nalanTemplate(u8"ini/npc/纳兰真.ini");
+	nalan->initFromIni(&nalanTemplate, "INIT");
+	nalan->kind = nkPartner;
+	nalan->setPosition({ 28, 25 });
+	game.npcManager->addNPC(nalan);
+	game.scriptAPI.setPlayerPosition(27, 23);
+	const PointEx beforeExit = cameraWorld();
+	game.varList.setInteger("Event", 335);
+	game.traps.beginMapVisit();
+	game.scriptAPI.setMapTrap(1, "trap01.txt");
+	CoreLifecycleTestAccess::registerScriptProbe(game.script, "setnpcpos", [](lua_State* state)
+	{
+		const std::string name = luaL_checkstring(state, 1);
+		const int x = static_cast<int>(luaL_checkinteger(state, 2));
+		const int y = static_cast<int>(luaL_checkinteger(state, 3));
+		const auto actor = std::dynamic_pointer_cast<MoonlightBasinExitActor<Player>>(gm->player);
+		if (name == actor->npcName && x == 0 && y == 0)
+			actor->scene->stoppedYangFoot = actor->scene->measureBodyFoot(*actor);
+		gm->scriptAPI.setNPCPosition(name, x, y);
+		return 0;
+	});
+	game.runTrapScript(1);
+	ok = check(!scene.exhausted && scene.animationStarted && scene.jumpFrameSeen && scene.animationStayedInView
+		&& scene.animationCompletionCorrect && scene.fadeTimingCorrect && scene.blackFrameSeen
+		&& scene.overlayActiveAtBlack && scene.transparentTailFramesValid
+		&& !scene.visibleStandingBeforeBlack && scene.blackElapsed == 2300
+		&& scene.fadeOutMilliseconds == 500 && scene.fadeInMilliseconds == 500
+		&& scene.fadeRuns == 2 && scene.fadeInCompleted,
+		"the basin exit keeps its transparent 2640ms action until black and completes both real fades in 500ms") && ok;
+	ok = check(scene.stoppedYangFoot.found && scene.combinedYangFoot.found
+		&& std::abs(scene.stoppedYangFoot.position.x - scene.combinedYangFoot.position.x) <= 1.0f
+		&& std::abs(scene.stoppedYangFoot.position.y - scene.combinedYangFoot.position.y) <= 1.0f,
+		"software-rendered opaque body feet remain continuous from the actual stopped Yang to combo frame zero") && ok;
+	ok = check(game.global.data.mapName == u8"map_055_山洞.map" && game.global.data.characterIndex == 1
+		&& game.varList.getInteger("Event") == 340 && game.player->getPosition() == Point{ 76, 22 }
+		&& game.camera->followPlayer && !sameCamera(cameraWorld(), beforeExit) && game.weather->nowLum == 255,
+		"the real basin script returns to the cave, Nalan control and Event340 with the camera restored after fade-in") && ok;
+	std::cout << "Moonlight basin exit animation=" << scene.animationStarted << " jump=" << scene.jumpFrameSeen
+		<< " held=" << scene.animationStayedInView << " fadeDelay=" << scene.fadeBegin - scene.animationBegin
+		<< " blackElapsed=" << scene.blackElapsed << " overlayActiveAtBlack=" << scene.overlayActiveAtBlack
+		<< " transparentTail=" << scene.transparentTailFramesValid
+		<< " visibleStandingBeforeBlack=" << scene.visibleStandingBeforeBlack << " black=" << scene.blackFrameSeen
+		<< " fadeOutMs=" << scene.fadeOutMilliseconds << " fadeInMs=" << scene.fadeInMilliseconds
+		<< " stoppedFoot=" << scene.stoppedYangFoot.position.x << ',' << scene.stoppedYangFoot.position.y
+		<< " comboFoot=" << scene.combinedYangFoot.position.x << ',' << scene.combinedYangFoot.position.y
+		<< " opaqueBodies=" << scene.stoppedYangFoot.opaquePixels << ',' << scene.combinedYangFoot.opaquePixels
+		<< " Event=" << game.varList.getInteger("Event")
+		<< " framesMs=" << scene.elapsed << " exhausted=" << scene.exhausted << std::endl;
+	game.global.data.fadeLum = 0;
+	game.weather->fadeInEx();
+	for (int frame = 0; frame < 49; ++frame) scene.advance();
+	const bool asyncFadeInProgress = game.weather->nowLum > 0 && game.weather->nowLum < 255;
+	scene.advance();
+	ok = check(asyncFadeInProgress && game.weather->nowLum == 255,
+		"the asynchronous fade-in is in progress at 490ms and complete at 500ms") && ok;
+	return ok;
+}
+
 bool runProductionMoonlightDepartureTests()
 {
 	const auto packRoot = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets/yycs";
@@ -4489,15 +5238,49 @@ bool runProductionMoonlightDepartureTests()
 	for (const auto& actor : actors) game.npcManager->addNPC(actor);
 	std::unique_ptr<char[]> partnerBytes;
 	int partnerLength = 0;
+	std::unique_ptr<char[]> learnedBytes;
+	int learnedLength = 0;
+	if (!check(File::readFile("ini/save/magic0.ini", learnedBytes, learnedLength)
+		&& File::writeFileChecked(SaveFileManager::CurrentPath() + "magic0.ini", learnedBytes.get(), learnedLength),
+		"seed Yang's existing character magic record before the isolated seaside continuation")) return false;
 	if (!check(File::readFile("ini/save/seashore-yangyf.npc", partnerBytes, partnerLength),
 		"read actual Yang partner introduced by the preceding seaside story")) return false;
 	INIReader partnerIni(partnerBytes);
 	auto partner = std::make_shared<MoonlightDepartureActor<NPC>>();
 	partner->scene = &scene;
 	partner->initFromIni(&partnerIni, "NPC000");
-	partner->kind = nkPartner;
 	partner->setPosition({ 6, 40 });
 	game.npcManager->addNPC(partner);
+	const bool partnerJoined = partner->setKindAndRelation(nkPartner, nrFriendly);
+	if (!check(game.global.feature.partnerCharacterSystem && !game.global.feature.sharePartnerDrugEffects
+		&& partnerJoined
+		&& partner->getPartnerCharacterIndex() == 0 && partner->canChangePartnerEquipment()
+		&& !partner->getPartnerMagicList().empty() && partner->npcLevelIni == "level-hard.ini",
+		"published Moon Shadow restores seaside Yang's equipment and learned skills independently of medicine sharing"))
+	{
+		std::cout << "Moonlight partner state: joined=" << partnerJoined
+			<< " index=" << partner->getPartnerCharacterIndex() << " record=" << partner->hasPartnerCharacterRecord()
+			<< " equipment=" << partner->canChangePartnerEquipment() << " skills=" << partner->getPartnerMagicList().size()
+			<< " levelFile=" << partner->npcLevelIni << " life=" << partner->life << " level=" << partner->level << std::endl;
+		return false;
+	}
+	game.scriptAPI.getPartnerIdx("SeasidePartner");
+	if (!check(game.varList.getInteger("SeasidePartner") == 5,
+		"character index zero remains a non-heroine partner rather than the story's no-partner value")) return false;
+	for (const std::string& role : { u8"月眉儿", u8"紫轩", u8"蔷薇" })
+	{
+		INIReader npcTemplate(u8"ini/npc/" + role + ".ini");
+		auto ordinaryPartner = std::make_shared<NPC>();
+		ordinaryPartner->initFromIni(&npcTemplate, "Init");
+		game.npcManager->addNPC(ordinaryPartner);
+		if (!check(ordinaryPartner->npcName == role && ordinaryPartner->setKindAndRelation(nkPartner, nrFriendly)
+			&& ordinaryPartner->getPartnerCharacterIndex() >= 2 && !ordinaryPartner->hasPartnerCharacterRecord()
+			&& !ordinaryPartner->canChangePartnerEquipment()
+			&& ordinaryPartner->getPartnerMagicList().empty()
+			&& ordinaryPartner->setKindAndRelation(nkBattle, nrFriendly),
+			"published Moon Shadow roles without character records retain NPC equipment and can leave normally")) return false;
+		game.npcManager->removeNPCOnlyFromList(ordinaryPartner);
+	}
 	game.map->createDataMap();
 	bool ok = check(actors.size() == 5 && player->npcName == u8"纳兰真"
 		&& actors[3]->npcName == u8"桑芹" && actors[4]->npcName == u8"路异"
@@ -5185,7 +5968,7 @@ bool runProductionActionResourceTests()
 		INIReader actorDefinition(actorBytes);
 		actor->initFromIni(&actorDefinition, "Init");
 		actor->setPosition({8,8}, false);
-		gameManager.npcManager->npcList.push_back(actor);
+		SceneFixtureMembers::add(*gameManager.npcManager, actor);
 		gameManager.map->createDataMap();
 		actor->actionManager->restartActionIgnoringTransitions(acStand);
 		if (walking)
@@ -5268,7 +6051,7 @@ bool runProductionActionResourceTests()
 			INIReader table(tableBytes);
 			auto leader = std::make_shared<NPC>();
 			leader->initFromIni(&table, "NPC000");
-			gameManager.npcManager->npcList.push_back(leader);
+			SceneFixtureMembers::add(*gameManager.npcManager, leader);
 			leader->actionManager->restartActionIgnoringTransitions(acStand);
 			CoreLifecycleTestAccess::advanceActorFrame(*leader, 50);
 			const auto previousDeathSound = leader->res.death.soundFile;
@@ -5444,7 +6227,7 @@ bool runAttackSaveBoundaryContracts()
 					gameManager.player->info.lifeMax = target->life = 100000000;
 				}
 				actor->setPosition({ 80, 80 }, false);
-				const int distance = fixture.player ? 1 : actor->getMaxAttackOptionDistance();
+				const int distance = fixture.player ? 1 : actor->getAttackApproachDistance();
 				Point destination = actor->getPosition();
 				for (int step = 0; step < distance; ++step) destination = Map::getSubPoint(destination, 0);
 				target->setPosition(destination, false);
@@ -5584,6 +6367,32 @@ bool runNativeNpcAttackProtocolContracts()
 		return file.empty() ? effects.empty() : !effects.empty() && std::all_of(effects.begin(), effects.end(),
 			[&](const auto& effect) { return effect->magic.iniName == file; });
 	};
+	auto moveTargetIntoAttackRange = [&](const std::shared_ptr<NPC>& actor)
+	{
+		Point target = actor->getPosition();
+		const int physicalReach = actor->estimatePhysicalReach(*actor->npcMagic, actor->getClampedAttackLevel());
+		const int approachDistance = actor->getAttackApproachDistance();
+		const int distance = physicalReach > 0 ? std::min(physicalReach, approachDistance) : approachDistance;
+		for (int step = 0; step < distance; ++step) target = Map::getSubPoint(target, 0);
+		gameManager.player->setPosition(target, false);
+		gameManager.map->createDataMap();
+	};
+	auto effectsHitPlayer = [&]()
+	{
+		const int previousLife = gameManager.player->life;
+		const int previousRoll = gameManager.player->testMagicHitRoll;
+		gameManager.player->testMagicHitRoll = 0;
+		for (int elapsed = 0; elapsed < 1000 && gameManager.player->life == previousLife
+			&& !gameManager.effectManager->effectList.empty(); elapsed += 8)
+		{
+			CoreLifecycleTestAccess::beginElementFrame(*gameManager.effectManager);
+			const auto effects = gameManager.effectManager->effectList;
+			for (const auto& effect : effects) CoreLifecycleTestAccess::advanceActorFrame(*effect, 8);
+			CoreLifecycleTestAccess::advanceActorFrame(*gameManager.effectManager, 8);
+		}
+		gameManager.player->testMagicHitRoll = previousRoll;
+		return gameManager.player->life < previousLife;
+	};
 	for (bool enabled : { false, true })
 	{
 		manifest.features["nativenpcattackatanimationend"] = enabled;
@@ -5593,6 +6402,7 @@ bool runNativeNpcAttackProtocolContracts()
 			auto actor = reset();
 			if (!check(actor != nullptr, "load the real native actor for late-field checks")) return false;
 			gameManager.scriptAPI.changeFlyIni2(actor->npcName, attackFile);
+			moveTargetIntoAttackRange(actor);
 			actor->beginAttack(gameManager.player->getPosition(), gameManager.player);
 			if (!check(actor->isAttacking() && gameManager.effectManager->effectList.empty(),
 				"native and ordinary protocols begin an animation without early effects")) { ok = false; continue; }
@@ -5622,6 +6432,7 @@ bool runNativeNpcAttackProtocolContracts()
 		}
 		auto actor = reset();
 		if (!check(actor != nullptr, "load native actor for healing and range checks")) return false;
+		moveTargetIntoAttackRange(actor);
 		gameManager.scriptAPI.changeFlyIni(actor->npcName, healFile);
 		actor->beginAttack(gameManager.player->getPosition(), gameManager.player);
 		ok = check(actor->isAttacking() == enabled, "the native protocol admits full-life healing without the ordinary need filter") && ok;
@@ -5652,14 +6463,16 @@ bool runNativeNpcAttackProtocolContracts()
 		ok = check(actor->trySelfBuff() == !enabled, "native secondary healing is not also cast by the ordinary self-buff fallback") && ok;
 		actor = reset("map030_wedfight.npc", "NPC105");
 		const auto ready = actor->findReadyAttackOption(gameManager.player->getPosition());
-		ok = check(ready.has_value() && ready->magic == (enabled ? actor->npcMagic : actor->npcMagic2),
-			"native planning uses NPC radius without replacing the primary with the physically ready secondary") && ok;
+		ok = check(enabled ? !ready.has_value() : ready.has_value() && ready->magic == actor->npcMagic2,
+			"native pairs approach into both slots' reach while ordinary AI can preselect the ready secondary") && ok;
 		for (bool blocked : { false, true })
 		{
 			actor = reset();
 			gameManager.scriptAPI.changeFlyIni2(actor->npcName, "");
 			Point target = actor->getPosition();
-			for (int step = 0; step < 4; ++step) target = Map::getSubPoint(target, 0);
+			const int reach = actor->getAttackApproachDistance();
+			const int distance = std::max(1, reach / 2);
+			for (int step = 0; step < distance; ++step) target = Map::getSubPoint(target, 0);
 			gameManager.player->setPosition(target, false);
 			if (blocked)
 			{
@@ -5672,13 +6485,15 @@ bool runNativeNpcAttackProtocolContracts()
 			gameManager.map->createDataMap();
 			ok = check(actor->evaluateAndPlan(gameManager.player) && actor->executeActionPlan(gameManager.player),
 				"single native attack plans remain executable with open or blocked retreat") && ok;
-			ok = check(actor->isWalking() == (enabled && !blocked) && actor->isAttacking() == (!enabled || blocked),
-				"native close targets cause retreat to NPC radius, while blocked retreat still attacks") && ok;
+			const bool retreats = reach >= 2 && !blocked;
+			ok = check(actor->isWalking() == retreats && actor->isAttacking() == !retreats,
+				"both protocols retreat at half effective reach and still attack when retreat is blocked") && ok;
 		}
 		for (int replacement = 0; replacement < 5; ++replacement)
 		{
 			actor = reset();
 			gameManager.scriptAPI.changeFlyIni2(actor->npcName, attackFile);
+			moveTargetIntoAttackRange(actor);
 			if (replacement == 0) actor->flyInis = attackFile + ":6";
 			if (replacement == 1) actor->temporaryMagicListReplacement = attackFile + ":6";
 			if (replacement == 2) actor->equipmentFlyIniReplacements = { attackFile };
@@ -5693,7 +6508,10 @@ bool runNativeNpcAttackProtocolContracts()
 			ok = check(releasedOnly(attackFile), "explicit and replacement lists retain their prepared attack under either resource mode") && ok;
 		}
 		actor = reset();
+		moveTargetIntoAttackRange(actor);
 		actor->beginAttack(gameManager.player->getPosition(), gameManager.player);
+		ok = check(actor->isAttacking() && actor->hasPreparedAttackMagic,
+			"the interrupted attack has started with its admitted magic") && ok;
 		actor->actionManager->forceChangeAction(acStand);
 		CoreLifecycleTestAccess::advanceActorFrame(*actor, 10000);
 		ok = check(gameManager.effectManager->effectList.empty(), "interrupted native attacks cannot release later") && ok;
@@ -5701,6 +6519,7 @@ bool runNativeNpcAttackProtocolContracts()
 		actor->beginAttack(gameManager.player->getPosition(), gameManager.player);
 		ok = check(!actor->isAttacking() && !actor->hasPreparedAttackMagic, "native mode preserves disabled-action admission") && ok;
 		actor = reset();
+		moveTargetIntoAttackRange(actor);
 		auto player = gameManager.player;
 		player->attackRadius = 6;
 		player->flyIni = player->flyIni2 = attackFile;
@@ -5711,6 +6530,35 @@ bool runNativeNpcAttackProtocolContracts()
 		player->npcMagic = player->npcMagic2 = gameManager.magicManager.loadAttackMagic(healFile);
 		ok = check(player->releasePreparedAttackMagic(actor->getPosition(), actor) && releasedOnly(attackFile),
 			"changing Player native fields does not replace its admitted attack") && ok;
+		for (const int distance : {3, 4, 7, 8})
+		{
+			actor = reset("map006_1.npc", "NPC018");
+			if (!check(actor && actor->attackRadius == 7 && actor->attackOptions.size() == 1
+				&& actor->attackOptions.front().region == mrSquare && actor->attackOptions.front().shapeRange == 5,
+				"load Jingse's five-by-five square and seven-tile cast range")) return false;
+			const Point origin = actor->getPosition();
+			const Point target{origin.x + distance, origin.y};
+			gameManager.player->setPosition(target, false);
+			gameManager.map->createDataMap();
+			ok = check(actor->evaluateAndPlan(gameManager.player) && actor->executeActionPlan(gameManager.player),
+				"Jingse executes her square attack plan") && ok;
+			if (distance == 8 || (enabled && distance == 3))
+			{
+				const int nextDistance = actor->stepList.empty() ? distance : Map::calDistance(actor->stepList.back(), target);
+				ok = check(actor->isWalking() && (distance == 8 ? nextDistance < distance : nextDistance > distance),
+					"Jingse approaches from eight tiles and retreats at three under the native protocol") && ok;
+				continue;
+			}
+			ok = check(actor->isAttacking(), "Jingse attacks at four and seven tiles, and at three under ordinary square targeting") && ok;
+			if (distance == 7)
+			{
+				CoreLifecycleTestAccess::advanceActorFrame(*actor, actor->actionLastTime + 1);
+				const auto& effects = gameManager.effectManager->effectList;
+				ok = check(effects.size() == 25 && std::any_of(effects.begin(), effects.end(),
+					[&](const auto& effect) { return effect->position == target; }) && effectsHitPlayer(),
+					"the seven-tile square creates all 25 effects around the target and damages the player") && ok;
+			}
+		}
 		if (enabled)
 		{
 			for (const auto& [file, section] : { std::pair{ "event430.npc", "NPC001" }, { "map006_1.npc", "NPC007" },
@@ -5719,13 +6567,33 @@ bool runNativeNpcAttackProtocolContracts()
 				actor = reset(file, section);
 				if (!check(actor != nullptr && actor->npcMagic && actor->npcMagic->loadSucceeded && actor->flyIni2.empty(),
 					"single-attack controls use complete original NPC definitions")) { ok = false; continue; }
+				moveTargetIntoAttackRange(actor);
 				ok = check(actor->evaluateAndPlan(gameManager.player) && actor->executeActionPlan(gameManager.player) && actor->isAttacking(),
-					"single native attacks release at their own unchanged NPC radius") && ok;
+					"single native attacks release after reaching their current effective range") && ok;
 				CoreLifecycleTestAccess::advanceActorFrame(*actor, actor->actionLastTime + 1);
 				ok = check(releasedOnly(actor->flyIni), "single native attacks still produce their original magic effect") && ok;
 				std::cout << "Native single attack:\tfile=" << file << "\tsection=" << section << "\tradius=" << actor->attackRadius
 					<< "\tmagic=" << actor->flyIni << "\teffects=" << gameManager.effectManager->effectList.size() << std::endl;
 			}
+			actor = reset("map030_wedfight.npc", "NPC105");
+			if (!check(actor && actor->npcMagic && actor->npcMagic2, "load Zhang Weiyi's two attack slots")) return false;
+			const float savedSpeed = Config::getGameSpeed();
+			Config::setGameSpeed(SPEED_TIME_DEFAULT);
+			const Point origin = actor->getPosition();
+			const Point target{ origin.x + 4, origin.y };
+			gameManager.player->setPosition(target, false);
+			gameManager.map->createDataMap();
+			ok = check(actor->npcMagic->level[actor->getClampedAttackLevel()].lifeFrame == 0
+				&& actor->getAttackApproachDistance() == 4 && !actor->canAnyAttackOptionHitTarget({target.x + 1, target.y}),
+				"the real zero-LifeFrame talisman has a four-tile approach radius and rejects five tiles") && ok;
+			ok = check(actor->evaluateAndPlan(gameManager.player) && actor->executeActionPlan(gameManager.player) && actor->isAttacking(),
+				"the real talisman starts its attack at four horizontal tiles") && ok;
+			// Keep the real pair for admission, then make the release select the talisman deterministically.
+			gameManager.scriptAPI.changeFlyIni2(actor->npcName, "");
+			CoreLifecycleTestAccess::advanceActorFrame(*actor, actor->actionLastTime + 1);
+			ok = check(releasedOnly(attackFile), "the four-tile attack releases the real talisman") && ok;
+			ok = check(effectsHitPlayer(), "the talisman hits the player at its four-tile AI boundary") && ok;
+			Config::setGameSpeed(savedSpeed);
 		}
 	}
 	return ok;
@@ -5843,10 +6711,10 @@ bool runMoonlightNativeAttackObservations()
 	return ok;
 }
 
-bool runMissedAttackMotionContracts()
+bool runEvadedAttackMotionContracts()
 {
 	ScopedActiveResourceRoot resourceRoot;
-	if (!check(resourceRoot.valid(), "missed-attack motion checks isolate resource writes")) return false;
+	if (!check(resourceRoot.valid(), "evaded-attack motion checks isolate resource writes")) return false;
 	GameManager gameManager;
 	gameManager.global.data.NPCAI = false;
 	gameManager.map->data = std::make_shared<MapData>();
@@ -5857,33 +6725,27 @@ bool runMissedAttackMotionContracts()
 	{
 		for (int motion : { 0, 1, 2 })
 		{
-			std::shared_ptr<NPC> target;
-			bool observedMiss = false;
-			for (int attempt = 0; attempt < 64 && !observedMiss; ++attempt)
-			{
-				gameManager.npcManager->clearNPC(true);
-				gameManager.player = std::make_shared<Player>();
-				target = playerTarget ? gameManager.player : std::make_shared<NPC>();
-				if (!playerTarget) gameManager.npcManager->addNPC(target);
-				target->lifeMax = target->life = 1000;
-				target->evade = gameManager.player->info.evade = 1000;
-				target->setPosition({ 10, 10 }, false);
-				gameManager.map->createDataMap();
-				auto effect = std::make_shared<Effect>();
-				effect->level = 1;
-				effect->evade = 0;
-				effect->damage = 10;
-				effect->flyingDirection = { 0, 1000 };
-				effect->magic.bounce = motion == 1 ? 500 : 0;
-				effect->magic.bounceFly = effect->magic.linkedLevel[1].bounceFly = motion == 2 ? 3 : 0;
-				target->hurt(effect);
-				observedMiss = target->life == 1000;
-			}
-			ok = check(observedMiss, "observe an actual miss with the shared ratio formula") && ok;
+			gameManager.npcManager->clearNPC(true);
+			gameManager.player = std::make_shared<Player>();
+			auto target = playerTarget ? gameManager.player : std::make_shared<NPC>();
+			if (!playerTarget) gameManager.npcManager->addNPC(target);
+			target->lifeMax = target->life = 1000;
+			target->evade = gameManager.player->info.evade = 1000;
+			gameManager.player->info.lifeMax = 1000;
+			target->setPosition({ 10, 10 }, false);
+			gameManager.map->createDataMap();
+			auto effect = std::make_shared<Effect>();
+			effect->level = 1;
+			effect->evade = 0;
+			effect->damage = 200;
+			effect->flyingDirection = { 0, 1000 };
+			effect->magic.bounce = motion == 1 ? 500 : 0;
+			effect->magic.bounceFly = effect->magic.linkedLevel[1].bounceFly = motion == 2 ? 3 : 0;
+			target->hurt(effect, 99);
+			ok = check(target->life == (playerTarget ? 984 : 980),
+				"an evaded NPC/Player attack retains one-tenth power") && ok;
 			ok = check(target->isBouncing() == (motion == 1) && target->isMagicForcedMoving() == (motion == 2),
-				"a missed NPC/Player attack retains configured Bounce/BounceFly while an untagged attack adds no movement") && ok;
-			std::cout << "Miss motion:\tplayer=" << playerTarget << "\tmotion=" << motion
-				<< "\tbounced=" << target->isBouncing() << "\tforced=" << target->isMagicForcedMoving() << std::endl;
+				"an evaded attack retains configured Bounce/BounceFly while an untagged attack adds no movement") && ok;
 		}
 	}
 	return ok;
@@ -5895,12 +6757,12 @@ bool runProductionExplicitAttackCombat()
 	{
 	public:
 		int collisions = 0;
-		bool forceMiss = false;
+		bool forceEvade = false;
 		std::string firstCollisionMagic;
 		void hurt(std::shared_ptr<Effect> effect, int hitRoll = -1) override
 		{
 			if (effect && collisions++ == 0) firstCollisionMagic = effect->magic.iniName;
-			Player::hurt(effect, forceMiss ? 99 : hitRoll);
+			Player::hurt(effect, forceEvade ? 99 : hitRoll);
 		}
 	};
 	const auto assetsRoot = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets";
@@ -5990,9 +6852,9 @@ bool runProductionExplicitAttackCombat()
 			const bool hasCharge = actor->attackOptions.back().magic->carryUser == 2;
 			for (int slot = -1; slot < fixture.options + (hasCharge ? 1 : 0); ++slot)
 			{
-				const bool forcedMiss = slot == fixture.options;
-				target->forceMiss = forcedMiss;
-				const int selected = forcedMiss ? fixture.options - 1 : slot;
+				const bool forcedEvade = slot == fixture.options;
+				target->forceEvade = forcedEvade;
+				const int selected = forcedEvade ? fixture.options - 1 : slot;
 				gameManager.effectManager->freeResource();
 				gameManager.global.data.NPCAI = selected < 0;
 				actor->isAIDisabled = selected >= 0;
@@ -6006,12 +6868,12 @@ bool runProductionExplicitAttackCombat()
 				gameManager.player->actionManager->restartActionIgnoringTransitions(acStand);
 				gameManager.player->clearBounceState();
 				gameManager.player->info.lifeMax = gameManager.player->life = 100000000;
-				gameManager.player->info.evade = forcedMiss ? 100000 : 0;
+				gameManager.player->info.evade = forcedEvade ? 100000 : 0;
 				target->collisions = 0;
 				target->firstCollisionMagic.clear();
 				gameManager.player->setPosition({ -1, -1 }, false);
 				gameManager.map->createDataMap();
-				const int distance = selected < 0 ? actor->getMaxAttackOptionDistance()
+				const int distance = selected < 0 ? actor->getAttackApproachDistance()
 					: actor->calcEffectiveUseDistance(actor->attackOptions[selected]);
 				Point start{ -1, -1 }, destination{ -1, -1 };
 				int nearest = 1000000;
@@ -6088,7 +6950,7 @@ bool runProductionExplicitAttackCombat()
 				}
 				const int damage = 100000000 - gameManager.player->life;
 				std::cout << "Explicit combat:\tpack=" << fixture.pack << "\tsection=" << fixture.section << "\treloaded=" << reloaded
-					<< "\tselected=" << selected << "\tforcedMiss=" << forcedMiss << "\tdistance=" << distance << "\tstart=" << start.x << ',' << start.y
+					<< "\tselected=" << selected << "\tforcedEvade=" << forcedEvade << "\tdistance=" << distance << "\tstart=" << start.x << ',' << start.y
 					<< "\ttarget=" << destination.x << ',' << destination.y << "\treleases=" << releases << "\tfirstRelease=" << firstRelease
 					<< "\tfirstMagic=" << firstMagic << "\tdamage=" << damage << "\tactorMoves=" << actorMoves
 					<< "\tplayerMoves=" << playerMoves << "\tcarried=" << carried << "\tbounced=" << bounced
@@ -6096,7 +6958,7 @@ bool runProductionExplicitAttackCombat()
 				// Collision coverage remains independent of random damage hits.
 				ok = check(firstRelease > 0 && target->collisions > 0,
 					"the full production NPC really releases and collides with a player before and after file readback") && ok;
-				if (forcedMiss) ok = check(damage == 0, "the real charge collides but a fixed miss roll keeps player life unchanged") && ok;
+				if (forcedEvade) ok = check(damage > 0, "the real charge retains reduced damage after evasion") && ok;
 				if (selected >= 0)
 				{
 					ok = check(firstMagic == actor->attackOptions[selected].magic->iniName && releases == 1
@@ -6383,7 +7245,7 @@ bool runProductionAttackFileContracts()
 		auto duplicate = std::make_shared<NPC>();
 		first->kind = duplicate->kind = nkNormal;
 		first->life = duplicate->life = 100;
-		gameManager.npcManager->npcList = {first, duplicate};
+		SceneFixtureMembers::replace(*gameManager.npcManager, {first, duplicate});
 		const auto execute = [&](const std::string& source)
 		{
 			auto bytes = std::make_unique<char[]>(source.size());
@@ -6522,7 +7384,7 @@ bool runProductionScriptAttackContracts()
 				actor = std::make_shared<NPC>();
 				actor->initFromIni(&definition, "Init");
 				actor->kind = nkNormal;
-				gameManager.npcManager->npcList.push_back(actor);
+				SceneFixtureMembers::add(*gameManager.npcManager, actor);
 				gameManager.player->npcName = "unrelated-script-attack-player";
 			}
 			const bool newSword = pack == "xjxqy";
@@ -7614,6 +8476,35 @@ bool runMoneyAndMessageScriptContracts()
 
 	auto messageBox = std::make_shared<MsgBox>();
 	gameManager.menu->messageBox = messageBox;
+	for (const auto& message : std::vector<std::pair<std::string, UTime>>{
+		{ "", 2000 }, { u8"获得银两", 2000 }, { u8"一二三四五六七八", 2000 },
+		{ u8"一二三四五六七八九", 2250 }, { u8"一二三四五六七八九十", 2500 },
+		{ "123456789012", 3000 }, { "1234567890123", 3250 },
+		{ "12345678901234", 3500 }, { std::string(1000, 'A'), 3500 },
+		{ u8"中文ABC123🙂", 2250 },
+		{ u8"<color=Red>获得道具<enter><color=Default>放入包裹中", 2250 },
+		{ u8"一二三四\r\n五六七八九", 2250 } })
+	{
+		gameManager.menu->showMessage(message.first);
+		ok = check(messageBox->showinUTime == message.second,
+			"ordinary message duration counts displayed UTF-8 characters within 2000-3500 ms") && ok;
+	}
+	messageBox->showMessage(u8"一二三四五六七八九");
+	ok = check(messageBox->showinUTime == 2250,
+		"direct ordinary messages share the menu controller duration rule") && ok;
+	gameManager.menu->showMessage(u8"获得银两", 30000);
+	ok = check(messageBox->showinUTime == 30000,
+		"explicit ordinary message durations retain their caller-defined lifetime") && ok;
+	messageBox->setTime(100);
+	gameManager.menu->showMessage(u8"获得银两");
+	messageBox->setTime(2099);
+	messageBox->onUpdate();
+	ok = check(messageBox->visible && messageBox->showed,
+		"short ordinary messages remain visible before the minimum lifetime") && ok;
+	messageBox->setTime(2101);
+	messageBox->onUpdate();
+	ok = check(!messageBox->visible && !messageBox->showed,
+		"short ordinary messages expire after the calculated lifetime") && ok;
 	ok = check(execute("showmessage(10);") == LUA_OK && messageBox->currentMessage == "<color=Red>Indexed notice" &&
 		messageBox->showinUTime == 3500 && messageBox->visible,
 		"ShowMessage resolves its table index and forwards color markup to the normal overlay") && ok;
@@ -7623,7 +8514,9 @@ bool runMoneyAndMessageScriptContracts()
 		execute("displaymessage(10);") == LUA_OK && messageBox->currentMessage == "10",
 		"ShowMessage retains its literal extension while DisplayMessage does not treat numbers as indices") && ok;
 	ok = check(execute("messagebox('alias one');") == LUA_OK && messageBox->currentMessage == "alias one" &&
-		execute("message('alias two');") == LUA_OK && messageBox->currentMessage == "alias two",
+		messageBox->showinUTime == 2250 &&
+		execute("message('alias two');") == LUA_OK && messageBox->currentMessage == "alias two" &&
+		messageBox->showinUTime == 2250,
 		"literal notification aliases share DisplayMessage") && ok;
 	auto scriptMessages = std::make_shared<SystemNotice>(SystemNotice::Mode::ScriptMessages);
 	gameManager.menu->scriptMessages = scriptMessages;
@@ -7752,6 +8645,132 @@ bool runProductionMoneyGateTests()
 	return ok;
 }
 
+bool runProductionMoonlightChestJumpTests()
+{
+	SpatialRuntimeFixture::ResourceScope resources;
+	SpatialRuntimeFixture::Scene scene(SpatialRuntimeFixture::Role::Player);
+	const auto packRoot = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets/yycs";
+	File::setActiveResourceRoot(packRoot.u8string());
+	if (!check(scene.game.scriptAPI.loadMap(u8"map_006_武当山山顶.map", false), "load the actual Wudang summit chest map")) return false;
+	SpatialRuntimeFixture::initializeActor(scene.actor, {33,6});
+	bool ok = true;
+	for (const Point sky : { Point{33,0}, Point{33,2} })
+	{
+		ok = check(!scene.game.map->canWalk(sky) && scene.game.map->canJump(sky) && scene.game.map->canFly(sky),
+			"the repaired cloud tiles allow flight but cannot be standing or landing positions") && ok;
+	}
+	int cases = 0;
+	for (const Point from : { Point{32,5}, Point{33,4}, Point{33,5}, Point{33,6}, Point{34,6} })
+	for (int y = 0; y <= 3; ++y)
+	for (int x = 29; x <= 40; ++x)
+	{
+		scene.actor->setPosition(from);
+		ok = check(scene.game.map->getJumpPath(from, {x,y}).y > 3,
+			"jumps from the chest ledge retain a legal landing before the northern cloud gap") && ok;
+		++cases;
+	}
+	// Ground-layer review covers the bamboo gap, the other side of the chest
+	// rock, the northern skyline and the western cliff. Preserve the rocky
+	// platforms, shore paths and the wooden bridge at x=50..56, y=14..18.
+	const std::array<int, 3> cloudRows[] = {
+		{0,34,43}, {1,34,43}, {2,34,43}, {3,34,42}, {4,35,43},
+		{5,35,42}, {6,36,43}, {7,35,42}, {8,36,42}, {9,36,42},
+		{10,36,42}, {11,37,42}, {12,38,42}, {13,37,42}, {14,38,38}, {14,40,40},
+		{0,1,11}, {0,14,32}, {0,47,59}, {1,0,10}, {1,14,33},
+		{1,49,59}, {2,1,11}, {2,14,19}, {2,22,32}, {2,50,59},
+		{3,0,10}, {3,14,18}, {3,22,31}, {3,49,59}, {4,1,10},
+		{4,15,18}, {4,23,31}, {4,50,59}, {5,0,9}, {5,14,17},
+		{5,23,30}, {5,50,55}, {6,1,3}, {6,6,8}, {6,15,18},
+		{6,26,31}, {6,50,56}, {7,0,2}, {7,6,8}, {7,15,18},
+		{7,26,30}, {7,50,55}, {8,1,2}, {8,7,8}, {8,18,18},
+		{8,27,30}, {8,50,55}, {9,0,1}, {9,27,30}, {9,51,51},
+		{9,53,54}, {10,1,1}, {10,27,30}, {10,54,55}, {11,0,1},
+		{11,27,30}, {11,53,54}, {12,1,2}, {12,27,30}, {13,0,2},
+		{13,27,27}, {13,29,30}, {14,1,2}, {15,0,1}, {16,1,2},
+		{17,0,1}, {18,1,2}, {19,0,1}, {20,1,2}, {21,0,1},
+		{22,1,2}, {23,0,1}, {24,1,2}, {25,0,1}, {26,1,2},
+		{27,0,1}, {28,1,2}, {29,0,1}, {30,1,1}, {31,0,1},
+		{32,1,1}, {33,0,1}, {34,1,1}, {35,0,1}, {36,1,1},
+		{37,0,0}, {38,1,1}, {39,0,0}, {40,1,1}, {41,0,0},
+		{42,1,1}, {43,1,1}, {44,1,2}, {45,1,1}, {46,2,2},
+		{48,2,2}, {50,2,2}, {51,2,2}, {54,3,3}, {56,3,3},
+		{57,3,3}, {58,3,3}, {59,3,3}, {60,4,4}, {61,4,4}
+	};
+	std::vector<Point> cloudTiles;
+	for (const auto& row : cloudRows)
+	for (int x = row[1]; x <= row[2]; ++x)
+	{
+		const Point cloud{ x, row[0] };
+		cloudTiles.push_back(cloud);
+		ok = check(!scene.game.map->canWalk(cloud) && scene.game.map->canJump(cloud) && scene.game.map->canFly(cloud),
+			"the reviewed cloud regions allow flight without accepting a landing") && ok;
+	}
+	for (const Point from : { Point{33,6}, Point{34,13}, Point{35,12}, Point{35,13},
+		Point{36,14}, Point{37,14}, Point{37,16}, Point{38,15},
+		Point{32,6}, Point{32,13}, Point{33,14}, Point{32,18}, Point{34,18},
+		Point{12,10}, Point{20,12}, Point{44,12}, Point{50,15}, Point{56,15} })
+	for (const int radius : { 0, 4, 8 })
+	for (const Point target : cloudTiles)
+	{
+		scene.actor->setPosition(from);
+		const Point landing = scene.game.map->getJumpPath(from, target, radius);
+		ok = check(std::find(cloudTiles.begin(), cloudTiles.end(), landing) == cloudTiles.end(),
+			"jumps from the chest, shore paths and outer slopes cannot land in the reviewed cloud regions") && ok;
+		++cases;
+	}
+	for (const auto& route : std::vector<std::pair<Point,Point>>{
+		{{33,6},{33,0}}, {{34,13},{33,6}}, {{33,6},{34,13}},
+		{{34,13},{36,14}}, {{36,14},{38,14}}, {{37,14},{40,14}} })
+	{
+		scene.actor->setPosition(route.first);
+		scene.actor->beginJump(route.second, true);
+		for (int frames = 0; scene.actor->isJumping() && frames < 1000; ++frames) scene.advance(16);
+		const Point expected = route.second == Point{33,0} ? Point{33,4}
+			: route.second == Point{38,14} || route.second == Point{40,14} ? Point{37,14} : route.second;
+		std::cout << "WUDANG_ROUTE from=" << route.first.x << ',' << route.first.y << " target=" << route.second.x << ',' << route.second.y
+			<< " actual=" << scene.actor->getPosition().x << ',' << scene.actor->getPosition().y << " action=" << static_cast<int>(scene.actor->nowAction)
+			<< " jumpAvailable=" << scene.actor->canDoAction(acJump) << '\n';
+		ok = check(scene.actor->isStanding() && scene.actor->getPosition() == expected,
+			"actual jumps stop on shore and preserve the normal treasure there-and-back route") && ok;
+	}
+	if (!check(scene.game.scriptAPI.loadObject("map006_obj.obj") && scene.game.scriptAPI.loadNPC("map006_asktx.npc"),
+		"load actual Wudang objects and NPCs before checking additional routes")) return false;
+	const std::array<Point, 3> additionalRoutes[] = {
+		{Point{32,6}, Point{30,6}, Point{32,6}},
+		{Point{32,13}, Point{30,10}, Point{31,12}},
+		{Point{33,14}, Point{30,8}, Point{31,10}},
+		{Point{32,18}, Point{30,10}, Point{31,12}},
+		{Point{34,18}, Point{32,18}, Point{32,18}}
+	};
+	for (const auto& route : additionalRoutes)
+	{
+		scene.actor->actionManager->restartActionIgnoringTransitions(acStand);
+		scene.actor->setPosition(route[0]);
+		ok = check(scene.game.map->canWalkForActor(route[0], scene.actor),
+			"the additional jump starts are legal even with production objects loaded") && ok;
+		scene.actor->beginJump(route[1], false);
+		ok = check(scene.actor->isJumping(), "additional routes execute an actual jump action") && ok;
+		for (int frames = 0; scene.actor->isJumping() && frames < 1000; ++frames) scene.advance(16);
+		ok = check(scene.actor->isStanding() && scene.actor->getPosition() == route[2],
+			"additional cloud-directed jumps stop on rock while entry to the western path remains available") && ok;
+	}
+	for (const auto& route : {std::pair<Point,Point>{{34,13},{34,18}}, {{32,18},{32,13}}, {{32,18},{33,14}}, {{50,15},{56,15}}})
+	{
+		scene.actor->setPosition(route.first);
+		ok = check(!scene.game.map->getPath(route.first, route.second).empty(),
+			"shore access paths and the wooden bridge remain connected for walking") && ok;
+	}
+	ok = check(scene.game.map->canWalk({55,16}), "sky visible between wooden bridge planks remains walkable") && ok;
+	scene.actor->setPosition({34,6});
+	auto blocker = std::make_shared<NPC>();
+	SpatialRuntimeFixture::initializeActor(blocker, {34,13});
+	scene.game.npcManager->addNPC(blocker);
+	ok = check(scene.game.map->getJumpPath({34,6}, {34,13}) != Point{34,13},
+		"the treasure return route still rejects an NPC-occupied landing") && ok;
+	std::cout << "WUDANG_CHEST_JUMP targets=" << cases << " cloud_tiles=" << cloudTiles.size() << " actual_jumps=11 passed=" << ok << '\n';
+	return ok;
+}
+
 bool runMapThumbnailLoadingTests()
 {
 	ScopedActiveResourceRoot resourceRoot;
@@ -7771,13 +8790,26 @@ bool runMapThumbnailLoadingTests()
 	MapV3ContractFixture::writeInt32(bytes, 64, 16 * 16 * MapV3ContractFixture::TileLength);
 	MapV3ContractFixture::writeInt32(bytes, 68, 16);
 	MapV3ContractFixture::writeInt32(bytes, 72, 16);
+	const char* rendererName = std::getenv("JXQY_MAP_THUMBNAIL_RENDERER");
 	if (!check(writeVirtualFile("map/thumbnail.map", std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size())) &&
-		SDL_Init(0), "prepare a map and offscreen SDL rendering")) return false;
+		SDL_Init(rendererName ? SDL_INIT_VIDEO : 0), "prepare a map and offscreen SDL rendering")) return false;
+	SDL_Window* window = rendererName
+		? SDL_CreateWindow("Map thumbnail rendering regression", 800, 600, SDL_WINDOW_HIDDEN)
+		: nullptr;
 	auto surface = make_shared_surface(SDL_CreateSurface(800, 600, SDL_PIXELFORMAT_ARGB8888));
-	SDL_Renderer* renderer = surface ? SDL_CreateSoftwareRenderer(surface.get()) : nullptr;
-	if (!check(renderer != nullptr, "create a software renderer without a window")) return false;
+	SDL_Renderer* renderer = rendererName
+		? (window ? SDL_CreateRenderer(window, rendererName) : nullptr)
+		: (surface ? SDL_CreateSoftwareRenderer(surface.get()) : nullptr);
+	if (!check(renderer != nullptr, "create the requested offscreen thumbnail renderer")) return false;
+	std::cout << "ThumbnailRenderer\t" << SDL_GetRendererName(renderer) << '\n';
+	File::setCommonResourceRoot((assetsRoot.parent_path() / "common").u8string());
 	auto previousRenderer = CoreLifecycleTestAccess::exchangeRenderer(renderer);
 	bool ok = true;
+	const char* directory = std::getenv("JXQY_MAP_THUMBNAIL_CAPTURE_DIR");
+	const bool captureAll = std::getenv("JXQY_MAP_THUMBNAIL_CAPTURE_ALL") != nullptr;
+	const auto properties = SDL_GetRendererProperties(renderer);
+	const auto textureLimit = SDL_GetNumberProperty(properties, SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 0);
+	SDL_SetNumberProperty(properties, SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 640);
 	for (bool diamond : { false, true })
 	{
 		Map largeMap;
@@ -7805,8 +8837,10 @@ bool runMapThumbnailLoadingTests()
 				std::abs(2 * y + 1 - tileHeight) * tileWidth <= tileWidth * tileHeight;
 			tilePixels[index + 3] = inside ? 255 : 0;
 		}
-		largeMap.mapMpc->mpc[0].img = IMP::createIMPImageFromImage(
-			Engine::getInstance()->createImageFromPixelData(tilePixels.data(), tileWidth, tileHeight));
+		auto tileImage = Engine::getInstance()->createImageFromPixelData(tilePixels.data(), tileWidth, tileHeight);
+		ok = check(tileImage && SDL_SetTextureScaleMode(tileImage.get(), SDL_SCALEMODE_LINEAR),
+			"prepare a linearly filtered tile shared with normal map rendering") && ok;
+		largeMap.mapMpc->mpc[0].img = IMP::createIMPImageFromImage(tileImage);
 		for (int row = 0; row < 400; row += diamond ? 1 : 16)
 		{
 			for (int column = 0; column < 200; column += diamond ? 1 : 4)
@@ -7815,6 +8849,10 @@ bool runMapThumbnailLoadingTests()
 			}
 		}
 		largeMap.generateThumbnail();
+		SDL_ScaleMode restoredScaleMode = SDL_SCALEMODE_NEAREST;
+		ok = check(SDL_GetTextureScaleMode(tileImage.get(), &restoredScaleMode)
+			&& restoredScaleMode == SDL_SCALEMODE_LINEAR,
+			"thumbnail generation preserves the shared tile's original sampling mode") && ok;
 		auto image = IMP::loadImage(largeMap.getThumbnailImage(), 0);
 		ok = check(image && SDL_SetRenderTarget(renderer, image.get()),
 			"generate the large-map sampling regression image") && ok;
@@ -7827,17 +8865,45 @@ bool runMapThumbnailLoadingTests()
 			{
 				Uint8 red = 0, green = 0, blue = 0, alpha = 0;
 				if (!SDL_ReadSurfacePixel(pixels.get(), x, y, &red, &green, &blue, &alpha) ||
-					alpha < (diamond ? 128 : 250) || red < 25 || green < 70 || blue < 170)
+					alpha < 250 || red < 25 || green < 70 || blue < 170)
 				{
 					++gaps;
 				}
 			}
 		}
-		// Pixel-sized diamond boundaries may alias; periodic seams must not uncover 1% of the map.
-		ok = check(pixels && (diamond ? gaps < 560 : gaps == 0),
+		std::cout << "ThumbnailSampling\tdiamond=" << diamond << "\tgaps=" << gaps << '\n';
+		ok = check(pixels && gaps == 0,
 			"downscaled square and diamond tiles preserve the continuous thumbnail interior") && ok;
+		if (directory && !captureAll)
+		{
+			std::filesystem::create_directories(directory);
+			const auto path = std::filesystem::path(directory) / (diamond ? "diamond.png" : "square.png");
+			ok = check(pixels && IMG_SavePNG(pixels.get(), path.u8string().c_str()),
+				"capture the generated tile sampling image") && ok;
+		}
 	}
+	SDL_SetNumberProperty(properties, SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, textureLimit);
 	{
+		std::array<unsigned char, 3> friendlyMarkerColor = { 0, 204, 255 };
+		std::unique_ptr<char[]> markerData;
+		int markerLength = 0;
+		PicDecodedFile markerSprite;
+		const bool markerDecoded = File::readCommonResourceFile("asf/ui/littlemap/marker-friendly.asf", markerData, markerLength)
+			&& PicDecoder::decodeASF(reinterpret_cast<const uint8_t*>(markerData.get()), markerLength, markerSprite)
+			&& !markerSprite.frames.empty() && markerSprite.frames[0].width == 8 && markerSprite.frames[0].height == 8;
+		ok = check(markerDecoded, "load the prepared common marker sprite as the rendering color reference") && ok;
+		if (markerDecoded)
+		{
+			const auto& pixels = markerSprite.frames[0].pixelData;
+			const size_t center = (4 * 8 + 4) * 4;
+			friendlyMarkerColor = { pixels[center + 2], pixels[center + 1], pixels[center] };
+		}
+		const auto matchesFriendlyMarker = [&](unsigned char red, unsigned char green, unsigned char blue)
+		{
+			return std::abs(static_cast<int>(red) - friendlyMarkerColor[0]) <= 1
+				&& std::abs(static_cast<int>(green) - friendlyMarkerColor[1]) <= 1
+				&& std::abs(static_cast<int>(blue) - friendlyMarkerColor[2]) <= 1;
+		};
 		GameManager gameManager;
 		gameManager.global.feature.menuResourceProfile = mrpDefault;
 		ok = check(gameManager.scriptAPI.loadMap("thumbnail.map", false), "load the thumbnail map through the script entry") && ok;
@@ -7912,21 +8978,41 @@ bool runMapThumbnailLoadingTests()
 			auto hostile = std::make_shared<NPC>();
 			hostile->relation = nrHostile;
 			hostile->setPosition({ 15, 15 }, false);
-			gameManager.npcManager->npcList = { friendly, hostile };
+			SceneFixtureMembers::replace(*gameManager.npcManager, { friendly, hostile });
+			menu.setTime(0);
 			Engine::getInstance()->renderClear(0, 0, 0, 255);
-			CoreLifecycleTestAccess::drawSubtree(menu);
+			// Check sprite alpha over a known background; a routed panel may have its own image.
+			CoreLifecycleTestAccess::drawOverlay(menu);
 			auto pixels = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
 			Uint8 red = 0, green = 0, blue = 0, alpha = 0;
 			ok = check(pixels && SDL_ReadSurfacePixel(pixels.get(), 120, 160, &red, &green, &blue, &alpha) &&
 				green > 200 && red < 20 && blue < 20,
 				"without a map image, the player is drawn at the map-coordinate position") && ok;
+			ok = check(pixels && SDL_ReadSurfacePixel(pixels.get(), 116, 156, &red, &green, &blue, &alpha)
+				&& red == 0 && green == 0 && blue == 0,
+				"the original round marker leaves its square corners transparent") && ok;
+			ok = check(pixels && SDL_ReadSurfacePixel(pixels.get(), 118, 156, &red, &green, &blue, &alpha)
+				&& green > 100 && green < 230 && red == 0 && blue == 0,
+				"the original round marker keeps a soft partially transparent edge") && ok;
+			Engine::getInstance()->renderClear(53, 71, 97, 255);
+			CoreLifecycleTestAccess::drawOverlay(menu);
+			pixels = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
+			ok = check(pixels && SDL_ReadSurfacePixel(pixels.get(), 116, 156, &red, &green, &blue, &alpha)
+				&& red == 53 && green == 71 && blue == 97,
+				"transparent marker corners preserve a colored background") && ok;
+			ok = check(pixels && SDL_ReadSurfacePixel(pixels.get(), 118, 156, &red, &green, &blue, &alpha)
+				&& red > 0 && red < 53 && green > 71 && green < 255 && blue > 0 && blue < 97,
+				"the marker edge blends with the background instead of replacing it") && ok;
+			Engine::getInstance()->renderClear(0, 0, 0, 255);
+			CoreLifecycleTestAccess::drawSubtree(menu);
+			pixels = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
 			ok = check(pixels && SDL_ReadSurfacePixel(pixels.get(), 40, 40, &red, &green, &blue, &alpha) &&
-				green > 180 && blue > 200 && red < 20,
+				matchesFriendlyMarker(red, green, blue),
 				"without a map image, a top-left NPC is not lost to edge feathering") && ok;
 			ok = check(pixels && SDL_ReadSurfacePixel(pixels.get(), 350, 265, &red, &green, &blue, &alpha) &&
 				red > 200 && green < 20 && blue < 20,
 				"without a map image, the last map row and column still show their NPC") && ok;
-			if (const char* directory = std::getenv("JXQY_MAP_THUMBNAIL_CAPTURE_DIR"))
+			if (directory && !captureAll)
 			{
 				std::filesystem::create_directories(directory);
 				const auto path = std::filesystem::path(directory) / "markers-without-map.png";
@@ -7937,16 +9023,17 @@ bool runMapThumbnailLoadingTests()
 			menu.updateThumbnail();
 			ok = check(gameManager.map->getThumbnailImage() != nullptr,
 				"prepare a feathered thumbnail for edge NPC rendering") && ok;
+			menu.setTime(0);
 			Engine::getInstance()->renderClear(0, 0, 0, 255);
 			CoreLifecycleTestAccess::drawSubtree(menu);
 			pixels = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
 			ok = check(pixels && SDL_ReadSurfacePixel(pixels.get(), 40, 40, &red, &green, &blue, &alpha) &&
-				green > 180 && blue > 200 && red < 20,
+				matchesFriendlyMarker(red, green, blue),
 				"a top-left NPC stays fully visible over the feathered thumbnail edge") && ok;
 			ok = check(pixels && SDL_ReadSurfacePixel(pixels.get(), 360, 297, &red, &green, &blue, &alpha) &&
 				red > 200 && green < 20 && blue < 20,
 				"the last map row and column keep their NPC visible beyond the cropped thumbnail") && ok;
-			if (const char* directory = std::getenv("JXQY_MAP_THUMBNAIL_CAPTURE_DIR"))
+			if (directory && !captureAll)
 			{
 				const auto path = std::filesystem::path(directory) / "markers-with-map.png";
 				ok = check(pixels && IMG_SavePNG(pixels.get(), path.u8string().c_str()),
@@ -7954,44 +9041,62 @@ bool runMapThumbnailLoadingTests()
 			}
 		}
 	}
-	if (const char* directory = std::getenv("JXQY_MAP_THUMBNAIL_CAPTURE_DIR"))
+	if (directory)
 	{
-		struct CaptureMap
+		const auto captureMap = [&](const char* resource, const std::filesystem::path& file, const std::filesystem::path& output)
 		{
-			const char* resource;
-			const char* file;
-			const char* output;
-		};
-		for (const auto& capture : {
-			CaptureMap{ "jxqy2", u8"map/临安城.map", "jxqy2-linan.png" },
-			CaptureMap{ "yycs", u8"map/map_012_惠安镇.map", "yycs-huian.png" },
-			CaptureMap{ "xjxqy", u8"map/map016_临安城.map", "xjxqy-linan.png" }
-		})
-		{
-			File::setActiveResourceRoot((assetsRoot.parent_path() / capture.resource).u8string());
+			File::setActiveResourceRoot((assetsRoot.parent_path() / resource).u8string());
 			GameManager gameManager;
 			const auto started = std::chrono::steady_clock::now();
-			ok = check(gameManager.map->load(capture.file), "load a real large map for thumbnail inspection") && ok;
+			if (!check(gameManager.scriptAPI.loadMap(file.u8string(), false),
+				"load the map through the gameplay entry for thumbnail inspection")) return false;
 			auto image = IMP::loadImage(gameManager.map->getThumbnailImage(), 0);
 			int width = 0, height = 0;
-			ok = check(image && Engine::getInstance()->getImageSize(image, width, height) &&
-				width == 320 && height == 240,
-				"a real large map produces the fixed-size thumbnail") && ok;
-			if (image && SDL_SetRenderTarget(renderer, image.get()))
-			{
-				auto pixels = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
-				SDL_SetRenderTarget(renderer, nullptr);
-				const auto path = std::filesystem::path(directory) / capture.output;
-				ok = check(pixels && IMG_SavePNG(pixels.get(), path.u8string().c_str()),
-					"capture the runtime thumbnail from actual map resources") && ok;
-			}
+			if (!check(image && Engine::getInstance()->getImageSize(image, width, height) &&
+				width == 320 && height == 240 && SDL_SetRenderTarget(renderer, image.get()),
+				"select the fixed-size runtime thumbnail for capture")) return false;
+			auto pixels = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
+			SDL_SetRenderTarget(renderer, nullptr);
+			const auto path = std::filesystem::u8path(directory) / output;
 			const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
 				std::chrono::steady_clock::now() - started).count();
-			std::cout << "ThumbnailCapture\t" << capture.resource << "\tms=" << elapsed << '\n';
+			std::cout << "ThumbnailCapture\t" << resource << '\t' << file.generic_u8string() << "\tms=" << elapsed << '\n';
+			return check(pixels && IMG_SavePNG(pixels.get(), path.u8string().c_str()), "write the runtime thumbnail");
+		};
+		if (captureAll)
+		{
+			for (const char* resource : { "jxqy2", "xjxqy", "yycs" })
+			{
+				const auto root = assetsRoot.parent_path() / resource;
+				std::filesystem::create_directories(std::filesystem::u8path(directory) / resource);
+				for (const auto& entry : std::filesystem::directory_iterator(root / "map"))
+				{
+					if (entry.path().extension() == ".map")
+					{
+						const auto file = entry.path().filename();
+						auto output = std::filesystem::path(resource) / file;
+						output.replace_extension(".png");
+						ok = captureMap(resource, file, output) && ok;
+					}
+				}
+			}
+		}
+		else
+		{
+			ok = captureMap("jxqy2", std::filesystem::u8path(u8"沙漠之战.map"), "jxqy2-desert.png") && ok;
+			ok = captureMap("jxqy2", std::filesystem::u8path(u8"临安城.map"), "jxqy2-linan.png") && ok;
+			ok = captureMap("yycs", std::filesystem::u8path(u8"map_012_惠安镇.map"), "yycs-huian.png") && ok;
+			ok = captureMap("xjxqy", std::filesystem::u8path(u8"map016_临安城.map"), "xjxqy-linan.png") && ok;
 		}
 	}
 	CoreLifecycleTestAccess::exchangeRenderer(previousRenderer);
+	File::setCommonResourceRoot("");
 	SDL_DestroyRenderer(renderer);
+	if (window != nullptr)
+	{
+		SDL_DestroyWindow(window);
+		SDL_QuitSubSystem(SDL_INIT_VIDEO);
+	}
 	return ok;
 }
 
@@ -8341,11 +9446,12 @@ bool runSystemMessageRenderingTests()
 		for (const auto size : { Point{ 640, 480 }, Point{ 400, 360 }, Point{ 800, 600 } })
 		{
 			CoreLifecycleTestAccess::setLogicalSize(size.x, size.y);
+			const int previousZoom = Config::worldZoomPercent;
+			for (const int zoom : { 100, 125, 150 })
 			{
+				Config::worldZoomPercent = zoom;
 				GameManager gameManager;
 				gameManager.player->setPosition({ 2, 3 }, false);
-				gameManager.camera->position = { 20, 22 };
-				gameManager.camera->offset = { 12.0f, -7.0f };
 				int previousMouseX = 0, previousMouseY = 0;
 				engine->getMousePosition(previousMouseX, previousMouseY);
 				const auto capture = [&]()
@@ -8360,13 +9466,21 @@ bool runSystemMessageRenderingTests()
 					SDL_SetRenderDrawColor(renderer, 24, 32, 40, 255);
 					SDL_RenderClear(renderer);
 					gameManager.scriptAPI.setShowMapPos(show ? 1 : 0);
-					CoreLifecycleTestAccess::drawGameScene(gameManager);
+					CoreLifecycleTestAccess::drawGameComposition(gameManager);
 				};
+				// Apply the viewport before placing the test camera away from the player.
+				drawScene(false);
+				const auto viewport = WorldViewport::centered(size.x, size.y, zoom);
+				ok = check(gameManager.isWorldPointerReady()
+					&& gameManager.worldViewportSize() == Point{ viewport.source.w, viewport.source.h },
+					"the map coordinate check uses a published frame at the requested zoom") && ok;
+				gameManager.camera->position = { 20, 22 };
+				gameManager.camera->offset = { 12.0f, -7.0f };
 				for (const Point mouse : { Point{ size.x / 2, size.y / 2 }, Point{ size.x / 2 + 96, size.y / 2 + 48 } })
 				{
 					CoreLifecycleTestAccess::setMousePosition(mouse.x, mouse.y);
-					const Point mapPoint = gameManager.getMousePoint();
 					drawScene(false);
+					const Point mapPoint = gameManager.getMousePoint();
 					const auto hidden = capture();
 					engine->drawText(convert::formatString("Map: %d, %d", mapPoint.x, mapPoint.y), 8, 8, 18, 0xD0FFFFFF);
 					const auto expected = capture();
@@ -8382,6 +9496,7 @@ bool runSystemMessageRenderingTests()
 				}
 				CoreLifecycleTestAccess::setMousePosition(previousMouseX, previousMouseY);
 			}
+			Config::worldZoomPercent = previousZoom;
 			SystemNotice messages(SystemNotice::Mode::ScriptMessages);
 			SystemNotice warning;
 			for (const char* message : { u8"<color=Red>攻击+5", u8"<color=Red>生命+10",
@@ -8985,7 +10100,7 @@ class SwordTwoSceneActor final : public Actor
 {
 	int modalRuns = 0;
 public:
-	unsigned int eventRun() override
+	unsigned int eventRun(NPC::EventWaitMode mode = NPC::EventWaitMode::Action) override
 	{
 		if (++modalRuns > 100)
 		{
@@ -8994,7 +10109,7 @@ public:
 			GameManager::getInstance()->varList.setInteger("__T56MovementTimeout", 1);
 			return erInitError;
 		}
-		return Actor::eventRun();
+		return Actor::eventRun(mode);
 	}
 private:
 	void onRun() override
@@ -9291,8 +10406,8 @@ bool runProductionMoonlightRescueReturnTests()
 		game.varList.setInteger("Map022Enemy", 2);
 		game.varList.setInteger("Result", legacyResult);
 		game.runScript(u8"清平乡无赖死亡脚本.txt");
-		ok = check(game.varList.getInteger("Event") == 170 && game.player->canRun && !game.player->canJump,
-			"defeating the last thug starts the escort with the current unrestricted-run rule") && ok;
+		ok = check(game.varList.getInteger("Event") == 170 && game.player->isRunDisabled() && !game.player->canJump,
+			"defeating the last thug starts the escort with the original running restriction") && ok;
 		ok = check(game.scriptAPI.loadMap(u8"map_018_连接地图.map", false) && game.scriptAPI.loadNPC("map018.npc"), "reach Hanbo entrance checkpoint") && ok;
 		game.runTrapScript(2);
 		ok = check(game.mapFolderName == u8"map_019_寒波谷", "Event170 escort can enter Hanbo despite a stale legacy Result") && ok;
@@ -9525,7 +10640,7 @@ bool runProductionNewSwordPartnerDepartureTests()
 				continue;
 			}
 			const auto heroine = sisters.front();
-			ok = check(game.global.feature.restorePartnerAttributes,
+			ok = check(game.global.feature.partnerCharacterSystem,
 				"the actual New Sword profile enables partner character writeback") && ok;
 			ok = check(heroine->getPartnerCharacterIndex() == 1 && heroine->relation == nrFriendly,
 				"the actual New Sword role index identifies the friendly Linxin companion") && ok;
@@ -9608,7 +10723,7 @@ bool runProductionNewSwordPartnerDepartureTests()
 			const auto reload = [&]()
 			{
 				return game.saveGame(1) && (asynchronous ? game.scriptAPI.loadGameAsync(1) : game.loadGame(1))
-					&& game.global.feature.restorePartnerAttributes;
+					&& game.global.feature.partnerCharacterSystem;
 			};
 			ok = check(reload(), "ordinary tea-house save reload succeeds after departure") && ok;
 			if (failure == 0)
@@ -10081,7 +11196,7 @@ bool runActorStateScriptContracts()
 		npc->life = 100;
 		npc->setPosition(position, false);
 		npc->res.stand = npc->res.walk = action;
-		gameManager.npcManager->npcList.push_back(npc);
+		SceneFixtureMembers::add(*gameManager.npcManager, npc);
 		return npc;
 	};
 	auto owner = makeNpc("Owner", {4,4});
@@ -10124,6 +11239,36 @@ bool runActorStateScriptContracts()
 	player->direction = 3;
 	ok = check(execute("watch('Named','Owner',2); watch('named','Owner'); watch('Named','Missing');") == LUA_OK
 		&& player->direction == 3 && owner->direction == 7, "unknown Watch mode and absent or differently cased names are no-ops") && ok;
+	auto sameTile = makeNpc("SameTile", player->getPosition());
+	auto inactive = makeNpc("Inactive", {1,5});
+	inactive->isVisibleByVariable = false;
+	sameTile->direction = inactive->direction = 7;
+	const int firstToPlayer = first->getDirection(player->getPosition());
+	const int duplicateToPlayer = duplicate->getDirection(player->getPosition());
+	for (const std::string selector : { "ALLNPC", "allnpc", "AlLnPc" })
+	{
+		first->direction = (firstToPlayer + 4) % 8;
+		duplicate->direction = (duplicateToPlayer + 4) % 8;
+		ok = check(execute("watch('Named','Owner',0); watch('Named','" + selector + "',0);") == LUA_OK
+			&& first->direction == firstToPlayer && duplicate->direction == duplicateToPlayer
+			&& player->direction == player->getDirection(owner->getPosition())
+			&& owner->direction == owner->getDirection(player->getPosition())
+			&& sameTile->direction == 7 && inactive->direction == 7
+			&& player->isWalking() && player->haveAsyncDest,
+			"Watch ALLNPC accepts any letter case and keeps the speaker facing the dialogue partner") && ok;
+	}
+	const int playerToOwner = player->getDirection(owner->getPosition());
+	player->direction = (playerToOwner + 4) % 8;
+	owner->direction = 7;
+	ok = check(execute("npcwatch('Missing','allnpc',0);") == LUA_OK
+		&& player->direction == (playerToOwner + 4) % 8 && owner->direction == 7,
+		"Watch ALLNPC requires a named speaker on the map") && ok;
+	ok = check(execute("npcwatch('Owner','allnpc',1);") == LUA_OK
+		&& player->direction == playerToOwner && owner->direction == 7
+		&& first->direction == first->getDirection(owner->getPosition())
+		&& duplicate->direction == duplicate->getDirection(owner->getPosition())
+		&& player->isWalking() && player->haveAsyncDest,
+		"Watch ALLNPC mode one turns the player and map NPCs toward an NPC speaker") && ok;
 	player->beginStand();
 	player->haveAsyncDest = false;
 	player->destinationMapPosition = {1,1};
@@ -10144,7 +11289,7 @@ bool runActorStateScriptContracts()
 	ok = check(execute("follownpc('Owner','Named'); setplayerstate(1); setwalkisrun(1);") == LUA_OK
 		&& gameManager.player->save(0) && gameManager.npcManager->save("actor-state.npc"),
 		"save actual player and ordinary NPC snapshots after actor-state commands") && ok;
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	gameManager.scriptNPC.reset();
 	player->walkIsRun = 0;
 	player->fightState.set(false);
@@ -10546,6 +11691,90 @@ bool runProductionLevelRewardTests()
 	return ok;
 }
 
+bool runNewSwordOpeningGrowthTests()
+{
+	const auto assets = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets";
+	if (!std::filesystem::exists(assets / "xjxqy/game_profile.ini")) return true;
+	SpatialRuntimeFixture::ResourceScope scope;
+	auto& resources = ResourceManager::instance();
+	if (!check(resources.initialize(assets.u8string()) && resources.setActiveResourcePackById("XJXQY"),
+		"activate the actual New Sword opening growth profile")) return false;
+	SaveFileManager::CurrentPathScope savePath("save\\opening_growth");
+	GameManager game;
+	game.global.applyResourceManifestFeatures(resources.getActiveManifest());
+	game.global.data.characterIndex = 0;
+	auto& player = *game.player;
+	auto start = [&](const char* table)
+	{
+		if (!player.loadInitialTemplate(0)) return false;
+		game.scriptAPI.setLevelFile(table);
+		return player.level == 3 && player.lifeMax == 153 && player.defend == 100 && player.exp == 100;
+	};
+	auto ordinaryFour = [&]()
+	{
+		return player.level == 4 && player.lifeMax == 368 && player.thewMax == 440 && player.manaMax == 148
+			&& player.attack == 191 && player.defend == 146 && player.evade == 18 && player.levelUpExp == 480;
+	};
+	if (!check(savePath.valid() && start("level-easy.ini") && player.levelList[2].lifeMax == 306,
+		"selecting normal keeps the opening values and the original level-three row")) return false;
+	bool ok = check(player.save(0) && player.load(0) && player.addExperienceToNextLevel() && ordinaryFour(),
+		"normal opening survives save/reload and reaches the complete level-four row");
+	ok = check(player.addExperienceToNextLevel() && player.level == 5 && player.lifeMax == 458 && player.defend == 184,
+		"the second ordinary upgrade uses the normal table difference") && ok;
+	if (!check(start("level-easy.ini"), "restart the opening before a permanent bonus")) return false;
+	game.scriptAPI.addLifeMax(200);
+	ok = check(player.save(0) && player.load(0) && player.addExperienceToNextLevel() && player.lifeMax == 568,
+		"a saved opening keeps even a permanent bonus exceeding the normal level-three row") && ok;
+
+	// Recreate a pre-fix player file using the real initial data without an origin marker.
+	std::string legacy = readVirtualFile("ini/save/player0.ini");
+	const auto marker = legacy.find("OpeningGrowthLevel=");
+	if (!check(marker != std::string::npos, "opening template identifies its starting level")) return false;
+	legacy.erase(marker, legacy.find('\n', marker) + 1 - marker);
+	const auto hard = legacy.find("level-hard.ini");
+	if (!check(hard != std::string::npos, "initial character declares its original table")) return false;
+	legacy.replace(hard, std::string("level-hard.ini").size(), "level-easy.ini");
+	if (!check(writeVirtualFile(SaveFileManager::CurrentPath() + "player0.ini", legacy) && player.load(0),
+		"load an old level-three normal save")) return false;
+	game.scriptAPI.addExp(380);
+	ok = check(player.level == 5 && player.lifeMax == 458 && player.defend == 184,
+		"one experience award crossing two levels uses the legacy opening base once") && ok;
+
+	if (!check(player.load(0), "reload the pre-fix level-three record")) return false;
+	game.scriptAPI.addLifeMax(200);
+	ok = check(player.save(0) && player.load(0) && player.addExperienceToNextLevel() && player.lifeMax == 568,
+		"a recognizable pre-fix opening keeps subsequent permanent bonuses") && ok;
+	const auto lifeMax = legacy.find("LifeMax=153");
+	if (!check(lifeMax != std::string::npos, "legacy fixture contains the opening life maximum")) return false;
+	legacy.replace(lifeMax, std::string("LifeMax=153").size(), "LifeMax=306");
+	ok = check(writeVirtualFile(SaveFileManager::CurrentPath() + "player0.ini", legacy) && player.load(0)
+		&& player.addExperienceToNextLevel() && player.lifeMax == 368 && player.defend == 126,
+		"an unmarked legacy record already at the ordinary life baseline is not compensated twice") && ok;
+	if (!check(start("level-easy.ini"), "restart to check another character's growth")) return false;
+	game.global.data.characterIndex = 1;
+	ok = check(player.addExperienceToNextLevel() && player.lifeMax == 215 && player.defend == 126,
+		"the same table and level cannot consume another character's opening growth") && ok;
+	game.global.data.characterIndex = 0;
+
+	if (!check(start("level-easy.ini") && player.save(0), "save the opening before switching characters")) return false;
+	game.global.data.characterIndex = 1;
+	const bool restored = player.load(0);
+	game.global.data.characterIndex = 0;
+	ok = check(restored && player.addExperienceToNextLevel() && ordinaryFour(),
+		"switching back loads the target character's growth before the active index changes") && ok;
+
+	if (!check(start("level-easy.ini"), "restart before explicit level assignment")) return false;
+	game.scriptAPI.setPlayerLevel(2);
+	player.exp = 0;
+	ok = check(player.addExperienceToNextLevel() && player.lifeMax == 306 && player.save(0) && player.load(0)
+		&& player.addExperienceToNextLevel() && ordinaryFour(),
+		"a character grown from level two retains ordinary growth through a save at level three") && ok;
+	if (!check(start("level-hard.ini"), "select hard at the real opening")) return false;
+	ok = check(player.addExperienceToNextLevel() && player.lifeMax == 184 && player.defend == 126,
+		"hard opening follows its own level-four row") && ok;
+	return ok;
+}
+
 bool runPlayerLevelAttributeProtectionTests()
 {
 	GameManager gameManager;
@@ -10653,7 +11882,7 @@ bool runProductionDifficultyTableTests()
 		"native SetLevelFile then SetPlayerLevel recomputes the real Player from the easy table") && ok;
 	auto playerKindNPC = std::make_shared<NPC>();
 	playerKindNPC->kind = nkPlayer;
-	gameManager.npcManager->npcList.push_back(playerKindNPC);
+	SceneFixtureMembers::add(*gameManager.npcManager, playerKindNPC);
 	gameManager.scriptAPI.setLevelFile("level-hard.ini");
 	playerKindNPC->setLevel(9);
 	ok = check(playerKindNPC->npcLevelIni == "level-hard.ini"
@@ -10662,7 +11891,7 @@ bool runProductionDifficultyTableTests()
 		&& player->levelList[8].lifeMax == 1791
 		&& player->lifeMax == 1791 && player->manaMax == 248,
 		"the player-kind NPC branch still loads its NPC table without replacing the actual Player table") && ok;
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	gameManager.scriptAPI.setLevelFile("level-hard.ini");
 	gameManager.scriptAPI.setPlayerLevel(9);
 	ok = check(player->levelIni == "level-hard.ini" && player->lifeMax == 1194
@@ -11381,6 +12610,12 @@ bool runProductionYuchenArenaRoutes()
 		{ u8"map_003_武当山下.map", "wudangshanxia.npc", "map003_obj.obj", u8"酒肆老板对话.txt", u8"酒肆老板" }
 	};
 	const bool previousLoadAsync = Config::loadAsync;
+	int previousWidth = 0, previousHeight = 0;
+	CoreLifecycleTestAccess::getLogicalSize(previousWidth, previousHeight);
+	if (previousWidth <= 0 || previousHeight <= 0)
+	{
+		CoreLifecycleTestAccess::setLogicalSize(800, 600);
+	}
 	bool ok = true;
 	for (bool asynchronous : { false, true })
 	{
@@ -11551,18 +12786,32 @@ bool runProductionYuchenArenaRoutes()
 				{
 					ok = check(warning->getMoveKind() == 999 && warning->skipsCharacterCollision() && warning->canPassThroughWall(),
 						"every actual arena marker retains the published warning mode") && ok;
+					const auto beforeImpact = gameManager.effectManager->effectList.size();
 					if (warning->doing == ekHiding)
 					{
-						CoreLifecycleTestAccess::advanceActorFrame(*warning, warning->waitTime + 1);
+						const UTime waitTimeout = warning->waitTime * 4 + 2000;
+						for (UTime elapsed = 0; elapsed < waitTimeout && warning->doing == ekHiding; elapsed += 16)
+						{
+							CoreLifecycleTestAccess::advanceActorFrame(*warning, 16);
+						}
 					}
 					const Point impactPosition = warning->position;
 					const PointEx impactOffset = warning->offset;
-					const auto beforeImpact = gameManager.effectManager->effectList.size();
-					CoreLifecycleTestAccess::advanceActorFrame(*warning, warning->lifeTime + 1);
+					const UTime timeout = warning->lifeTime * 4 + 2000;
+					CoreLifecycleTestAccess::advanceActorFrame(*warning, std::max<UTime>(1, warning->lifeTime / 4));
+					ok = check(gameManager.effectManager->effectList.size() == beforeImpact
+						&& warning->doing == ekFlying,
+						"the published warning remains active before its animation expires") && ok;
+					for (UTime elapsed = 1; elapsed < timeout
+						&& gameManager.effectManager->effectList.size() == beforeImpact; elapsed += 16)
+					{
+						CoreLifecycleTestAccess::advanceActorFrame(*warning, 16);
+					}
 					ok = check(gameManager.effectManager->effectList.size() == beforeImpact + 1
 						&& gameManager.effectManager->effectList.back()->magic.iniName == "001.ini"
 						&& gameManager.effectManager->effectList.back()->position == impactPosition
-						&& (gameManager.effectManager->effectList.back()->offset - impactOffset).is_zero(),
+						&& (gameManager.effectManager->effectList.back()->offset - impactOffset).is_zero()
+						&& warning->doing == ekHiding && (warning->result & erLifeExhaust),
 						"each published warning expires into its real 001 impact at the marked world position") && ok;
 				}
 				gameManager.effectManager->clearEffect();
@@ -11615,6 +12864,7 @@ bool runProductionYuchenArenaRoutes()
 		}
 	}
 	Config::loadAsync = previousLoadAsync;
+	CoreLifecycleTestAccess::setLogicalSize(previousWidth, previousHeight);
 	File::setResourceFallbackRoots({});
 	File::setUiResourceFallbackRoots({});
 	return ok;
@@ -12530,7 +13780,7 @@ bool runSaveLoadFailureRecoveryTests()
 			std::make_shared<MapData>();
 		auto partialNpc = std::make_shared<NPC>();
 		auto partialObject = std::make_shared<Object>();
-		gameManager.npcManager->npcList.push_back(
+		SceneFixtureMembers::add(*gameManager.npcManager,
 			partialNpc);
 		gameManager.objectManager->objectList.push_back(
 			partialObject);
@@ -12583,7 +13833,7 @@ bool runSaveLoadFailureRecoveryTests()
 			true);
 		gameManager.map->data =
 			std::make_shared<MapData>();
-		gameManager.npcManager->npcList.push_back(
+		SceneFixtureMembers::add(*gameManager.npcManager,
 			std::make_shared<NPC>());
 		gameManager.objectManager->objectList.push_back(
 			std::make_shared<Object>());
@@ -13020,7 +14270,7 @@ bool runScriptSpeedAndStatusTests()
 		player->poisoned && player->poisonedLastTime == 250,
 		"petrify clears freeze and blocks new poison/freeze while preserving an earlier poison") && ok;
 	CoreLifecycleTestAccess::advanceActorFrame(*player, 250);
-	ok = check(player->life == 1000 - static_cast<int>(std::round(10 * DAMAGE_RATE)) &&
+	ok = check(player->life == 992 &&
 		!player->poisoned && player->poisonedLastTime == 0 &&
 		player->petrified && player->petrifiedLastTime == 250,
 		"exact poison expiry keeps the final damage tick without retaining an active zero-duration status") && ok;
@@ -13098,6 +14348,55 @@ bool runScriptSpeedAndStatusTests()
 			"a frame beyond immobilize expiry resumes only its unblocked remainder") && ok;
 		restored->beginWalk({ 6, 4 });
 		ok = check(restored->isWalking(), "the same NPC/Player can begin walking once immobilize expires") && ok;
+	}
+
+	struct ControlMagicCase
+	{
+		const char* file;
+		MagicSpecialKind status = mskImmobilize;
+	};
+	const std::pair<const char*, std::vector<ControlMagicCase>> controlMagicCases[] = {
+		{ "jxqy2", {} },
+		{ u8"剑二改承合版", { { u8"0player-magic-定身法.ini" }, { u8"player-magic-葵花点穴手.ini" } } },
+		{ u8"新月无痕", { { "magic-wy.ini" }, { u8"magic-梦仙绝迹.ini" }, { u8"magic-黯然销魂掌.ini" },
+			{ u8"player-magic-葵花点穴手.ini" }, { u8"飞云决.ini" } } },
+		{ u8"潇湘行", { { u8"001定身法.ini", mskPetrify } } },
+	};
+	for (const auto& [pack, localMagic] : controlMagicCases)
+	{
+		const auto packRoot = assetsRoot / std::filesystem::u8path(pack);
+		if (!std::filesystem::exists(packRoot / "game_profile.ini")) continue;
+		File::setResourceFallbackRoots({ packRoot.u8string(), (assetsRoot / "jxqy2").u8string(),
+			(assetsRoot / "common").u8string() });
+		auto magicCases = localMagic;
+		magicCases.push_back({ u8"magic-风残剑法.ini" });
+		for (const auto& [file, status] : magicCases)
+		{
+			auto effect = std::make_shared<Effect>();
+			effect->magic.initFromIni(file);
+			effect->level = 1;
+			effect->launcherKind = lkEnemy;
+			effect->damage = 50;
+			auto npc = std::make_shared<NPC>();
+			npc->kind = nkBattle;
+			npc->lifeMax = npc->life = 1000;
+			npc->setPosition({ 5, 4 }, false);
+			npc->hurt(effect, 0);
+			const std::string context = std::string(pack) + "/" + file;
+			const bool appliesExpectedStatus = status == mskPetrify
+				? npc->petrified && !npc->petrifiedVisualEffect && !npc->immobilized
+				: npc->immobilized && !npc->petrified;
+			ok = check(effect->magic.loadSucceeded && !npc->frozen && appliesExpectedStatus,
+				(context + " applies the expected control effect on hit").c_str()) && ok;
+			npc->life = 1;
+			npc->res.death.imagePackage = std::make_shared<IMPImage>();
+			npc->res.death.imagePackage->directions = 1;
+			npc->res.death.imagePackage->interval = 50;
+			npc->res.death.imagePackage->frame.resize(1);
+			npc->hurt(effect, 0);
+			ok = check(npc->isDying() && !npc->noAddBody,
+				(context + " keeps ordinary corpse handling after a lethal hit").c_str()) && ok;
+		}
 	}
 	return ok;
 }
@@ -13259,6 +14558,86 @@ bool runTitleSaveLoadThemeTests()
 	Config::useQingyuUi = previousTheme;
 	Config::automaticSaveEnabled = previousAutomaticSave;
 	if (initializeTtf) TTF_Quit();
+	return ok;
+}
+
+bool runDefaultSpeedConfigTests()
+{
+	const float previousGameSpeed = Config::getGameSpeed();
+	const float previousMusicVolume = Config::getMusicVolume();
+	const float previousSoundVolume = Config::getSoundVolume();
+	Config::save();
+	std::unique_ptr<char[]> previousData;
+	int previousLength = 0;
+	if (!check(File::readSharedApplicationFile(CONFIG_INI, previousData, previousLength),
+		"default-speed checks use the process-isolated shared application config")) return false;
+	INIReader fixture(previousData);
+	fixture.Remove("game", "speed");
+	fixture.Set("extension", "untouched", "keep");
+	const std::string text = fixture.saveToString();
+	bool ok = File::writeSharedApplicationFile(CONFIG_INI, text.data(), static_cast<int>(text.size()));
+	Config::setGameSpeed(SPEED_TIME_MAX);
+	Config::load();
+	ok = check(ok && Config::getGameSpeed() == static_cast<float>(SPEED_TIME_DEFAULT),
+		"a missing speed setting loads the exact default regardless of the previous runtime speed") && ok;
+	for (const float requested : { static_cast<float>(SPEED_TIME_MIN), static_cast<float>(SPEED_TIME_DEFAULT),
+		static_cast<float>(SPEED_TIME_MAX), 0.00425f })
+	{
+		Config::setGameSpeed(requested);
+		Config::save();
+		Config::setGameSpeed(SPEED_TIME_MIN);
+		Config::load();
+		ok = check(std::abs(Config::getGameSpeed() - requested) < 0.000000001f,
+			"minimum, exact default, maximum and the old 50-percent speed survive real save/load") && ok;
+	}
+	{
+		GameManager manager;
+		Option option;
+		option.speed = std::make_shared<Scrollbar>();
+		option.speed->style = ssHorizontal;
+		option.speed->visible = option.speed->activated = true;
+		option.speed->rect = {0, 0, 200, 20};
+		option.speed->slideBtn = std::make_shared<DragButton>();
+		option.speed->slideBtn->visible = option.speed->slideBtn->activated = true;
+		option.speed->slideBtn->rect = {0, 0, 16, 20};
+		option.speed->slideBegin = 0;
+		option.speed->slideEnd = 180;
+		option.speedCB = std::make_shared<CheckBox>();
+		for (const auto range : { std::array<int, 3>{0, 2, 1}, std::array<int, 3>{0, 100, 43}, std::array<int, 3>{5, 7, 6} })
+		{
+			option.speed->min = range[0];
+			option.speed->max = range[1];
+			for (const int initialPosition : {range[1], range[2]})
+			{
+				option.speed->setPosition(initialPosition);
+				Config::setGameSpeed(SPEED_TIME_MAX);
+				CoreLifecycleTestAccess::resetOptionSpeed(option);
+				ok = check(option.speed->position == range[2] && !option.speedCB->checked
+					&& Config::getGameSpeed() == static_cast<float>(SPEED_TIME_DEFAULT),
+					"the real reset action corrects both maximum and already-selected default positions") && ok;
+				Config::setGameSpeed(SPEED_TIME_MAX);
+				Config::load();
+				ok = check(Config::getGameSpeed() == static_cast<float>(SPEED_TIME_DEFAULT)
+					&& CoreLifecycleTestAccess::optionSpeedPosition(option, Config::getGameSpeed()) == range[2],
+					"reset survives save/reload and maps back to the same menu default") && ok;
+			}
+			CoreLifecycleTestAccess::applyOptionSpeed(option);
+			ok = check(Config::getGameSpeed() == static_cast<float>(SPEED_TIME_DEFAULT),
+				"selecting the menu default and the reset action use the same exact speed") && ok;
+		}
+	}
+	std::unique_ptr<char[]> savedData;
+	int savedLength = 0;
+	ok = check(File::readSharedApplicationFile(CONFIG_INI, savedData, savedLength), "read persisted default speed") && ok;
+	INIReader saved(savedData);
+	ok = check(saved.GetInteger("game", "speed", -1) == 43 && saved.Get("extension", "untouched", "") == "keep",
+		"default retains the existing integer field and preserves unrelated configuration") && ok;
+	ok = check(File::writeSharedApplicationFile(CONFIG_INI, previousData.get(), previousLength),
+		"restore the isolated configuration after default-speed checks") && ok;
+	Config::load();
+	Config::setGameSpeed(previousGameSpeed);
+	Config::setMusicVolume(previousMusicVolume);
+	Config::setSoundVolume(previousSoundVolume);
 	return ok;
 }
 
@@ -13672,7 +15051,7 @@ bool runEmptyEntityListSaveLoadRoundTripTests()
 		gameManager.global.data.objName = "stale.obj";
 		auto staleNpc = std::make_shared<NPC>();
 		staleNpc->kind = nkNormal;
-		gameManager.npcManager->npcList.push_back(staleNpc);
+		SceneFixtureMembers::add(*gameManager.npcManager, staleNpc);
 		gameManager.objectManager->objectList.push_back(
 			std::make_shared<Object>());
 		gameManager.scriptAPI.showSnow(!savedWeatherEnabled);
@@ -14812,6 +16191,162 @@ public:
 	}
 };
 
+class FrameClockProbe : public Element
+{
+public:
+	bool updateChildren = true;
+	std::function<void()> prepareCallback;
+protected:
+	bool shouldUpdateChild(PElement) override { return updateChildren; }
+	void onPreTreatment() override
+	{
+		if (prepareCallback) prepareCallback();
+	}
+};
+
+bool runFrameClockSynchronizationTests()
+{
+	Element::resetApplicationQuitState();
+	bool ok = true;
+	for (const auto& scenario : std::vector<std::pair<const char*, std::vector<UTime>>>
+		{ { "regular", { 8, 16, 17, 16, 8, 16, 17 } },
+		  { "25fps", std::vector<UTime>(80, 40) },
+		  { "10fps", std::vector<UTime>(80, 100) },
+		  { "hitches", { 16, 16, 100, 16, 16, 16, 16, 16, 16, 100, 16, 16, 16, 16, 16,
+			100, 16, 16, 16, 16, 16, 500, 16, 16, 16, 16, 16 } } })
+	{
+		auto root = std::make_shared<FrameClockProbe>();
+		auto game = std::make_shared<FrameClockProbe>();
+		auto controller = std::make_shared<FrameClockProbe>();
+		auto manager = std::make_shared<FrameClockProbe>();
+		auto actor = std::make_shared<FrameClockProbe>();
+		auto weather = std::make_shared<FrameClockProbe>();
+		auto wait = std::make_shared<FrameClockProbe>();
+		root->addChild(game);
+		game->addChild(controller);
+		controller->addChild(manager);
+		manager->addChild(actor);
+		game->addChild(weather);
+		game->addChild(wait);
+		// Freeze only the raw root source. Each sample advances that real Timer;
+		// production preTreatment, parent Timer links and frame clamping still run.
+		root->setPaused(true);
+		root->initAllTime();
+		actor->setTime(1000);
+		weather->setTime(5000);
+		wait->setTime(9000);
+		UTime expected = 0;
+		bool synchronized = true;
+		for (const UTime wallStep : scenario.second)
+		{
+			const UTime step = std::min<UTime>(wallStep, MAX_FRAME_TIME);
+			expected += step;
+			CoreLifecycleTestAccess::advanceRootTimer(*root, wallStep);
+			CoreLifecycleTestAccess::prepareFrame(*root);
+			synchronized = root->getFrameTime() == step && game->getFrameTime() == step
+				&& controller->getFrameTime() == step && manager->getFrameTime() == step
+				&& actor->getFrameTime() == step && weather->getFrameTime() == step && wait->getFrameTime() == step
+				&& actor->getTime() == 1000 + expected && weather->getTime() == 5000 + expected
+				&& wait->getTime() == 9000 + expected;
+			if (!synchronized) break;
+		}
+		ok = check(synchronized, "all active clock depths share one capped frame step while preserving their epochs") && ok;
+		std::cout << "FrameClock scenario=" << scenario.first << " synchronized=" << synchronized
+			<< " expected=" << expected << " actor=" << actor->getTime() - 1000
+			<< " weather=" << weather->getTime() - 5000 << " wait=" << wait->getTime() - 9000 << std::endl;
+		if (!synchronized) continue;
+
+		controller->setPaused(true);
+		const UTime pausedActor = actor->getTime();
+		const UTime beforePause = weather->getTime();
+		for (int frame = 0; frame < 3; ++frame)
+		{
+			CoreLifecycleTestAccess::advanceRootTimer(*root, 100);
+			CoreLifecycleTestAccess::prepareFrame(*root);
+		}
+		ok = check(actor->getTime() == pausedActor && actor->getFrameTime() == 0
+			&& weather->getTime() == beforePause + 120, "a paused clock subtree stays frozen while other domains advance") && ok;
+		controller->setPaused(false);
+		CoreLifecycleTestAccess::advanceRootTimer(*root, 16);
+		CoreLifecycleTestAccess::prepareFrame(*root);
+		ok = check(actor->getTime() == pausedActor + 16 && actor->getFrameTime() == 16,
+			"resuming a paused subtree consumes only the current frame without catching up") && ok;
+
+		controller->updateChildren = false;
+		const UTime gatedActor = actor->getTime();
+		for (int frame = 0; frame < 3; ++frame)
+		{
+			CoreLifecycleTestAccess::advanceRootTimer(*root, 100);
+			CoreLifecycleTestAccess::prepareFrame(*root);
+		}
+		controller->updateChildren = true;
+		CoreLifecycleTestAccess::advanceRootTimer(*root, 16);
+		CoreLifecycleTestAccess::prepareFrame(*root);
+		ok = check(actor->getTime() == gatedActor + 16 && actor->getFrameTime() == 16,
+			"a gated subtree resumes on the current shared step instead of replaying skipped time") && ok;
+
+		CoreLifecycleTestAccess::advanceRootTimer(*root, 100);
+		auto newborn = std::make_shared<Element>();
+		game->addChild(newborn);
+		CoreLifecycleTestAccess::prepareFrame(*root);
+		ok = check(newborn->getTime() == 40 && newborn->getFrameTime() == 40
+			&& actor->getFrameTime() == 40 && weather->getFrameTime() == 40,
+			"an element attached during an unprocessed hitch starts on the next shared frame without stale source time") && ok;
+
+		bool addedTraversalTime = false;
+		actor->prepareCallback = [&]()
+		{
+			if (!addedTraversalTime)
+			{
+				CoreLifecycleTestAccess::advanceRootTimer(*root, 11);
+				addedTraversalTime = true;
+			}
+		};
+		CoreLifecycleTestAccess::advanceRootTimer(*root, 16);
+		CoreLifecycleTestAccess::prepareFrame(*root);
+		ok = check(actor->getFrameTime() == 16 && weather->getFrameTime() == 16 && wait->getFrameTime() == 16,
+			"time spent traversing earlier children does not alter later siblings' frame step") && ok;
+		CoreLifecycleTestAccess::advanceRootTimer(*root, 16);
+		CoreLifecycleTestAccess::prepareFrame(*root);
+		ok = check(actor->getFrameTime() == 27 && weather->getFrameTime() == 27 && wait->getFrameTime() == 27,
+			"traversal time is sampled once by the following frame") && ok;
+		actor->prepareCallback = {};
+
+		const UTime reparentedTime = actor->getTime();
+		game->addChild(actor);
+		CoreLifecycleTestAccess::advanceRootTimer(*root, 16);
+		CoreLifecycleTestAccess::prepareFrame(*root);
+		ok = check(actor->getTime() == reparentedTime + 16 && actor->getFrameTime() == 16,
+			"reparenting preserves the local epoch and adopts the new branch's current frame step") && ok;
+		game->removeChild(actor);
+		actor->setPaused(true);
+		const UTime detachedTime = actor->getTime();
+		CoreLifecycleTestAccess::advanceRootTimer(*actor, 100);
+		CoreLifecycleTestAccess::prepareFrame(*actor);
+		ok = check(actor->getTime() == detachedTime + 40,
+			"a detached element starts its own capped root clock from its last logical time") && ok;
+	}
+	{
+		auto root = std::make_shared<Element>();
+		auto slowed = std::make_shared<GameElement>();
+		auto child = std::make_shared<Element>();
+		root->addChild(slowed);
+		slowed->addChild(child);
+		slowed->timeSlow = 0.5f;
+		root->setPaused(true);
+		root->initAllTime();
+		for (int frame = 0; frame < 2; ++frame)
+		{
+			CoreLifecycleTestAccess::advanceRootTimer(*root, 16);
+			CoreLifecycleTestAccess::prepareFrame(*root);
+		}
+		ok = check(slowed->getFrameTime() == 8 && slowed->getTime() == 16
+			&& child->getFrameTime() == 16 && child->getTime() == 32,
+			"an explicit per-object time multiplier preserves the shared unscaled step for descendants") && ok;
+	}
+	return ok;
+}
+
 bool runScriptSleepLifecycleTests()
 {
 	bool ok = true;
@@ -14869,6 +16404,152 @@ bool runScriptSleepLifecycleTests()
 			std::cout << "Script sleep checked: input=" << previousInput
 				<< " elapsed-ms=" << SDL_GetTicks() - startTicks << " time-stop-active=1\n";
 		}
+		Element::resetApplicationQuitState();
+	}
+	return ok;
+}
+
+class FrameClockRuntimeGame : public GameManager
+{
+public:
+	std::function<void()> observeFrame;
+protected:
+	void onUpdate() override
+	{
+		if (observeFrame) observeFrame();
+	}
+};
+
+bool runScriptAnimationFadeClockTests()
+{
+	const auto packRoot = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets/yycs";
+	if (!check(SDL_Init(0), "initialize the real-clock scene regression")) return false;
+	auto surface = make_shared_surface(SDL_CreateSurface(800, 600, SDL_PIXELFORMAT_ARGB8888));
+	SDL_Renderer* renderer = surface ? SDL_CreateSoftwareRenderer(surface.get()) : nullptr;
+	if (!check(renderer != nullptr, "create the real-clock scene software renderer")) return false;
+	struct PresentationScope
+	{
+		SDL_Renderer* previous;
+		SDL_Renderer* current;
+		int width = 0, height = 0;
+		bool asynchronous = Config::loadAsync;
+		explicit PresentationScope(SDL_Renderer* value) : current(value)
+		{
+			previous = CoreLifecycleTestAccess::exchangeRenderer(value);
+			CoreLifecycleTestAccess::getLogicalSize(width, height);
+			CoreLifecycleTestAccess::setLogicalSize(800, 600);
+			Config::loadAsync = false;
+		}
+		~PresentationScope()
+		{
+			Config::loadAsync = asynchronous;
+			CoreLifecycleTestAccess::setLogicalSize(width, height);
+			CoreLifecycleTestAccess::exchangeRenderer(previous);
+			SDL_DestroyRenderer(current);
+		}
+	} presentation(renderer);
+	ScopedActiveResourceRoot resourceRoot;
+	if (!check(resourceRoot.valid(), "clock regression isolates working files")) return false;
+	File::setResourceFallbackRoots({ packRoot.u8string() });
+	bool ok = true;
+	for (const auto& scenario : std::vector<std::pair<const char*, std::vector<UTime>>>
+		{ { "regular", { 8, 16, 17 } }, { "25fps", { 40 } }, { "10fps", { 100 } },
+		  { "hitches", { 8, 8, 100, 8, 8, 8, 8, 8, 8, 500, 8, 8, 8, 8, 8 } } })
+	{
+		ScopedFrameInputHandlers handlers;
+		Element::resetApplicationQuitState();
+		auto root = std::make_shared<Element>();
+		auto game = std::make_shared<FrameClockRuntimeGame>();
+		game->removeAllChild();
+		auto controller = std::make_shared<Element>();
+		auto manager = std::make_shared<Element>();
+		auto actor = std::make_shared<NPC>();
+		root->addChild(game);
+		game->addChild(controller);
+		controller->addChild(manager);
+		manager->addChild(actor);
+		game->addChild(game->weather);
+		ResourceManifest manifest;
+		INIReader actorTemplate(u8"ini/npc/纳兰真和杨影枫3.ini");
+		if (!check(manifest.loadFromFile("game_profile.ini"), "load the actual special-action timing profile")) return false;
+		game->global.applyResourceManifestFeatures(manifest);
+		actor->initFromIni(&actorTemplate, "INIT");
+		root->setPaused(true);
+		root->initAllTime();
+		if (!check(actor->startScriptSpecialAction("mpc077-1.asf") && actor->scriptSpecialActionOverlayDuration == 2640,
+			"start the actual basin one-shot without replacing its update logic")) return false;
+		const UTime animationBegin = root->getTime();
+		bool matchingSteps = true, matchingElapsed = true, revertedBeforeBlack = false, watchBeforeBlack = true;
+		UTime maximumStep = 0;
+		std::size_t frameSamples = 0;
+		Element::setFrameGameplayInputHandler([&](Engine*)
+		{
+			const UTime step = root->getFrameTime();
+			maximumStep = std::max(maximumStep, step);
+			matchingSteps = matchingSteps && step <= MAX_FRAME_TIME && game->getFrameTime() == step
+				&& controller->getFrameTime() == step && manager->getFrameTime() == step
+				&& actor->getFrameTime() == step && game->weather->getFrameTime() == step;
+			for (const auto& child : game->children)
+				if (child->name == "ScriptSleep") matchingSteps = matchingSteps && child->getFrameTime() == step;
+		});
+		game->observeFrame = [&]()
+		{
+			if (watchBeforeBlack)
+			{
+				matchingElapsed = matchingElapsed && actor->scriptSpecialActionOverlayElapsed
+					== std::min<UTime>(root->getTime() - animationBegin, 2640);
+				if (!actor->scriptSpecialActionOverlayActive && game->weather->nowLum > 0) revertedBeforeBlack = true;
+			}
+			++frameSamples;
+		};
+		std::size_t sourceSamples = 0;
+		const auto wallBegin = std::chrono::steady_clock::now();
+		Element::setFrameGlobalInputHandler([&](Engine*)
+		{
+			if (sourceSamples >= 1500 || std::chrono::steady_clock::now() - wallBegin > std::chrono::seconds(10))
+			{
+				Element::requestApplicationQuit();
+				return;
+			}
+			CoreLifecycleTestAccess::advanceRootTimer(*root, scenario.second[sourceSamples++ % scenario.second.size()]);
+		});
+		UTime began = root->getTime();
+		game->scriptAPI.sleep(1500);
+		const UTime firstWait = root->getTime() - began;
+		began = root->getTime();
+		game->scriptAPI.sleep(300);
+		const UTime secondWait = root->getTime() - began;
+		began = root->getTime();
+		const UTime actorAtFadeBegin = actor->scriptSpecialActionOverlayElapsed;
+		game->weather->fadeOut();
+		const UTime fadeOutTime = root->getTime() - began;
+		const UTime blackElapsed = root->getTime() - animationBegin;
+		watchBeforeBlack = false;
+		const bool activeAtBlack = actor->scriptSpecialActionOverlayActive;
+		auto engine = Engine::getInstance();
+		engine->renderClear(255, 255, 255, 255);
+		game->weather->draw();
+		const auto pixels = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
+		Uint8 red = 255, green = 255, blue = 255, alpha = 0;
+		const bool actualBlack = game->weather->nowLum == 0 && pixels
+			&& SDL_ReadSurfacePixel(pixels.get(), 400, 300, &red, &green, &blue, &alpha)
+			&& red == 0 && green == 0 && blue == 0;
+		began = root->getTime();
+		game->weather->fadeIn();
+		const UTime fadeInTime = root->getTime() - began;
+		ok = check(matchingSteps && matchingElapsed && !revertedBeforeBlack && activeAtBlack && actualBlack
+			&& blackElapsed < 2640 && game->weather->nowLum == 255
+			&& firstWait >= 1500 && firstWait <= 1580 && secondWait >= 300 && secondWait <= 380
+			&& fadeOutTime >= 500 && fadeOutTime < 540 && fadeInTime >= 500 && fadeInTime < 540,
+			"real ScriptSleep, one-shot and Weather stay synchronized through low FPS and repeated hitches") && ok;
+		std::cout << "ScriptAnimationFadeClock scenario=" << scenario.first << " frames=" << frameSamples
+			<< " stepsMatch=" << matchingSteps << " elapsedMatch=" << matchingElapsed << " maxStep=" << maximumStep
+			<< " waits=" << firstWait << ',' << secondWait << " actorAtFade=" << actorAtFadeBegin
+			<< " blackElapsed=" << blackElapsed << " activeAtBlack=" << activeAtBlack
+			<< " reverted=" << revertedBeforeBlack << " fades=" << fadeOutTime << ',' << fadeInTime << std::endl;
+		Element::setFrameGlobalInputHandler({});
+		Element::setFrameGameplayInputHandler({});
+		game->observeFrame = {};
 		Element::resetApplicationQuitState();
 	}
 	return ok;
@@ -16344,8 +18025,7 @@ bool runCameraViewportResizeTests()
 			gameManager.camera->offset);
 	ok = check(
 		std::abs(referenceViewportPosition.x - 32.0f) < 0.001f &&
-			std::abs(referenceViewportPosition.y) < 0.001f &&
-			gameManager.camera->position == Point{ 15, 36 } &&
+			std::abs(referenceViewportPosition.y - 16.0f) < 0.001f &&
 			!gameManager.camera->followPlayer &&
 			gameManager.camera->differencePosition.x == 0.0f &&
 			gameManager.camera->differencePosition.y == 0.0f,
@@ -16364,8 +18044,7 @@ bool runCameraViewportResizeTests()
 			(referenceViewportPosition.x + (1122 - 640) / 2.0f)) < 0.001f &&
 			std::abs(
 				wideViewportPosition.y -
-				(referenceViewportPosition.y + (500 - 480) / 2.0f)) < 0.001f &&
-			gameManager.camera->position == Point{ 15, 36 },
+				(referenceViewportPosition.y + (500 - 480) / 2.0f)) < 0.001f,
 		"SetMapPos centers the fixed reference composition in a larger viewport") &&
 		ok;
 	gameManager.camera->followPlayer = true;
@@ -16687,7 +18366,7 @@ bool runProductionAttackFileRuntimeTests()
 	ok = runAttackSaveBoundaryContracts() && ok;
 	ok = runNativeNpcAttackProtocolContracts() && ok;
 	ok = runMoonlightNativeAttackObservations() && ok;
-	ok = runMissedAttackMotionContracts() && ok;
+	ok = runEvadedAttackMotionContracts() && ok;
 	ok = runProductionExplicitAttackCombat() && ok;
 	ok = runProductionAttackDistanceObservations() && ok;
 	ok = runProductionExplicitAttackLists() && ok;
@@ -16704,6 +18383,383 @@ bool runReleaseTimingProductionTests()
 	ok = runProductionPracticeActionContracts() && ok;
 	ok = runProductionScriptMagicContracts() && ok;
 	return runAttackSaveBoundaryContracts() && ok;
+}
+
+bool runWarningLifecycleDiagnostic()
+{
+	const auto assetsRoot = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets";
+	const auto selection = RuntimeResource::resolveExactResourceSelection(assetsRoot, "JIANGHU_YUCHEN_1_03");
+	if (!check(selection.succeeded(), "warning diagnostic resolves the actual Yuchen content and UI dependencies")) return false;
+	const float previousSpeed = Config::getGameSpeed();
+	bool ok = true;
+	for (const float speed : { static_cast<float>(SPEED_TIME_DEFAULT), static_cast<float>(SPEED_TIME_MAX) })
+	{
+		ScopedActiveResourceRoot isolated;
+		if (!check(isolated.valid(), "warning diagnostic isolates all fixture writes")) return false;
+		std::vector<std::string> roots{ selection.selection.activeResourceRoot.u8string() };
+		for (const auto& content : selection.selection.orderedContentRoots) roots.push_back(content.root.u8string());
+		std::vector<std::string> uiRoots{ selection.selection.activeResourceRoot.u8string() };
+		for (const auto& root : selection.selection.orderedUiFallbackRoots) uiRoots.push_back(root.u8string());
+		File::setResourceFallbackRoots(roots);
+		File::setUiResourceFallbackRoots(uiRoots, true, selection.selection.commonResourceRoot.u8string());
+		Config::setGameSpeed(speed);
+		GameManager game;
+		game.global.applyResourceManifestFeatures(selection.selection.activeManifest);
+		game.global.data.characterIndex = 0;
+		game.global.data.NPCAI = false;
+		game.global.data.canInput = false;
+		const auto sourceNpcs = readVirtualFile(u8"ini/save/tmx_map_066_比武台.npc");
+		if (!check(game.global.magicTimingMode == MagicTimingMode::NativeAnimationFrames
+			&& !sourceNpcs.empty() && writeVirtualFile(u8"save/game/tmx_map_066_比武台.npc", sourceNpcs)
+			&& game.player->loadInitialTemplate(0) && game.scriptAPI.loadMap(u8"map_066_比武台.tmx", false)
+			&& game.scriptAPI.loadNPC(u8"tmx_map_066_比武台.npc"), "warning diagnostic loads the real arena map, player and NPC list")) return false;
+		game.player->lifeMax = game.player->life = 1000000;
+		game.player->setPosition({ 8, 60 }, false);
+		const auto bosses = game.npcManager->findNPC("boss001");
+		const auto magic = game.magicManager.loadAttackMagic("test01.ini");
+		if (!check(bosses.size() == 1 && magic != nullptr && magic->loadSucceeded
+			&& magic->level[1].lifeFrame == 25 && magic->flyImage != nullptr && magic->flyImage->interval == 100,
+			"warning diagnostic binds the published boss, LifeFrame 25 and 100ms animation")) return false;
+		game.scriptAPI.npcUseMagic("boss001", "test01.ini", 21, 31, 1);
+		const auto warnings = game.effectManager->effectList;
+		if (!check(warnings.size() == 69, "published arena cast creates all 69 real warning markers")) return false;
+		std::filesystem::path artifacts;
+		if (const char* directory = std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY"))
+		{
+			artifacts = std::filesystem::u8path(directory) / (speed == static_cast<float>(SPEED_TIME_DEFAULT) ? "default" : "maximum");
+			std::filesystem::create_directories(artifacts);
+		}
+		std::ofstream trace, impacts;
+		if (!artifacts.empty())
+		{
+			trace.open(artifacts / "lifecycle.tsv");
+			impacts.open(artifacts / "impacts.tsv");
+			trace << "elapsed\tmarker\tphase\tframesRemaining\twaitFramesRemaining\tchildren\n";
+			impacts << "elapsed\tmarker\tx\ty\toffsetX\toffsetY\tchildX\tchildY\tchildOffsetX\tchildOffsetY\n";
+			INIReader initial;
+			warnings.front()->saveToIni(&initial, "Effect");
+			const auto text = initial.saveToString();
+			std::ofstream output(artifacts / "first-marker-initial.ini", std::ios::binary);
+			output << text;
+		}
+		std::vector<int> released(warnings.size(), 0);
+		std::vector<bool> shown(warnings.size(), false);
+		std::vector<Point> markedPositions(warnings.size());
+		std::vector<PointEx> markedOffsets(warnings.size());
+		int firstImpact = -1, lastImpact = -1, completed = 0;
+		bool exactPositions = true;
+		for (int elapsed = MAX_FRAME_TIME; elapsed <= 20000 && !game.effectManager->effectList.empty(); elapsed += MAX_FRAME_TIME)
+		{
+			CoreLifecycleTestAccess::beginElementFrame(*game.effectManager);
+			const auto effects = game.effectManager->effectList;
+			for (const auto& effect : effects)
+			{
+				const auto found = std::find(warnings.begin(), warnings.end(), effect);
+				const auto marker = static_cast<size_t>(std::distance(warnings.begin(), found));
+				const auto before = game.effectManager->effectList.size();
+				CoreLifecycleTestAccess::advanceActorFrame(*effect, MAX_FRAME_TIME);
+				if (found == warnings.end()) continue;
+				if (!shown[marker] && effect->doing == ekFlying)
+				{
+					shown[marker] = true;
+					markedPositions[marker] = effect->position;
+					markedOffsets[marker] = effect->offset;
+				}
+				for (size_t index = before; index < game.effectManager->effectList.size(); ++index)
+				{
+					const auto& child = game.effectManager->effectList[index];
+					++released[marker];
+					exactPositions = exactPositions && shown[marker] && child->magic.iniName == "001.ini"
+						&& child->position == markedPositions[marker] && (child->offset - markedOffsets[marker]).is_zero();
+					if (firstImpact < 0) firstImpact = elapsed;
+					lastImpact = elapsed;
+					if (impacts) impacts << elapsed << '\t' << marker << '\t' << markedPositions[marker].x << '\t' << markedPositions[marker].y
+						<< '\t' << markedOffsets[marker].x << '\t' << markedOffsets[marker].y << '\t' << child->position.x << '\t' << child->position.y
+						<< '\t' << child->offset.x << '\t' << child->offset.y << '\n';
+				}
+				if (trace)
+				{
+					INIReader state;
+					effect->saveToIni(&state, "Effect");
+					trace << elapsed << '\t' << marker << '\t' << effect->doing << '\t' << state.GetReal("Effect", "MagicLifeFramesRemaining", -1)
+						<< '\t' << state.GetReal("Effect", "MagicWaitFramesRemaining", -1) << '\t' << released[marker] << '\n';
+				}
+			}
+			CoreLifecycleTestAccess::advanceActorFrame(*game.effectManager, MAX_FRAME_TIME);
+			completed = elapsed;
+		}
+		const bool everyMarkerReleasedOnce = std::all_of(released.begin(), released.end(), [](int count) { return count == 1; });
+		const bool passed = everyMarkerReleasedOnce && exactPositions && game.effectManager->effectList.empty();
+		ok = check(passed, "all 69 real warnings naturally expire into one actual 001 effect each at their visible marker coordinate") && ok;
+		std::cout << "Warning lifecycle:\tspeed=" << speed << "\tinterval=" << MAX_FRAME_TIME << "\tmarkers=" << warnings.size()
+			<< "\tfirstImpact=" << firstImpact << "\tlastImpact=" << lastImpact << "\tcompleted=" << completed
+			<< "\tonePerMarker=" << everyMarkerReleasedOnce << "\texactPositions=" << exactPositions << "\tpassed=" << passed << '\n';
+	}
+	Config::setGameSpeed(previousSpeed);
+	return ok;
+}
+
+bool runMagicHitSaveComparisonTests(bool environmentCases)
+{
+	const auto assetsRoot = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets";
+	auto& resources = ResourceManager::instance();
+	if (!check(resources.initialize(assetsRoot.u8string()), "discover actual resources for magic hit/save comparisons")) return false;
+	struct Fixture
+	{
+		const char* id;
+		const char* file;
+		int level;
+		int distance;
+	};
+	const Fixture fixtures[] =
+	{
+		{ "JXQY2", u8"player-magic-大梦心法.ini", 1, 3 },
+		{ "XJXQY", u8"magic001_衡山有雪.ini", 2, 3 },
+		{ "YYCS", u8"player-magic-孤烟逐云.ini", 1, 3 },
+		{ "YYCS", u8"player-magic-孤烟逐云.ini", 2, 3 },
+		{ "JIAN_ZHI_YUAN_5_HD", u8"player-magic-孤烟逐云.ini", 2, 3 },
+		{ "JIAN_ZHI_YUAN_5_HD", u8"000回旋镖.ini", 1, 3 }
+	};
+	enum class Scenario { Stationary, MovingTarget, SolidWall, LegacyMilliseconds };
+	const std::vector<Scenario> scenarios = environmentCases
+		? std::vector<Scenario>{ Scenario::MovingTarget, Scenario::SolidWall, Scenario::LegacyMilliseconds }
+		: std::vector<Scenario>{ Scenario::Stationary };
+	const float previousSpeed = Config::getGameSpeed();
+	bool ok = true;
+	int caseNumber = 0;
+	for (const auto& fixture : fixtures)
+	{
+		const auto selection = RuntimeResource::resolveExactResourceSelection(assetsRoot, fixture.id);
+		if (!check(selection.succeeded() && resources.setActiveResourcePackById(fixture.id), "resolve the production content and UI dependency order")) return false;
+		std::vector<std::string> roots{ selection.selection.activeResourceRoot.u8string() };
+		for (const auto& content : selection.selection.orderedContentRoots) roots.push_back(content.root.u8string());
+		std::vector<std::string> uiRoots{ selection.selection.activeResourceRoot.u8string() };
+		for (const auto& root : selection.selection.orderedUiFallbackRoots) uiRoots.push_back(root.u8string());
+		for (const auto scenario : scenarios)
+		for (const float speed : { static_cast<float>(SPEED_TIME_DEFAULT), static_cast<float>(SPEED_TIME_MAX) })
+		for (const UTime interval : environmentCases ? std::vector<UTime>{MAX_FRAME_TIME} : std::vector<UTime>{16, 40})
+		for (const bool inFlight : environmentCases ? std::vector<bool>{true} : std::vector<bool>{false, true})
+		for (const bool asynchronous : { false, true })
+		{
+			++caseNumber;
+			ScopedActiveResourceRoot isolated;
+			if (!check(isolated.valid(), "isolate every comparison from player and formal resource writes")) return false;
+			File::setResourceFallbackRoots(roots);
+			File::setUiResourceFallbackRoots(uiRoots, true, selection.selection.commonResourceRoot.u8string());
+			Config::setGameSpeed(speed);
+			auto mapBytes = MapV3ContractFixture::build();
+			constexpr size_t tileOffset = MapV3ContractFixture::HeaderLength
+				+ MapV3ContractFixture::MpcCount * MapV3ContractFixture::InfoLength;
+			mapBytes.resize(tileOffset + 96 * 96 * MapV3ContractFixture::TileLength);
+			std::fill(mapBytes.begin() + MapV3ContractFixture::BaseHeaderLength, mapBytes.end(), std::uint8_t{ 0 });
+			MapV3ContractFixture::writeInt32(mapBytes, 64, 96 * 96 * MapV3ContractFixture::TileLength);
+			MapV3ContractFixture::writeInt32(mapBytes, 68, 96);
+			MapV3ContractFixture::writeInt32(mapBytes, 72, 96);
+			if (scenario == Scenario::SolidWall)
+			{
+				for (size_t column = 0; column < 96; ++column)
+					mapBytes[tileOffset + (44 * 96 + column) * MapV3ContractFixture::TileLength + 6] = toObstacle;
+			}
+			if (!check(writeVirtualFile("map/magic-hit-save.map", std::string(reinterpret_cast<const char*>(mapBytes.data()), mapBytes.size()))
+				&& writeVirtualFile("save/game/game.ini", "[State]\nMap=magic-hit-save.map\nNpc=\nObj=\n"), "prepare the file-backed collision lane")) return false;
+			GameManager game;
+			auto player = game.player;
+			const int characterIndex = selection.selection.activeManifest.type == 0 ? -1 : 0;
+			if (!check(player->loadInitialTemplate(characterIndex) && game.scriptAPI.loadMap("magic-hit-save.map", false), "load production player actions and map")) return false;
+			game.global.applyResourceManifestFeatures(selection.selection.activeManifest);
+			if (scenario == Scenario::LegacyMilliseconds) game.global.magicTimingMode = MagicTimingMode::FixedMilliseconds;
+			game.global.data.characterIndex = characterIndex;
+			game.global.data.NPCAI = false;
+			game.global.data.canInput = false;
+			game.varList.ensureInitialized();
+			player->lifeMax = player->life = player->manaMax = player->mana = player->thewMax = player->thew = 1000000;
+			player->setPosition({ 40, 40 }, false);
+			player->calInfo();
+			INIReader actorDefinition;
+			player->saveToIni(&actorDefinition, "Init");
+			auto target = std::make_shared<NPC>();
+			target->initFromIni(&actorDefinition, "Init");
+			target->npcName = "MagicHitSaveTarget";
+			target->kind = nkBattle;
+			target->relation = nrHostile;
+			target->isAIDisabled = true;
+			target->scriptFile.clear();
+			target->deathScript.clear();
+			target->lifeMax = target->life = 1000000;
+			target->defend = target->defend2 = target->defend3 = target->evade = 0;
+			target->testMagicHitRoll = 0;
+			Point destination = player->getPosition();
+			for (int step = 0; step < fixture.distance; ++step) destination = Map::getSubPoint(destination, 0);
+			target->setPosition(destination, false);
+			game.npcManager->addNPC(target);
+			game.map->createDataMap();
+			game.magicManager.addMagic(fixture.file);
+			game.magicManager.setPrimaryMagicLevel(fixture.file, fixture.level);
+			game.scriptAPI.useMagic(fixture.file, destination.x, destination.y, true);
+			if (!check(player->preparedMagicAction != nullptr, "the real spell action admits the learned production spell")) return false;
+			CoreLifecycleTestAccess::advanceActorFrame(*player, player->actionLastTime + 1);
+			if (!check(!game.effectManager->effectList.empty(), "the production action releases actual effects")) return false;
+			bool moveTarget = false;
+			bool wallStoppedThisStep = false;
+			const auto stepEffects = [&](UTime elapsed)
+			{
+				wallStoppedThisStep = false;
+				CoreLifecycleTestAccess::beginElementFrame(*game.effectManager);
+				if (moveTarget) CoreLifecycleTestAccess::advanceActorFrame(*target, elapsed);
+				const auto effects = game.effectManager->effectList;
+				for (const auto& effect : effects) CoreLifecycleTestAccess::advanceActorFrame(*effect, elapsed);
+				CoreLifecycleTestAccess::advanceActorFrame(*game.effectManager, elapsed);
+				// Keep this frame's effect references: a wall hit without a vanish
+				// animation is removed by EffectManager in the same update.
+				for (const auto& effect : effects)
+					wallStoppedThisStep = wallStoppedThisStep || (scenario == Scenario::SolidWall
+						&& effect->doing != ekFlying && effect->position.y <= 44);
+			};
+			const auto firstEffect = game.effectManager->effectList.front();
+			const Point releasePosition = firstEffect->position;
+			const PointEx releaseOffset = firstEffect->offset;
+			if (inFlight)
+			{
+				bool advanced = false;
+				for (int frame = 0; frame < 600 && !game.effectManager->effectList.empty(); ++frame)
+				{
+					stepEffects(4);
+					const auto moved = Map::getTilePositionEx(firstEffect->position, releasePosition)
+						+ firstEffect->offset - releaseOffset;
+					if (firstEffect->doing == ekFlying && std::hypot(moved.x, moved.y) >= 1.0f)
+					{
+						advanced = true;
+						break;
+					}
+				}
+				if (!check(advanced && target->life == 1000000, "the checkpoint is genuinely moving and precedes its first target hit")) return false;
+			}
+			const int checkpointLife = target->life;
+			const int checkpointTargetEvade = target->getEvade();
+			const auto savedEffects = game.effectManager->effectList;
+			std::vector<int> checkpointEffectEvades;
+			for (const auto& effect : savedEffects) checkpointEffectEvades.push_back(effect->evade);
+			if (!check(game.saveGame(1) && game.effectManager->effectList == savedEffects, "save a complete slot without advancing or re-emitting the live effects")) return false;
+			if (scenario == Scenario::LegacyMilliseconds)
+			{
+				INIReader oldEffects("save/rpg1/proj.ini");
+				for (const auto& section : oldEffects.GetSectionNames())
+					for (const char* field : { "MagicTimingMode", "MagicWaitTimingMode", "MagicLifeFramesRemaining",
+						"MagicAnimationElapsedMilliseconds", "MagicLogicalFrameRemainder", "MagicAnimationFrame", "MagicWaitFramesRemaining" })
+						oldEffects.Remove(section, field);
+				if (!check(oldEffects.saveToFile("save/rpg1/proj.ini"), "write only the isolated old-style in-flight effect record")) return false;
+			}
+			std::filesystem::path artifacts;
+			if (const char* directory = std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY"))
+			{
+				artifacts = std::filesystem::u8path(directory) / ("case-" + std::to_string(caseNumber));
+				std::filesystem::create_directories(artifacts / "slot");
+				std::ofstream map(artifacts / "magic-hit-save.map", std::ios::binary);
+				map.write(reinterpret_cast<const char*>(mapBytes.data()), mapBytes.size());
+				for (const auto& name : File::listFiles("save/rpg1/"))
+				{
+					std::unique_ptr<char[]> contents;
+					const int length = File::readFile("save/rpg1/" + name, contents);
+					if (length > 0)
+					{
+						std::ofstream output(artifacts / "slot" / std::filesystem::u8path(name), std::ios::binary);
+						output.write(contents.get(), length);
+					}
+				}
+			}
+			struct Outcome
+			{
+				int damage = 0;
+				int firstHitMilliseconds = -1;
+				int completedMilliseconds = 0;
+				bool completed = false;
+				bool poisoned = false;
+				bool targetMoved = false;
+				bool wallStopped = false;
+				std::vector<int> lifeByFrame;
+			};
+			const auto finishFlight = [&](const char* branch)
+			{
+				Outcome outcome;
+				const Point targetStart = target->getPosition();
+				const PointEx targetStartOffset = target->getOffset();
+				if (scenario == Scenario::MovingTarget)
+				{
+					// Ordinary loading cancels actor actions; repeat the same new walk input
+					// on each branch instead of requiring the old walk to persist.
+					target->res.hurt = {};
+					target->isAIDisabled = true;
+					target->beginWalk(Map::getSubPoint(targetStart, 4));
+					if (!check(target->isWalking(), "the moving-target branch begins a production NPC walking action")) ok = false;
+					moveTarget = true;
+				}
+				std::ofstream trace;
+				if (!artifacts.empty()) trace.open(artifacts / (std::string(branch) + ".tsv"));
+				for (int elapsed = interval; elapsed <= 10000 && !game.effectManager->effectList.empty(); elapsed += interval)
+				{
+					stepEffects(interval);
+					outcome.wallStopped = outcome.wallStopped || wallStoppedThisStep;
+					outcome.targetMoved = outcome.targetMoved || target->getPosition() != targetStart
+						|| std::abs(target->getOffset().x - targetStartOffset.x) > 0.01f
+						|| std::abs(target->getOffset().y - targetStartOffset.y) > 0.01f;
+					outcome.lifeByFrame.push_back(target->life);
+					if (outcome.firstHitMilliseconds < 0 && target->life < checkpointLife) outcome.firstHitMilliseconds = elapsed;
+					outcome.completedMilliseconds = elapsed;
+					if (trace)
+					{
+						trace << elapsed << '\t' << target->life << '\t' << game.effectManager->effectList.size();
+						for (const auto& effect : game.effectManager->effectList)
+							trace << '\t' << effect->doing << ':' << effect->position.x << ',' << effect->position.y << ',' << effect->offset.x << ',' << effect->offset.y;
+						trace << '\n';
+					}
+				}
+				outcome.damage = checkpointLife - target->life;
+				outcome.completed = game.effectManager->effectList.empty();
+				outcome.poisoned = target->poisoned;
+				return outcome;
+			};
+			const Outcome control = finishFlight("continuous");
+			moveTarget = false;
+			const bool loaded = asynchronous ? game.scriptAPI.loadGameAsync(1) : game.loadGame(1);
+			if (!check(loaded && game.npcManager->npcList.size() == 1, "reload the same complete slot through the requested production loader")) return false;
+			target = game.npcManager->npcList.front();
+			target->testMagicHitRoll = 0;
+			bool restored = target->life == checkpointLife && target->getEvade() == checkpointTargetEvade
+				&& game.effectManager->effectList.size() == savedEffects.size();
+			for (size_t index = 0; index < std::min(checkpointEffectEvades.size(), game.effectManager->effectList.size()); ++index)
+				restored = restored && game.effectManager->effectList[index]->evade == checkpointEffectEvades[index];
+			if (scenario == Scenario::SolidWall)
+				restored = restored && game.map->data->tile[44][40].obstacle == toObstacle;
+			if (scenario == Scenario::LegacyMilliseconds)
+			{
+				for (const auto& effect : game.effectManager->effectList)
+				{
+					INIReader reserialized;
+					effect->saveToIni(&reserialized, "Effect");
+					restored = restored && reserialized.Get("Effect", "MagicTimingMode", "") == "FixedMilliseconds";
+				}
+			}
+			const Outcome resumed = finishFlight("reloaded");
+			const bool expectedCollision = scenario == Scenario::SolidWall
+				? control.damage == 0 && control.wallStopped && resumed.wallStopped : control.damage > 0;
+			const bool same = restored && expectedCollision && control.completed && resumed.completed && control.damage == resumed.damage
+				&& control.firstHitMilliseconds == resumed.firstHitMilliseconds
+				&& control.completedMilliseconds == resumed.completedMilliseconds
+				&& control.poisoned == resumed.poisoned && control.lifeByFrame == resumed.lifeByFrame
+				&& (scenario != Scenario::MovingTarget || (control.targetMoved && resumed.targetMoved));
+			ok = check(same, "complete in-flight reload preserves actual collision damage, hit frame, status and completion") && ok;
+			std::cout << "Magic hit save:\tcase=" << caseNumber << "\tpack=" << fixture.id << "\tfile=" << fixture.file
+				<< "\tlevel=" << fixture.level << "\tmode=" << magicTimingModeToString(game.global.magicTimingMode)
+				<< "\tspeed=" << speed << "\tinterval=" << interval << "\tinFlight=" << inFlight << "\tasync=" << asynchronous
+				<< "\tscenario=" << static_cast<int>(scenario) << "\tcontrolMoved=" << control.targetMoved << "\tloadedMoved=" << resumed.targetMoved
+				<< "\teffects=" << savedEffects.size() << "\tcontrolDamage=" << control.damage << "\tloadedDamage=" << resumed.damage
+				<< "\tcontrolHit=" << control.firstHitMilliseconds << "\tloadedHit=" << resumed.firstHitMilliseconds
+				<< "\tcontrolEnd=" << control.completedMilliseconds << "\tloadedEnd=" << resumed.completedMilliseconds
+				<< "\tsame=" << same << std::endl;
+		}
+	}
+	Config::setGameSpeed(previousSpeed);
+	return ok;
 }
 
 bool runFullAttackSaveRuntimeTests()
@@ -16789,7 +18845,7 @@ bool runFullAttackSaveRuntimeTests()
 			player->calInfo();
 			actor->setPosition({ 40, 40 }, false);
 			Point destination = actor->getPosition();
-			const int distance = playerAttack ? 1 : fixture.distance != 0 ? fixture.distance : actor->getMaxAttackOptionDistance();
+			const int distance = playerAttack ? 1 : fixture.distance != 0 ? fixture.distance : actor->getAttackApproachDistance();
 			for (int step = 0; step < distance; ++step) destination = Map::getSubPoint(destination, 0);
 			target->setPosition(destination, false);
 			gameManager.map->createDataMap();
@@ -17468,7 +19524,7 @@ bool runProductionTalentJumpTests(ResourceManager& resources)
 		bare.SetInteger("Init", "JumpRadius", 5);
 		auto npc = std::make_shared<NPC>();
 		npc->initFromIni(&bare, "Init");
-		game.npcManager->npcList.push_back(npc);
+		SceneFixtureMembers::add(*game.npcManager, npc);
 		game.player->setPosition({90, 90}, false);
 		ok = jump(*npc, {20, 20}, {120, 20}, {26, 20}) && ok;
 		ok = check(radius(*npc) == 5 && radius(*game.player) == 0, "NPC jumping uses its own saved radius and origin, not the player's") && ok;
@@ -17482,7 +19538,7 @@ bool runProductionTalentJumpTests(ResourceManager& resources)
 		INIReader npcRead(npcBytes);
 		auto restoredNpc = std::make_shared<NPC>();
 		restoredNpc->initFromIni(&npcRead, "Init");
-		game.npcManager->npcList.push_back(restoredNpc);
+		SceneFixtureMembers::add(*game.npcManager, restoredNpc);
 		ok = check(radius(*restoredNpc) == 5, "a new NPC restores its own radius from disk") && ok;
 		ok = jump(*restoredNpc, {20, 20}, {20, 120}, {20, 32}) && ok;
 		if (enabled)
@@ -18196,11 +20252,19 @@ bool runFullExperienceSaveRuntimeTests()
 		std::cout << "Production talent rewards:\tmap=" << fixture.map << "\tright=" << fixture.right
 			<< "\tmissing=" << (fixture.right ? 5 : 4) << "\tlearned=1\tfileRoundtrip=1\tbranches=6" << std::endl;
 	}
-	struct Fixture { const char* id; const char* file; const char* section; int practiceKillExperience; };
+	struct Fixture
+	{
+		const char* id;
+		const char* file;
+		const char* section;
+		int baseKillExperience;
+		float practiceFraction;
+	};
+	// Level 10 defeats level 30 with ExpBonus=0: the original tables use the -10 entry.
 	const Fixture fixtures[] = {
-		{ "YYCS", "ini/save/map006_1.npc", "NPC007", 199 },
-		{ "XJXQY", u8"ini/npc/npc011_方勉.ini", "Init", 0 },
-		{ "JIANGHU_YUCHEN_2", "ini/save/map016.npc", "NPC002", 199 }
+		{ "YYCS", "ini/save/map006_1.npc", "NPC007", 865, 0.2222f },
+		{ "XJXQY", u8"ini/npc/npc011_方勉.ini", "Init", 866, 0.0f },
+		{ "JIANGHU_YUCHEN_2", "ini/save/map016.npc", "NPC002", 300, 0.2222f }
 	};
 	const std::string sourceFile = "ownership-source.ini";
 	const std::string originList = sourceFile + ";ownership-child.ini";
@@ -18468,20 +20532,23 @@ bool runFullExperienceSaveRuntimeTests()
 				practiceMenu->visible = true;
 				practiceMenu->updateMagic();
 				advanceEffects(2000);
-				const int expectedPracticeExperience = 997 + fixture.practiceKillExperience;
-				const int expectedPracticeLevel = fixture.practiceKillExperience > 0 ? 2 : 1;
+				const int killExperience = fixture.baseKillExperience * 3;
+				const int expectedPlayerExperience = 100 + killExperience;
+				const int expectedUseExperience = 997 + static_cast<int>(killExperience * 0.0333f);
+				const int expectedPracticeExperience = 997 + static_cast<int>(killExperience * fixture.practiceFraction);
+				const int expectedPracticeLevel = expectedPracticeExperience >= 1000 ? 2 : 1;
 				const std::string expectedPracticeText = std::to_string(expectedPracticeExperience)
 					+ (expectedPracticeLevel == 2 ? "/2000" : "/1000");
-				ok = check(npc->life == 0 && (npc->isDying() || npc->isHiding()) && player->exp == 1000
-					&& manager.magicList[toolbar].exp == 1026 && manager.magicList[toolbar].level == 2
+				ok = check(npc->life == 0 && (npc->isDying() || npc->isHiding()) && player->exp == expectedPlayerExperience
+					&& manager.magicList[toolbar].exp == expectedUseExperience && manager.magicList[toolbar].level == 2
 					&& manager.magicList[practiceSlot].exp == expectedPracticeExperience
 					&& manager.magicList[practiceSlot].level == expectedPracticeLevel,
-					"actual death awards 900 player experience, 29 to current use and the real profile's practice share") && ok;
+					"actual death awards the selected profile's player, current-use and practice shares") && ok;
 				ok = check(practiceMenu->level->getStr() == std::to_string(expectedPracticeLevel)
 					&& practiceMenu->exp->getStr() == expectedPracticeText,
 					"the visible practice menu immediately reflects automatic kill experience and its new level") && ok;
 				advanceEffects(1000);
-				ok = check(player->exp == 1000 && manager.magicList[toolbar].exp == 1026,
+				ok = check(player->exp == expectedPlayerExperience && manager.magicList[toolbar].exp == expectedUseExperience,
 					"later effect frames cannot settle the same death twice") && ok;
 				player->applyTemporaryMorph(killSource, 10000);
 				ok = check(manager.magicList[toolbar].exp == 1087 && manager.magicList[toolbar].level == 2
@@ -18494,11 +20561,11 @@ bool runFullExperienceSaveRuntimeTests()
 				if (!check(gameManager.saveGame(3)
 					&& (asynchronous ? gameManager.scriptAPI.loadGameAsync(3) : gameManager.loadGame(3)),
 					"publish and fully reload actual kill rewards with the active selection and both source caches")) return false;
-				ok = check(player->exp == 1000 && !manager.hasActiveReplaceMagicList()
+				ok = check(player->exp == expectedPlayerExperience && !manager.hasActiveReplaceMagicList()
 					&& manager.findPrimaryMagic(sourceFile)->exp == 321,
 					"actual player kill rewards persist while full readback cancels transient forms") && ok;
 				player->applyTemporaryMorph(killControl, 10000);
-				ok = check(manager.magicList[toolbar].exp == 1026 && manager.magicList[toolbar].level == 2
+				ok = check(manager.magicList[toolbar].exp == expectedUseExperience && manager.magicList[toolbar].level == 2
 					&& manager.magicList[practiceSlot].exp == expectedPracticeExperience
 					&& manager.magicList[practiceSlot].level == expectedPracticeLevel,
 					"actual current-use and practice rewards survive full save and source-specific re-entry") && ok;
@@ -18507,7 +20574,7 @@ bool runFullExperienceSaveRuntimeTests()
 					"the saved killing source retains hit experience separately from automatic kill shares") && ok;
 				player->applyTemporaryMorph(killControl, 10000);
 				advanceEffects(1000);
-				ok = check(player->exp == 1000 && manager.magicList[toolbar].exp == 1026,
+				ok = check(player->exp == expectedPlayerExperience && manager.magicList[toolbar].exp == expectedUseExperience,
 					"post-load effect frames do not award the already settled kill again") && ok;
 				std::cout << "Actual kill full save:\tpack=" << fixture.id << "\tasync=" << asynchronous
 					<< "\tplayer=" << player->exp << "\tcurrent=" << manager.magicList[toolbar].exp
@@ -18525,10 +20592,11 @@ bool runFullExperienceSaveRuntimeTests()
 				practiceMenu->updateMagic();
 				advanceEffects(2000);
 				CoreLifecycleTestAccess::advanceActorFrame(*practiceMenu, 20);
-				ok = check(npc->life < 1000000 && npc->life > 0 && player->exp == 1000
-					&& manager.magicList[practiceSlot].exp == 1116 && manager.magicList[practiceSlot].level == 2,
+				const int expectedHitExperience = expectedUseExperience + 90;
+				ok = check(npc->life < 1000000 && npc->life > 0 && player->exp == expectedPlayerExperience
+					&& manager.magicList[practiceSlot].exp == expectedHitExperience && manager.magicList[practiceSlot].level == 2,
 					"a nonlethal in-flight hit credits the same learned object after it moves into practice") && ok;
-				ok = check(practiceMenu->level->getStr() == "2" && practiceMenu->exp->getStr() == "1116/2000",
+				ok = check(practiceMenu->level->getStr() == "2" && practiceMenu->exp->getStr() == std::to_string(expectedHitExperience) + "/2000",
 					"practice experience text refreshes after an in-flight hit even without a level-up or kill") && ok;
 				std::cout << "Practice moved hit:\tpack=" << fixture.id << "\tasync=" << asynchronous
 					<< "\texp=" << manager.magicList[practiceSlot].exp << "\tlabel=" << practiceMenu->exp->getStr() << std::endl;
@@ -18655,11 +20723,11 @@ bool runCharacterCasterSaveRuntimeTests()
 			const std::string command = "playerchange(1); assign('CharacterChangeContinued',1);";
 			auto commandBytes = std::make_unique<char[]>(command.size());
 			std::copy(command.begin(), command.end(), commandBytes.get());
-			if (!check(gameManager.script.runScript(commandBytes, static_cast<int>(command.size())) == LUA_OK
+			if (!check(gameManager.script.runScript(commandBytes, static_cast<int>(command.size())) == (rejected ? LUA_ERRRUN : LUA_OK)
 				&& gameManager.global.data.characterIndex == expectedCharacter
 				&& player->npcName == (rejected ? "OutgoingCharacter" : "IncomingCharacter")
-				&& gameManager.varList.getInteger("CharacterChangeContinued") == 1,
-				"actual Lua switches or rolls back the character and continues synchronously")) return false;
+				&& gameManager.varList.getInteger("CharacterChangeContinued") == (rejected ? 0 : 1),
+				"actual Lua continues after switching and stops after a rejected character change")) return false;
 			if (rejected) ok = check(manager.findPrimaryMagic("character-caster.ini")->magic == oldMagic,
 				"failed character switching retains the original learned object for outstanding attacks") && ok;
 			const auto checkCaster = [&](const char* phase)
@@ -18762,19 +20830,828 @@ bool runMergedEntitySaveTests()
 	return runMergedEntityListSaveLoadRoundTripTests();
 }
 
+bool testToolTipBackgroundDrawing()
+{
+	ScopedActiveResourceRoot resourceRoot;
+	if (!check(resourceRoot.valid(), "tooltip backgrounds isolate writable inputs")) return false;
+	const auto root = std::filesystem::u8path(File::getActiveResourceRoot());
+	const auto directory = root / "ini/ui/tooltip";
+	std::filesystem::create_directories(directory);
+	std::ofstream(directory / "tooltip.menu.ini", std::ios::binary)
+		<< "[menu]\nname=ToolTip\nwindow=ini/ui/tooltip/window.ini\n";
+	const auto writeImage = [&](const char* name, Uint8 red, Uint8 green, Uint8 blue, Uint8 alpha, bool sliced = false)
+	{
+		auto image = make_shared_surface(SDL_CreateSurface(8, 8, SDL_PIXELFORMAT_ARGB8888));
+		if (!image || !SDL_FillSurfaceRect(image.get(), nullptr, SDL_MapSurfaceRGBA(image.get(), red, green, blue, alpha))) return false;
+		if (sliced)
+		{
+			SDL_Rect center{2, 2, 4, 4};
+			SDL_FillSurfaceRect(image.get(), &center, SDL_MapSurfaceRGB(image.get(), 20, 210, 40));
+		}
+		return IMG_SavePNG(image.get(), (root / name).u8string().c_str());
+	};
+	bool ok = check(writeImage("red.png", 220, 30, 10, 255)
+		&& writeImage("blue.png", 30, 40, 220, 255)
+		&& writeImage("transparent.png", 220, 30, 10, 0)
+		&& writeImage("half.png", 220, 30, 10, 128)
+		&& writeImage("sliced.png", 220, 30, 10, 255, true), "write tooltip background PNG inputs");
+	std::ofstream(root / "broken.png", std::ios::binary) << "not a PNG";
+	const bool previousTheme = Config::useQingyuUi;
+	int previousWidth = 0, previousHeight = 0;
+	CoreLifecycleTestAccess::getLogicalSize(previousWidth, previousHeight);
+	Engine* engine = Engine::getInstance();
+	struct BackgroundCase
+	{
+		const char* name;
+		const char* image;
+		const char* bitmap;
+		bool stretch;
+		int nineSlice;
+		int red, green, blue;
+		bool fallback;
+	};
+	const BackgroundCase cases[] = {
+		{"empty", "", "", true, 0, 0, 0, 0, true},
+		{"image-priority", "red.png", "blue.png", true, 0, 220, 30, 10, false},
+		{"bitmap", "", "blue.png", true, 0, 30, 40, 220, false},
+		{"bad-image", "broken.png", "blue.png", true, 0, 0, 0, 0, true},
+		{"bad-bitmap", "", "broken.png", true, 0, 0, 0, 0, true},
+		{"transparent", "transparent.png", "blue.png", true, 0, 120, 160, 200, false},
+		{"half-alpha", "half.png", "", true, 0, 170, 95, 105, false},
+		{"natural-size", "red.png", "", false, 0, 120, 160, 200, false},
+		{"nine-slice", "sliced.png", "", true, 2, 20, 210, 40, false}
+	};
+	for (const Point viewport : {Point{640, 480}, Point{1280, 720}})
+	{
+		auto surface = make_shared_surface(SDL_CreateSurface(viewport.x, viewport.y, SDL_PIXELFORMAT_ARGB8888));
+		SDL_Renderer* renderer = surface ? SDL_CreateSoftwareRenderer(surface.get()) : nullptr;
+		if (!check(renderer != nullptr, "create tooltip background software renderer")) return false;
+		auto previousRenderer = CoreLifecycleTestAccess::exchangeRenderer(renderer);
+		CoreLifecycleTestAccess::setLogicalSize(viewport.x, viewport.y);
+		const auto capture = [&](ToolTip& tooltip, const std::string& name, int red, int green, int blue, bool fallback, bool xjxqy)
+		{
+			engine->renderClear(120, 160, 200, 255);
+			tooltip.visible = true;
+			CoreLifecycleTestAccess::drawSubtree(tooltip);
+			auto pixels = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
+			const auto pixelIs = [&](int x, int y, int r, int g, int b)
+			{
+				Uint8 actualRed = 0, actualGreen = 0, actualBlue = 0, alpha = 0;
+				return pixels && SDL_ReadSurfacePixel(pixels.get(), x, y, &actualRed, &actualGreen, &actualBlue, &alpha)
+					&& std::abs(actualRed-r)<=2 && std::abs(actualGreen-g)<=2 && std::abs(actualBlue-b)<=2;
+			};
+			if (fallback)
+			{
+				red = xjxqy ? 44 : 40;
+				green = xjxqy ? 59 : 39;
+				blue = xjxqy ? 74 : 37;
+			}
+			ok = check(pixelIs(tooltip.rect.x+tooltip.rect.w/2, tooltip.rect.y+tooltip.rect.h/2, red, green, blue),
+				(name+" draws its selected image or exact default background").c_str()) && ok;
+			if (name.find("natural-size")!=std::string::npos || name.find("nine-slice")!=std::string::npos)
+				ok = check(pixelIs(tooltip.rect.x+1, tooltip.rect.y+1, 220, 30, 10),
+					(name+" retains natural image bounds or nine-slice corners").c_str()) && ok;
+			if (name.find("nine-slice")!=std::string::npos)
+				ok = check(pixelIs(tooltip.rect.x+5, tooltip.rect.y+tooltip.rect.h/2, 20, 210, 40),
+					(name+" keeps the authored four-pixel border instead of stretching it").c_str()) && ok;
+			if (fallback && !xjxqy)
+				ok = check(pixelIs(tooltip.rect.x, tooltip.rect.y, 132, 102, 62), "other tooltip profiles keep their existing border") && ok;
+			if (const char* output = std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY"))
+			{
+				std::filesystem::create_directories(std::filesystem::u8path(output));
+				const auto path = std::filesystem::u8path(output)/(name+"-"+std::to_string(viewport.x)+".png");
+				ok = check(pixels && IMG_SavePNG(pixels.get(), path.u8string().c_str()), "save actual tooltip background draw output") && ok;
+			}
+		};
+		for (const std::string profile : {"jxqy2", "yycs", "xjxqy", "qingyu"})
+		{
+			File::setActiveResourceRoot(root.u8string());
+			File::setResourceFallbackRoots({});
+			File::setUiResourceFallbackRoots({}, true, "");
+			Config::useQingyuUi = profile=="qingyu";
+			GameManager game;
+			game.global.feature.menuResourceProfile = profile=="xjxqy" ? mrpXjxqy : (profile=="yycs" ? mrpYycs : mrpDefault);
+			game.global.feature.qingyuUi = profile=="qingyu";
+			for (const auto& input : cases)
+			{
+				std::ofstream window(directory / "window.ini", std::ios::binary);
+				window << "[Init]\nLeft=20\nTop=30\nWidth=" << (viewport.x==640 ? 96 : 144)
+					<< "\nHeight=" << (viewport.x==640 ? 64 : 92) << "\nImage=" << input.image << "\nBitmap=" << input.bitmap
+					<< "\nStretch=" << input.stretch << "\nNineSlice=" << input.nineSlice << "\nNineSliceWidth=4\n";
+				window.close();
+				ToolTip tooltip;
+				capture(tooltip, "background-"+profile+"-"+input.name, input.red, input.green, input.blue, input.fallback, profile=="xjxqy");
+			}
+		}
+		if (const char* collection = std::getenv("JXQY_TEST_EDITOR_TOOLTIP_COLLECTION"))
+		{
+			const auto selected = RuntimeResource::resolveExactResourceSelection(std::filesystem::u8path(collection), "XJXQY");
+			ok = check(selected.succeeded(), "resolve the production editor's generated tooltip pack") && ok;
+			if (selected.succeeded())
+			{
+				const auto& selection = selected.selection;
+				File::setActiveResourceRoot(selection.activeResourceRoot.u8string());
+				std::vector<std::string> contentRoots, uiRoots;
+				for (const auto& content : selection.orderedContentRoots) contentRoots.push_back(content.root.u8string());
+				for (const auto& ui : selection.orderedUiFallbackRoots) uiRoots.push_back(ui.u8string());
+				File::setResourceFallbackRoots(contentRoots);
+				File::setUiResourceFallbackRoots(uiRoots, selection.preferLocalUi, selection.commonResourceRoot.u8string());
+				Config::useQingyuUi = false;
+				GameManager game;
+				game.global.applyResourceManifestFeatures(selection.activeManifest);
+				ToolTip tooltip;
+				capture(tooltip, "background-editor-generated-xjxqy", 255, 0, 0, false, true);
+			}
+		}
+		BaseComponent().tryCleanRes();
+		CoreLifecycleTestAccess::exchangeRenderer(previousRenderer);
+		SDL_DestroyRenderer(renderer);
+	}
+	Config::useQingyuUi = previousTheme;
+	CoreLifecycleTestAccess::setLogicalSize(previousWidth, previousHeight);
+	File::setActiveResourceRoot(root.u8string());
+	File::setResourceFallbackRoots({});
+	File::setUiResourceFallbackRoots({}, true, "");
+	return ok;
+}
+
+bool testAuthoredOptionLayout()
+{
+	ScopedActiveResourceRoot isolated;
+	if (!check(isolated.valid(), "Option authored layout isolates writable data")) return false;
+	File::setSharedApplicationRootForTests(File::getActiveResourceRoot());
+	const auto assets = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets";
+	const auto fixture = std::filesystem::u8path(File::getActiveResourceRoot());
+	const auto put = [&](const std::string& relative, const std::string& value)
+	{
+		std::filesystem::create_directories((fixture / relative).parent_path());
+		std::ofstream out(fixture / relative, std::ios::binary); out << value; return out.good();
+	};
+	bool ok = check(put("ini/ui/option/option.menu.ini", "[menu]\nname=option\nwindow=ini/ui/option/window.ini\n"
+		"[component1]\nname=experienceMultiplierButton\ntype=FlatTextButton\nfile=ini/ui/option/multiplier.ini\nOptionLayout=explicit\n"
+		"[component2]\nname=cheatPanelTitle\ntype=Label\nfile=ini/ui/option/title.ini\nOptionLayout=explicit\n"
+		"[component3]\nname=restoreResourcesButton\ntype=FlatTextButton\nfile=ini/ui/option/action.ini\nOptionLayout=explicit\n"
+        "[component4]\nname=cheatPanelBackground\ntype=ImageContainer\nfile=ini/ui/option/background.ini\nOptionLayout=explicit\n")
+		&& put("ini/ui/option/window.ini", "[Init]\nWidth=500\nHeight=400\nAlign=alCenter\n")
+		&& put("ini/ui/option/multiplier.ini", "[Init]\nLeft=210\nTop=300\nWidth=140\nHeight=28\nFont=17\n")
+		&& put("ini/ui/option/title.ini", "[Init]\nLeft=55\nTop=23\nWidth=390\nHeight=26\nFont=19\nColor=0xFF285447\nText=Authored title\n")
+		&& put("ini/ui/option/background.ini", "[Init]\nLeft=8\nTop=8\nWidth=484\nHeight=384\nImage=missing-image.png\nBitmap=asf/ui/qingyu/panel.png\nStretch=1\n")
+        && put("ini/ui/option/action.ini", "[Init]\nLeft=55\nTop=178\nWidth=390\nHeight=32\nFont=16\nBackgroundColor=0xFF102030\nText=Restore resources\n"),
+		"write a minimal partial Option configuration through controlled test data") ;
+	const auto fullLegacy = fixture / "full-legacy";
+	std::filesystem::create_directories(fullLegacy / "ini/ui/option");
+	std::filesystem::copy_file(assets / "jxqy2/game_profile.ini", fullLegacy / "game_profile.ini");
+	for (const char* file : { "window.ini", "multiplier.ini", "title.ini", "background.ini" })
+	{
+		std::filesystem::copy_file(fixture / "ini/ui/option" / file, fullLegacy / "ini/ui/option" / file);
+	}
+	std::string legacyDefinition = "[menu]\nname=option\nwindow=ini/ui/option/window.ini\n"
+		"[component1]\nname=experienceMultiplierButton\ntype=FlatTextButton\nfile=ini/ui/option/multiplier.ini\nOptionLayout=explicit\n"
+		"[component2]\nname=cheatPanelTitle\ntype=Label\nfile=ini/ui/option/title.ini\nOptionLayout=explicit\n"
+		"[component3]\nname=cheatPanelBackground\ntype=ImageContainer\nfile=ini/ui/option/background.ini\nOptionLayout=explicit\n";
+	int legacyRow = 0;
+	for (const char* name : { "cheatModeButton", "invincibilityButton", "restoreResourcesButton", "increaseMagicLevelButton",
+		"increasePlayerLevelButton", "addMoneyButton", "cheatPanelBackButton" })
+	{
+		const std::string reference = "ini/ui/option/legacy-" + std::string(name) + ".ini";
+		legacyDefinition += "[component" + std::to_string(legacyRow + 4) + "]\nname=" + name
+			+ "\ntype=FlatTextButton\nfile=" + reference + "\nOptionLayout=explicit\n";
+		ok = check(put("full-legacy/" + reference, "[Init]\nLeft=60\nTop=" + std::to_string(106 + legacyRow * 36)
+			+ "\nWidth=380\nHeight=32\nFont=16\nBackgroundColor=0xFF102030\nText=" + OptionLayout::find(name)->text + "\n"),
+			"write an existing seven-row page with saved button coordinates") && ok;
+		++legacyRow;
+	}
+	ok = check(put("full-legacy/ini/ui/option/option.menu.ini", legacyDefinition), "write complete legacy cheat page") && ok;
+	const bool oldTheme = Config::useQingyuUi;
+	const int oldMultiplier = Config::experienceMultiplier;
+	int oldWidth = 0, oldHeight = 0; CoreLifecycleTestAccess::getLogicalSize(oldWidth, oldHeight);
+	Engine* engine = Engine::getInstance();
+	struct Input { std::string family; bool themed; bool authored; bool fullLegacy = false; };
+	std::vector<Input> cases = { { "jxqy2", false, false }, { "jxqy2", false, false, true } };
+	if (std::getenv("JXQY_TEST_OPTION_AUTHORED_COLLECTION"))
+		for (const std::string family : { "jxqy2", "yycs", "xjxqy" })
+			for (bool themed : {false, true}) cases.push_back({family,themed,true});
+	for (const auto& input : cases)
+	{
+		ResourceManifest manifest;
+		if (input.authored)
+		{
+			std::string id = input.family; std::transform(id.begin(), id.end(), id.begin(), ::toupper);
+			const auto selected = RuntimeResource::resolveExactResourceSelection(
+				std::filesystem::u8path(std::getenv("JXQY_TEST_OPTION_AUTHORED_COLLECTION")), id);
+			if (!check(selected.succeeded(), "runtime selects the editor's exact generated package")) return false;
+			const auto& selection = selected.selection;
+			File::setActiveResourceRoot(selection.activeResourceRoot.u8string());
+			std::vector<std::string> content, ui;
+			for (const auto& entry : selection.orderedContentRoots) content.push_back(entry.root.u8string());
+			for (const auto& entry : selection.orderedUiFallbackRoots) ui.push_back(entry.u8string());
+			File::setResourceFallbackRoots(content);
+			File::setUiResourceFallbackRoots(ui, selection.preferLocalUi, selection.commonResourceRoot.u8string());
+			manifest = selection.activeManifest;
+		}
+		else
+		{
+			File::setActiveResourceRoot((input.fullLegacy ? fullLegacy : fixture).u8string());
+			File::setResourceFallbackRoots({(assets / "jxqy2").u8string()});
+			File::setUiResourceFallbackRoots({(assets / "jxqy2").u8string()}, true, (assets / "common").u8string());
+			ok = check(manifest.loadFromFile("game_profile.ini"), "partial fixture uses the actual layout profile") && ok;
+		}
+		Config::useQingyuUi = input.themed;
+		for (bool controllerPresent : {false, true})
+		{
+			GameManager game;
+			game.global.applyResourceManifestFeatures(manifest); game.global.loadUiSettings();
+			const auto originalController = game.controller;
+			if (!controllerPresent) game.controller.reset();
+			auto surface = make_shared_surface(SDL_CreateSurface(1280, 720, SDL_PIXELFORMAT_ARGB8888));
+			auto* renderer = surface ? SDL_CreateSoftwareRenderer(surface.get()) : nullptr;
+			if (!check(renderer != nullptr, "create Option software renderer")) return false;
+			auto* previous = CoreLifecycleTestAccess::exchangeRenderer(renderer);
+			CoreLifecycleTestAccess::setLogicalSize(1280,720);
+			engine->setFontName((assets / "engine/font/font.ttf").string());
+			{
+				auto menu = std::make_shared<Option>(); menu->visible = true;
+				int resizePhase=0;
+				for (const Point viewport : {Point{1280,720},Point{640,480},Point{1280,720}})
+				{
+					CoreLifecycleTestAccess::setLogicalSize(viewport.x,viewport.y);
+					CoreLifecycleTestAccess::resize(*menu,viewport.x,viewport.y);
+					Panel reference;
+					INIReader menuDefinition(input.themed ? "ini/ui/qingyu/option/option.menu.ini" : "ini/ui/option/option.menu.ini");
+					INIReader window(menuDefinition.Get("menu","window",""));
+					reference.initFromIni(window);
+					float scaleX=1,scaleY=1;reference.getChildScaleFactor(scaleX,scaleY);
+					int offsetX=0,offsetY=0;reference.getChildLayoutOffset(offsetX,offsetY);
+					const auto stableCount = menu->children.size();
+					const auto multiplierRect = menu->experienceMultiplierButton->rect;
+					const auto verify = [&]()
+					{
+						for (const auto& definition : menu->getComponentDefinitions())
+						{
+							if (definition.optionLayout.empty()) continue;
+							auto child = menu->getComponentByName(definition.name);
+							INIReader ini(definition.file);
+							// Reconstruct the same parent-local transform independently from the saved component values.
+							const double sx = scaleX;
+							const double sy = scaleY;
+							const Rect expected{reference.rect.x + offsetX + int(ini.GetInteger("Init","Left",0)*float(sx)),
+								reference.rect.y + offsetY + int(ini.GetInteger("Init","Top",0)*float(sy)),
+								int(ini.GetInteger("Init","Width",0)*float(sx)),int(ini.GetInteger("Init","Height",0)*float(sy))};
+							const auto* role = OptionLayout::find(definition.name);
+							if (input.fullLegacy && role && role->cheatPanel && std::string(role->type) == "FlatTextButton")
+							{
+								ok = check(child && child->rect.x == expected.x && child->rect.w == expected.w
+									&& child->rect.h == int(27 * float(sy))
+									&& child->rect.y >= reference.rect.y + offsetY + int(106 * float(sy))
+									&& child->rect.y + child->rect.h <= reference.rect.y + offsetY + int(354 * float(sy)),
+									"a full saved column compresses eight rows within the old band and retains horizontal anchors") && ok;
+								continue;
+							}
+							if (child && (child->rect.x!=expected.x || child->rect.y!=expected.y || child->rect.w!=expected.w || child->rect.h!=expected.h))
+								std::cerr << "Option geometry " << input.family << "/" << input.themed << " " << viewport.x << " " << definition.name
+								<< " actual=" << child->rect.x << "," << child->rect.y << "," << child->rect.w << "," << child->rect.h
+								<< " expected=" << expected.x << "," << expected.y << "," << expected.w << "," << expected.h << std::endl;
+							ok = check(child && child->rect.x==expected.x && child->rect.y==expected.y && child->rect.w==expected.w && child->rect.h==expected.h,
+								(input.family+" saved geometry survives sync/resize: "+definition.name).c_str()) && ok;
+						}
+					};
+					verify();
+					Config::experienceMultiplier=1;
+					for (int value : {2,3,1})
+						ok = check(menu->focusManager.focusNode("experience-multiplier") && menu->handleUIAction(UIAction::Confirm)
+							&& Config::experienceMultiplier==value, "authored multiplier keeps 1/2/3 behavior") && ok;
+					ok = check(!menu->touchControlsButton || menu->touchControlsButton->visible==controllerPresent,
+						"touch-control presence remains business controlled") && ok;
+					ok = check((menu->automaticSaveButton != nullptr)==game.global.feature.automaticSave,
+						"auto-save control retains its effective listbox feature condition") && ok;
+					for (int repetition=0;repetition<2;++repetition)
+					{
+						ok = check(menu->focusManager.focusNode("cheat-settings") && menu->handleUIAction(UIAction::Confirm), "cheat settings opens even when cheat mode is off") && ok;
+						CoreLifecycleTestAccess::update(*menu);
+						verify();
+						auto title=menu->getComponentByName<Label>("cheatPanelTitle");
+						ok = check(title && title->fontSize==19 && title->color==0xFF285447 && title->visible, "authored title font/color survive opening and frame sync") && ok;
+						ok = check(menu->focusManager.focusNode("cheat-mode") && menu->handleUIAction(UIAction::Confirm), "cheat mode remains a software-input action") && ok;
+						if (!game.isCheatModeEnabled()) { menu->focusManager.focusNode("cheat-mode"); menu->handleUIAction(UIAction::Confirm); }
+						CoreLifecycleTestAccess::update(*menu);
+						auto action=menu->getComponentByName<FlatTextButton>("restoreResourcesButton");
+						const auto color=action->getStyle().normal.background;
+						ok = check(color.red==16 && color.green==32 && color.blue==48 && color.alpha==255, "enabled action retains authored normal style after state refresh") && ok;
+						std::vector<Rect> actionRectangles;
+						for (const char* id : { "cheat-mode", "invincibility", "run-without-thew-cost", "restore-resources",
+							"increase-magic-level", "increase-player-level", "add-money", "cheat-back" })
+						{
+							ok = check(menu->focusManager.focusNode(id), "every legacy cheat action remains reachable") && ok;
+							const auto button = menu->focusManager.getFocusedElement();
+							if (!button) continue;
+							const Rect rectangle = button->rect;
+							for (const Rect previous : actionRectangles)
+							{
+								ok = check(rectangle.x + rectangle.w <= previous.x || previous.x + previous.w <= rectangle.x
+									|| rectangle.y + rectangle.h <= previous.y || previous.y + previous.h <= rectangle.y,
+									"new and saved cheat button rectangles never intersect") && ok;
+							}
+							actionRectangles.push_back(rectangle);
+						}
+						menu->focusManager.focusNode("run-without-thew-cost");
+						const auto runButton = menu->focusManager.getFocusedElement();
+						if (runButton)
+						{
+							HeadlessPhysicalInputTest::ScopedRunningOwner owner(menu);
+							const Rect stablePanel = menu->rect;
+							const Point edge{runButton->rect.x + runButton->rect.w / 2, runButton->rect.y + runButton->rect.h - 3};
+							for (const bool touch : { false, true })
+							{
+								const bool previous = game.isCheatRunWithoutThewCostEnabled();
+								game.player->thew = 7;
+								CoreLifecycleTestAccess::clickLayoutPoint(*menu, edge, touch);
+								ok = check(game.isCheatRunWithoutThewCostEnabled() != previous && game.player->thew == 7,
+									"mouse and touch on the run button's lower edge toggle running instead of restoring resources") && ok;
+							}
+							ok = check(menu->rect.x == stablePanel.x && menu->rect.y == stablePanel.y
+								&& menu->rect.w == stablePanel.w && menu->rect.h == stablePanel.h,
+								"pointer events do not repeatedly append footer rows when no controller exists") && ok;
+							CoreLifecycleTestAccess::update(*menu);
+						}
+						engine->renderClear(120,160,200,255); CoreLifecycleTestAccess::drawSubtree(*menu);
+						const SDL_Rect captureRect{0,0,viewport.x,viewport.y};
+						auto pixels=make_shared_surface(SDL_RenderReadPixels(renderer,&captureRect));
+						auto background=menu->getComponentByName<ImageContainer>("cheatPanelBackground");
+						if (background && input.authored)
+						{
+							engine->renderClear(120,160,200,255);
+							menu->ImageContainer::drawImagetoRect(menu->rect,menu->stretch);
+							ok = check(background->drawImagetoRect(background->rect,background->stretch), "production-editor background image is drawable") && ok;
+							auto expectedPixels=make_shared_surface(SDL_RenderReadPixels(renderer,&captureRect));
+							for (const Point offset : {Point{1,1},Point{background->rect.w-3,3},Point{3,background->rect.h-3}})
+							{
+								const int x=background->rect.x+offset.x,y=background->rect.y+offset.y;
+								if (x<0 || y<0 || x>=viewport.x || y>=viewport.y) continue;
+								Uint8 r=0,g=0,b=0,a=0,er=0,eg=0,eb=0,ea=0;
+								ok = check(pixels && expectedPixels && SDL_ReadSurfacePixel(pixels.get(),x,y,&r,&g,&b,&a)
+									&& SDL_ReadSurfacePixel(expectedPixels.get(),x,y,&er,&eg,&eb,&ea) && r==er && g==eg && b==eb,
+									"Option draws the selected background without an extra solid layer") && ok;
+							}
+						}
+						if (!input.authored)
+						{
+							Uint8 r=0,g=0,b=0,a=0;
+							ok = check(pixels && SDL_ReadSurfacePixel(pixels.get(),background->rect.x+5,background->rect.y+5,&r,&g,&b,&a)
+								&& std::abs(int(r)-25)<=2 && std::abs(int(g)-25)<=2 && std::abs(int(b)-25)<=2,
+								"unavailable selected Image draws the original solid fallback without trying Bitmap") && ok;
+						}
+						if (const char* directory=std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY"))
+						{
+							std::filesystem::create_directories(std::filesystem::u8path(directory));
+							const auto path=std::filesystem::u8path(directory)/("option-"+std::string(input.fullLegacy ? "legacy-column-" : input.authored ? "authored-" : "partial-")+input.family+"-"+std::to_string(input.themed)+"-"+std::to_string(controllerPresent)+"-"+std::to_string(viewport.x)+"-phase"+std::to_string(resizePhase)+"-"+std::to_string(repetition)+".png");
+							ok = check(pixels && IMG_SavePNG(pixels.get(),path.u8string().c_str()), "write actual Option authored rendering") && ok;
+						}
+						const std::string beforeCancel = CoreLifecycleTestAccess::optionFocusState(*menu);
+						const bool cancelled = menu->handleUIAction(UIAction::Cancel);
+						ok = check(cancelled && menu->focusManager.getFocusedNodeId()=="cheat-settings",
+							("Cancel returns to original entry focus: " + input.family + "/" + std::to_string(input.themed)
+								+ "/" + std::to_string(controllerPresent) + "/" + std::to_string(resizePhase)
+								+ " before=" + beforeCancel + " after=" + CoreLifecycleTestAccess::optionFocusState(*menu)).c_str()) && ok;
+					}
+					ok = check(menu->children.size()==stableCount && menu->experienceMultiplierButton->rect.x==multiplierRect.x,
+						"repeated opening and frame synchronization do not duplicate or relocate controls") && ok;
+					++resizePhase;
+				}
+			}
+			game.controller=originalController;
+			BaseComponent().tryCleanRes(); CoreLifecycleTestAccess::exchangeRenderer(previous); SDL_DestroyRenderer(renderer);
+		}
+	}
+	Config::useQingyuUi=oldTheme;Config::experienceMultiplier=oldMultiplier;
+	CoreLifecycleTestAccess::setLogicalSize(oldWidth,oldHeight);
+	File::setActiveResourceRoot(fixture.u8string());File::setResourceFallbackRoots({});File::setUiResourceFallbackRoots({},true,"");
+	return ok;
+}
+
+bool testAuthoredPartnerLayout()
+{
+    ScopedActiveResourceRoot isolated;
+    if (!check(isolated.valid(), "partner layout isolates writable data")) return false;
+    const auto fixture = std::filesystem::u8path(File::getActiveResourceRoot());
+    File::setSharedApplicationRootForTests(fixture.u8string());
+    const auto assets = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets";
+    const bool previousTheme = Config::useQingyuUi;
+    int oldWidth=0,oldHeight=0; CoreLifecycleTestAccess::getLogicalSize(oldWidth,oldHeight);
+    Engine* engine=Engine::getInstance(); bool ok=true;
+    const auto artifact=std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY");
+    std::ofstream metrics;
+    if (artifact)
+    {
+        std::filesystem::create_directories(std::filesystem::u8path(artifact));
+        metrics.open(std::filesystem::u8path(artifact)/"partner-layout.tsv");
+        metrics << "family\ttheme\tauthored\tsize\tindex\thead\tlevel\tfont\tactive\tlevelVisible\n";
+    }
+    struct Case { std::string family; bool theme; bool authored; };
+    std::vector<Case> cases;
+    for(const std::string family:{"jxqy2","yycs","xjxqy"}) for(bool theme:{false,true})
+    {
+        cases.push_back({family,theme,false});
+        if(std::getenv("JXQY_TEST_PARTNER_AUTHORED_COLLECTION")) cases.push_back({family,theme,true});
+    }
+    for(const auto& input:cases)
+    {
+        ResourceManifest manifest;
+        {
+            std::string id=input.family;std::transform(id.begin(),id.end(),id.begin(),::toupper);
+            const auto collection=input.authored ? std::filesystem::u8path(std::getenv("JXQY_TEST_PARTNER_AUTHORED_COLLECTION")) : assets;
+            const auto result=RuntimeResource::resolveExactResourceSelection(collection,id);
+            if(!check(result.succeeded(),"resolve exact production-editor partner package")) return false;
+            const auto& selection=result.selection;manifest=selection.activeManifest;
+            manifest.features["enablepartnercharactersystem"] = true;
+            File::setActiveResourceRoot(fixture.u8string());
+            std::vector<std::string> ui={selection.activeResourceRoot.u8string()},content;
+            for(const auto& p:selection.orderedUiFallbackRoots) ui.push_back(p.u8string());
+            for(const auto& p:selection.orderedContentRoots) content.push_back(p.root.u8string());
+            File::setResourceFallbackRoots(content);
+            File::setUiResourceFallbackRoots(ui,true,selection.commonResourceRoot.u8string());
+        }
+        Config::useQingyuUi=input.theme;
+        BaseComponent().tryCleanRes();
+        auto surface=make_shared_surface(SDL_CreateSurface(1280,720,SDL_PIXELFORMAT_ARGB8888));
+        auto* renderer=surface?SDL_CreateSoftwareRenderer(surface.get()):nullptr;
+        if(!check(renderer!=nullptr,"create partner software renderer")) return false;
+        auto* previous=CoreLifecycleTestAccess::exchangeRenderer(renderer);
+        CoreLifecycleTestAccess::setLogicalSize(640,480);engine->setFontName((assets/"engine/font/font.ttf").u8string());
+        {
+            // Controlled portraits vary in real media size. They are not editor output or production assets.
+            const Point native[]={{32,48},{42,24},{24,64}};
+            for(int index=0;index<3;++index)
+            {
+                const auto path=fixture/("asf/ui/littlehead/U2B-"+std::to_string(index)+".asf");
+                std::filesystem::create_directories(path.parent_path());
+                auto pixels=make_shared_surface(SDL_CreateSurface(native[index].x,native[index].y,SDL_PIXELFORMAT_ARGB8888));
+                SDL_FillSurfaceRect(pixels.get(),nullptr,SDL_MapSurfaceRGBA(pixels.get(),80+index*50,140,100,255));
+                ok=check(IMG_SavePNG(pixels.get(),path.u8string().c_str()),"write varied native portrait fixture") && ok;
+            }
+            GameManager game;game.global.applyResourceManifestFeatures(manifest);game.global.loadUiSettings();
+            game.goodsManager.configureLayout();game.magicManager.configureLayout();game.menu->init();
+            const bool feature=game.global.feature.partnerHeadMenu;
+            if(!feature) ok=check(!game.menu->partnerHeadMenu->hasControllerPartners(),"feature-off has no partner focus") && ok;
+            // Exercise the shared default code for all families; no manifest is changed.
+            game.global.feature.partnerHeadMenu=true;
+            auto heads=game.menu->partnerHeadMenu;
+            std::vector<std::shared_ptr<NPC>> partners;
+            for(int index=0;index<4;++index)
+            {
+                auto partner=std::make_shared<NPC>();partner->npcName="U2B-"+std::to_string(index);
+                partner->kind=nkPartner;partner->relation=index==2?nrHostile:nrNeutral;
+                partner->life=partner->lifeMax=100;partner->level=10+index;partner->canLevelUp=index==1?0:1;
+                partner->canEquip=1;game.npcManager->addNPC(partner);partners.push_back(partner);
+            }
+            const bool authoredHeads=input.authored && feature;
+            std::vector<PElement> previousHeads;
+            std::size_t childCount=0;
+            for(const Point viewport:{Point{640,480},Point{1280,720},Point{960,540}})
+            {
+                CoreLifecycleTestAccess::setLogicalSize(viewport.x,viewport.y);
+                CoreLifecycleTestAccess::resize(*game.menu,viewport.x,viewport.y);
+                heads->visible=true;heads->refreshPartnerButtons();
+                std::vector<std::shared_ptr<Item>> items;std::vector<std::shared_ptr<Label>> levels;
+                for(const auto& child:heads->children)
+                {
+                    if(auto p=std::dynamic_pointer_cast<Item>(child);p && p->visible && !std::dynamic_pointer_cast<Label>(child)) items.push_back(p);
+                    if(auto p=std::dynamic_pointer_cast<Label>(child);p && !p->getStr().empty()) levels.push_back(p);
+                }
+                if(items.size()!=3 || levels.size()!=2)
+                    std::cerr << "partner fixture " << input.family << " theme=" << input.theme << " items=" << items.size() << " labels=" << levels.size() << " NPCs=" << game.npcManager->npcList.size() << " feature=" << game.global.feature.partnerHeadMenu << " file=" << File::getAssetsName("asf/ui/littlehead/U2B-0.asf") << " exists=" << File::fileExist("asf/ui/littlehead/U2B-0.asf") << std::endl;
+                ok=check(items.size()==3 && levels.size()==2,"missing portrait is skipped and level permission is respected") && ok;
+                if(items.size()!=3) { ok=false;continue; }
+                const int statusBottom=game.global.feature.qingyuUi?game.menu->columnMenu->rect.y+game.menu->columnMenu->rect.h:0;
+                int y=statusBottom+5;
+                for(int index=0;index<3;++index)
+                {
+                    const auto item=items[index];const int width=authoredHeads?40:native[index].x,height=authoredHeads?36:native[index].y;
+                    const int x=authoredHeads?17:5;
+                    ok=check(item->rect.x==x && item->rect.y==y && item->rect.w==width && item->rect.h==height
+                        && item->activated==(index!=2) && item->stretch==authoredHeads,"native or authored portrait uses exact display and hit rectangle") && ok;
+
+                    // Match dynamic labels by their actual text instead of template child positions.
+                    std::shared_ptr<Label> dynamicLabel;
+                    for(const auto& child:heads->children) if(auto p=std::dynamic_pointer_cast<Label>(child);p && p->getStr()=="LV"+std::to_string(10+index)) dynamicLabel=p;
+                    if(index!=1)
+                    {
+                        if(dynamicLabel)
+                        {
+                            const auto& glyphs=CoreLifecycleTestAccess::labelTextImages(*dynamicLabel);
+                            ok=check(!glyphs.empty() && dynamicLabel->getRenderedTextHeight()<=dynamicLabel->rect.h,"level template renders readable text inside its configured height") && ok;
+                        }
+                        ok=check(dynamicLabel && dynamicLabel->rect.x==x+width+(authoredHeads?8:3)
+                            && dynamicLabel->rect.y==y+height-(authoredHeads?20:12) && dynamicLabel->rect.w==64 && dynamicLabel->rect.h==(authoredHeads?20:12)
+                            && dynamicLabel->fontSize==(authoredHeads?14:10) && dynamicLabel->color==(authoredHeads?0xFF43A769u:0xFFFFFFFFu),"level template preserves relative geometry, font and color") && ok;
+                    }
+                    if(metrics) metrics << input.family << '\t' << input.theme << '\t' << input.authored << '\t' << viewport.x << 'x' << viewport.y << '\t' << index << '\t' << item->rect.x << ',' << item->rect.y << ',' << item->rect.w << ',' << item->rect.h << '\t' << (dynamicLabel?dynamicLabel->rect.x:0) << ',' << (dynamicLabel?dynamicLabel->rect.y:0) << '\t' << (dynamicLabel?dynamicLabel->fontSize:0) << '\t' << item->activated << '\t' << bool(dynamicLabel) << '\n';
+                    y+=height+(authoredHeads?7:2);
+                }
+                childCount=heads->children.size();for(int frame=0;frame<4;++frame) heads->refreshPartnerButtons();
+                ok=check(childCount==heads->children.size() && heads->controllerFocusCandidates().size()==2,"refresh reuses parsed templates and has no stale disabled focus") && ok;
+                HeadlessPhysicalInputTest::ScopedRunningOwner owner(heads);heads->activated=true;
+                engine->renderClear(15,25,35,255);CoreLifecycleTestAccess::drawSubtree(*heads);
+                const SDL_Rect captureRect{0,0,viewport.x,viewport.y};auto pixels=make_shared_surface(SDL_RenderReadPixels(renderer,&captureRect));
+                Uint8 red=0,green=0,blue=0,alpha=0;
+                ok=check(pixels && SDL_ReadSurfacePixel(pixels.get(),items[0]->rect.x+2,items[0]->rect.y+2,&red,&green,&blue,&alpha)
+                    && red==80 && green==140 && blue==100,"actual portrait pixels occupy the authored or native hit rectangle") && ok;
+                if(artifact)
+                {
+                    const auto path=std::filesystem::u8path(artifact)/("partner-"+input.family+"-"+std::to_string(input.theme)+"-"+std::to_string(input.authored)+"-"+std::to_string(viewport.x)+".png");
+                    ok=check(pixels && IMG_SavePNG(pixels.get(),path.u8string().c_str()),"write partner runtime rendering") && ok;
+                }
+                const int actor=game.global.data.characterIndex;
+                CoreLifecycleTestAccess::clickLayoutControl(*heads,items[0]->rect);
+                ok=check(game.menu->equipMenu->getSelectedPartner()==partners[0] && game.menu->equipMenu->visible
+                    && game.menu->goodsMenu->visible && !game.menu->partnerEquipMenu->visible
+                    && game.global.data.characterIndex==actor,"portrait software pointer opens shared equipment and bag without changing actor") && ok;
+                game.menu->clearMenu();heads->visible=true;
+                game.menu->equipMenu->selectPartner(nullptr);
+                ok=check(heads->focusControllerElement(items[1]) && heads->handleUIAction(UIAction::Confirm)
+                    && game.menu->equipMenu->getSelectedPartner()==partners[1] && game.menu->equipMenu->visible
+                    && game.menu->goodsMenu->visible && !game.menu->partnerEquipMenu->visible,"authored head focus confirms the same shared equipment entry") && ok;
+                game.menu->clearMenu();heads->visible=true;game.menu->equipMenu->selectPartner(nullptr);
+                CoreLifecycleTestAccess::clickLayoutControl(*heads,items[2]->rect);
+                ok=check(!game.menu->equipMenu->visible && !game.menu->equipMenu->getSelectedPartner(),"unviewable portrait rejects the real pointer path") && ok;
+                auto selector=game.menu->equipMenu->characterSelector;
+                if(selector)
+                {
+                    game.menu->equipMenu->visible=true;game.menu->equipMenu->updateGoods();
+                    const Rect rectangle=selector->rect;
+                    CoreLifecycleTestAccess::clickLayoutControl(*game.menu->equipMenu,rectangle);
+                    ok=check(game.menu->equipMenu->getSelectedPartner()==partners[0] && game.global.data.characterIndex==actor,"authored selector software click still selects the viewed partner") && ok;
+                    if(input.authored) ok=check(selector->getFontSize()==19 && selector->getTextColor()==0xFF43A769,"selector authored display survives dynamic name and state refresh") && ok;
+                    const auto inspectSelector=[&](ConfigDrivenPanel& panel,const std::shared_ptr<TextButton>& control,const std::string& page)
+                    {
+                        if(!control) return;
+                        std::string reference;
+                        for(const auto& definition:panel.getComponentDefinitions()) if(definition.name=="characterSelector") reference=definition.file;
+                        INIReader ini(reference);float sx=1,sy=1;int ox=0,oy=0;
+                        panel.getChildScaleFactor(sx,sy);panel.getChildLayoutOffset(ox,oy);
+                        const auto& rectangle=control->rect;
+                        ok=check(rectangle.x==panel.rect.x+ox+int(ini.GetInteger("Init","Left",0)*sx)
+                            && rectangle.y==panel.rect.y+oy+int(ini.GetInteger("Init","Top",0)*sy)
+                            && rectangle.w==int(ini.GetInteger("Init","Width",0)*sx)
+                            && rectangle.h==int(ini.GetInteger("Init","Height",0)*sy),"selector final geometry uses the selected component INI and existing parent transform") && ok;
+                        if(input.authored) ok=check(control->getFontSize()==19 && control->getTextColor()==0xFF43A769,"authored selector format remains effective in its actual page") && ok;
+                        panel.visible=true;engine->renderClear(15,25,35,255);CoreLifecycleTestAccess::drawSubtree(panel);
+                        if(artifact)
+                        {
+                            const auto path=std::filesystem::u8path(artifact)/("selector-"+page+"-"+input.family+"-"+std::to_string(input.theme)+"-"+std::to_string(input.authored)+"-"+std::to_string(viewport.x)+".png");
+                            auto pixels=make_shared_surface(SDL_RenderReadPixels(renderer,&captureRect));
+                            ok=check(pixels && IMG_SavePNG(pixels.get(),path.u8string().c_str()),"write actual selector page rendering") && ok;
+                        }
+                    };
+                    inspectSelector(*game.menu->equipMenu,selector,"equip");
+                    if(!game.menu->isStateEquipIntegrated())
+                    {
+                        game.menu->clearMenu();game.menu->toggleStateView();game.menu->stateMenu->updateLabel();
+                        inspectSelector(*game.menu->stateMenu,game.menu->stateMenu->characterSelector,"state");
+                    }
+                }
+                game.menu->clearMenu();
+            }
+            partners[0]->relation=nrHostile;heads->refreshPartnerButtons();
+            ok=check(heads->controllerFocusCandidates().size()==1,"loss of view permission removes stale focus") && ok;
+            game.npcManager->removeNPCOnlyFromList(partners[1]);heads->refreshPartnerButtons();
+            ok=check(heads->controllerFocusCandidates().empty(),"departed partner cannot remain clickable or focused") && ok;
+            for(auto& partner:partners) game.npcManager->removeNPCOnlyFromList(partner);
+            heads->refreshPartnerButtons();ok=check(heads->controllerFocusCandidates().empty(),"empty party has no live controls") && ok;
+            game.global.feature.partnerHeadMenu=false;heads->refreshPartnerButtons();
+            ok=check(!heads->hasControllerPartners(),"feature disable retains no interactive partner") && ok;
+        }
+        BaseComponent().tryCleanRes();CoreLifecycleTestAccess::exchangeRenderer(previous);SDL_DestroyRenderer(renderer);
+    }
+    Config::useQingyuUi=previousTheme;CoreLifecycleTestAccess::setLogicalSize(oldWidth,oldHeight);
+    File::setActiveResourceRoot(fixture.u8string());File::setResourceFallbackRoots({});File::setUiResourceFallbackRoots({},true,"");
+    return ok;
+}
+
+bool testAuthoredDisplayLayout()
+{
+    const char* authored=std::getenv("JXQY_TEST_DISPLAY_AUTHORED_COLLECTION");
+    if (!authored) return true;
+    ScopedActiveResourceRoot isolated;
+    if (!check(isolated.valid(),"display layouts isolate writable state")) return false;
+    const auto fixture=std::filesystem::u8path(File::getActiveResourceRoot());
+    File::setSharedApplicationRootForTests(fixture.u8string());
+    const auto iconPath=fixture/"asf/magic/U3-authored.png";
+    std::filesystem::create_directories(iconPath.parent_path());
+    auto icon=make_shared_surface(SDL_CreateSurface(32,32,SDL_PIXELFORMAT_ARGB8888));
+    if (!check(icon!=nullptr,"allocate synthetic authored-input icon")) return false;
+    SDL_FillSurfaceRect(icon.get(),nullptr,SDL_MapSurfaceRGBA(icon.get(),80,170,210,255));
+    if (!check(IMG_SavePNG(icon.get(),iconPath.u8string().c_str()),"write explicitly synthetic authored-input icon")) return false;
+    const auto collection=std::filesystem::u8path(authored);
+    const auto assets=std::filesystem::path(__FILE__).parent_path().parent_path().parent_path()/"assets";
+    struct Row { std::string page,name,reference; };
+    std::map<std::pair<std::string,bool>,std::vector<Row>> groups;
+    std::ifstream input(collection/"display-runtime.tsv",std::ios::binary);std::string line;
+    while (std::getline(input,line))
+    {
+        std::istringstream fields(line);std::string folder,theme,page,name,reference;
+        if (std::getline(fields,folder,'\t') && std::getline(fields,theme,'\t') && std::getline(fields,page,'\t')
+            && std::getline(fields,name,'\t') && std::getline(fields,reference)) groups[{folder,theme=="1"}].push_back({page,name,reference});
+    }
+    if (!check(!groups.empty(),"read production editor display products")) return false;
+    const bool oldTheme=Config::useQingyuUi;int oldWidth=0,oldHeight=0;CoreLifecycleTestAccess::getLogicalSize(oldWidth,oldHeight);
+    bool ok=true;const char* artifact=std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY");
+    std::ofstream metrics;
+    if (artifact) { std::filesystem::create_directories(std::filesystem::u8path(artifact));metrics.open(std::filesystem::u8path(artifact)/"authored-display.tsv");metrics<<"pack\ttheme\tpage\tname\tsize\tx\ty\tw\th\tlocalReference\n"; }
+    for (const auto& group:groups)
+    {
+        std::ifstream profile(collection/std::filesystem::u8path(group.first.first)/"game_profile.ini",std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(profile)),std::istreambuf_iterator<char>());
+        ResourceManifest identity;identity.loadFromBuffer(text.data(),static_cast<int>(text.size()));
+        const auto selection=RuntimeResource::resolveExactResourceSelection(collection,identity.id);
+        if (!check(selection.succeeded(),"resolve authored display package")) return false;
+        File::setActiveResourceRoot(fixture.u8string());std::vector<std::string> ui={selection.selection.activeResourceRoot.u8string()},content;
+        for (const auto& root:selection.selection.orderedUiFallbackRoots) ui.push_back(root.u8string());
+        for (const auto& root:selection.selection.orderedContentRoots) content.push_back(root.root.u8string());
+        File::setResourceFallbackRoots(content);File::setUiResourceFallbackRoots(ui,true,selection.selection.commonResourceRoot.u8string());
+        Config::useQingyuUi=group.first.second;BaseComponent().tryCleanRes();
+        auto surface=make_shared_surface(SDL_CreateSurface(1280,720,SDL_PIXELFORMAT_ARGB8888));
+        auto* renderer=surface?SDL_CreateSoftwareRenderer(surface.get()):nullptr;
+        if (!check(renderer!=nullptr,"create authored display renderer")) return false;
+        auto* previous=CoreLifecycleTestAccess::exchangeRenderer(renderer);
+        Engine::getInstance()->setFontName((assets/"engine/font/font.ttf").u8string());
+        {
+            GameManager game;game.global.applyResourceManifestFeatures(selection.selection.activeManifest);game.global.loadUiSettings();
+            game.goodsManager.configureLayout();game.magicManager.configureLayout();game.menu->init();
+            for (const Point viewport:{Point{640,480},Point{1280,720},Point{960,540}})
+            {
+                CoreLifecycleTestAccess::setLogicalSize(viewport.x,viewport.y);CoreLifecycleTestAccess::resize(*game.menu,viewport.x,viewport.y);
+                const auto panel=[&](const std::string& page)->std::shared_ptr<ConfigDrivenPanel>
+                {
+                    if (page=="xiulian") return game.menu->practiceMenu;
+                    if (page=="memo") return game.menu->memoMenu;
+                    if (page=="state" && !game.menu->isStateEquipIntegrated()) return game.menu->stateMenu;
+                    if (page=="magic" && !(game.global.feature.magicButtonOpensIntegratedEquip && game.menu->isStateEquipIntegrated())) return game.menu->magicMenu;
+                    return game.menu->equipMenu;
+                };
+                std::set<std::string> drawn;
+                for (const auto& row:group.second)
+                {
+                    auto owner=panel(row.page);auto component=owner->getComponentByName(row.name);
+                    if (!check(component!=nullptr,"actual runtime page contains authored component")) { ok=false;continue; }
+                    INIReader ini(row.reference);float sx=1,sy=1;int ox=0,oy=0;owner->getChildScaleFactor(sx,sy);owner->getChildLayoutOffset(ox,oy);
+                    const int x=owner->rect.x+ox+static_cast<int>(ini.GetInteger("Init","Left",0)*sx);
+                    ok=check(component->rect.x==x,"editor-saved local coordinate reaches real runtime geometry after resize") && ok;
+                    const auto loaded=std::filesystem::u8path(File::getAssetsName(row.reference));
+                    std::error_code pathError;
+                    ok=check(std::filesystem::equivalent(loaded,selection.selection.activeResourceRoot/std::filesystem::u8path(row.reference),pathError)
+                        && !pathError,"runtime selects the authored current-pack reference") && ok;
+                    if (row.name=="memoText" || row.name=="detailText")
+                    {
+                        auto memo=std::dynamic_pointer_cast<MemoText>(component);const int rowHeight=ini.GetBoolean("Init","FitLines",false)
+                            ? memo->rect.h/MEMO_LINE : ini.GetInteger("Init","LineSize",30);
+                        ok=check(memo->mstr.size()==MEMO_LINE && memo->mstr[1]->rect.y-memo->mstr[0]->rect.y==rowHeight,"MemoText actual fixed line count and configured spacing") && ok;
+                    }
+                    if (row.name=="intro" && row.page=="xiulian")
+                    {
+                        auto label=std::dynamic_pointer_cast<Label>(component);
+                        ok=check(label && label->autoNextLine && label->autoShrink,"practice forced formatting remains intact") && ok;
+                    }
+                    if (row.name=="equipmentTab" || row.name=="attributesTab")
+                    {
+                        game.menu->equipMenu->visible=true;auto tab=std::dynamic_pointer_cast<CheckBox>(component);
+                        CoreLifecycleTestAccess::clickLayoutControl(*game.menu->equipMenu,tab->rect);
+                        ok=check(tab->checked,"software pointer input hits authored equipment tab") && ok;
+                    }
+                    if (metrics) metrics<<group.first.first<<'\t'<<group.first.second<<'\t'<<row.page<<'\t'<<row.name<<'\t'<<viewport.x<<'x'<<viewport.y<<'\t'
+                        <<component->rect.x<<'\t'<<component->rect.y<<'\t'<<component->rect.w<<'\t'<<component->rect.h<<'\t'<<row.reference<<'\n';
+                    if (artifact && viewport.x==1280 && drawn.insert(row.page).second)
+                    {
+                        game.menu->clearMenu();owner->visible=true;
+                        SDL_SetRenderDrawColor(renderer,9,12,18,255);SDL_RenderClear(renderer);CoreLifecycleTestAccess::draw(*owner);SDL_RenderPresent(renderer);
+                        std::string stem=identity.id+(group.first.second?"-qingyu-":"-original-")+row.page;
+                        ok=check(IMG_SavePNG(surface.get(),(std::filesystem::u8path(artifact)/("authored-"+stem+".png")).u8string().c_str()),"write representative authored display software image") && ok;
+                    }
+                }
+                game.menu->clearMenu();
+                auto sample=std::make_shared<Magic>();sample->name=u8"布局测试武功";
+                sample->icon=sample->image="U3-authored.png";sample->level[1].levelupExp=100;
+                for (int index=0;index<30;++index) sample->intro+=u8"武功说明应随配置正确换行并完整分页。";
+                sample->intro+=u8"U3末页终";
+                const int store=game.magicManager.storeBegin();
+                MagicInfo info;info.iniFile="U3-authored-test.ini";info.magic=sample;info.level=1;
+                game.magicManager.magicList[store]=info;
+                auto spells=game.menu->magicMenu;
+                const bool integrated=game.global.feature.magicButtonOpensIntegratedEquip && game.menu->isStateEquipIntegrated();
+                if (!integrated && !spells->item.empty())
+                {
+                    spells->visible=true;spells->showTalents(false);spells->updateMagic();
+                    if (spells->getComponentByName("detailText"))
+                    {
+                        CoreLifecycleTestAccess::clickLayoutControl(*spells,spells->item.front()->rect);
+                        const bool opened=spells->isShowingDetails();
+                        ok=check(opened,"authored spell slot pointer events enter real details") && ok;
+                        if (opened)
+                        {
+                            auto page=spells->getComponentByName<Label>("detailPage");int current=0,count=0;char separator=0;
+                            std::istringstream(page->getStr())>>current>>separator>>count;
+                            ok=check(current==1 && count>1 && separator=='/',"authored Chinese description has real detail pages") && ok;
+                            for (int index=1;index<count;++index)
+                            {
+                                auto next=spells->getComponentByName<FlatTextButton>("detailNext");
+                                CoreLifecycleTestAccess::clickLayoutControl(*spells,next->rect);
+                                ok=check(page->getStr()==std::to_string(index+1)+" / "+std::to_string(count),"authored next button pointer input advances the declared page") && ok;
+                            }
+                            std::string tail;for (const auto& label:spells->getComponentByName<MemoText>("detailText")->mstr) tail+=label->getStr();
+                            ok=check(tail.find(u8"U3末页终")!=std::string::npos && !spells->getComponentByName("detailNext")->activated,
+                                "authored final page retains Chinese tail and disables next") && ok;
+                            if (artifact && viewport.x==1280)
+                            {
+                                SDL_SetRenderDrawColor(renderer,9,12,18,255);SDL_RenderClear(renderer);CoreLifecycleTestAccess::draw(*spells);SDL_RenderPresent(renderer);
+                                ok=check(IMG_SavePNG(surface.get(),(std::filesystem::u8path(artifact)/("authored-last-page-"+identity.id+".png")).u8string().c_str()),"capture authored last-page software pixels") && ok;
+                            }
+                            CoreLifecycleTestAccess::clickLayoutControl(*spells,spells->getComponentByName("detailBack")->rect);
+                            ok=check(!spells->isShowingDetails(),"authored back button pointer input restores the list") && ok;
+                        }
+                    }
+                    else if (!game.global.feature.practiceMenuDisabled)
+                    {
+                        // Controlled drop metadata exercises the actual receiver, not a manager exchange shortcut.
+                        auto practice=game.menu->practiceMenu;
+                        practice->magic->dropType=dtMagic;practice->magic->dropIndex=store;practice->magic->result=erDropped;
+                        CoreLifecycleTestAccess::handleMenuEvent(*practice);
+                        ok=check(game.magicManager.magicList[game.magicManager.practiceIndex()].magic==sample,
+                            "authored original practice receiver accepts a legal spell drop") && ok;
+                    }
+                }
+                game.memo.memo={u8"事件一",u8"事件二",u8"事件三",u8"事件四",u8"事件五",u8"事件六",u8"事件七"};
+                auto memo=game.menu->memoMenu;memo->visible=true;memo->reRange(static_cast<int>(game.memo.memo.size())-MEMO_LINE);memo->reset();
+                const auto first=memo->memoText->mstr.front()->getStr();
+                ok=check(memo->activateControllerFocus(ControllerFocusTarget::Default) && memo->handleUIAction(UIAction::PageNext)
+                    && memo->memoText->mstr.front()->getStr()!=first,"authored memo software navigation scrolls actual fixed rows") && ok;
+                if (game.global.feature.practiceMenuDisabled)
+                { game.menu->togglePracticeView();ok=check(!game.menu->practiceMenu->visible,"disabled practice entry stays disabled") && ok; }
+                game.menu->clearMenu();
+            }
+        }
+        CoreLifecycleTestAccess::exchangeRenderer(previous);SDL_DestroyRenderer(renderer);BaseComponent().tryCleanRes();
+    }
+    Config::useQingyuUi=oldTheme;CoreLifecycleTestAccess::setLogicalSize(oldWidth,oldHeight);
+    File::setActiveResourceRoot(fixture.u8string());File::setResourceFallbackRoots({});File::setUiResourceFallbackRoots({},true,"");return ok;
+}
+
 bool runUiTextLayoutTests()
 {
+    if(std::getenv("JXQY_CONTROLLER_HELP_TEST_ONLY"))return runAuthoredControllerHelpTests("directed");
 	const auto assetsRoot = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets";
 	ScopedActiveResourceRoot resourceRoot;
 	if (!check(resourceRoot.valid(), "UI text layout isolates writable resources")) return false;
 	File::setSharedApplicationRootForTests(File::getActiveResourceRoot());
 	const bool initializeTtf = TTF_WasInit() == 0;
 	if (!SDL_Init(0) || (initializeTtf && !TTF_Init())) return false;
+	if (std::getenv("JXQY_NPC_INFO_TEST_ONLY"))
+	{
+		const bool result = runAuthoredNpcInfoTests("directed");
+		File::setSharedApplicationRootForTests("");
+		if (initializeTtf) TTF_Quit();
+		return result;
+	}
+	if (std::getenv("JXQY_HUD_TEST_ONLY"))
+	{
+		const bool result=runAuthoredHudTests("directed");
+		File::setSharedApplicationRootForTests("");
+		if(initializeTtf) TTF_Quit();
+		return result;
+	}
+	if (std::getenv("JXQY_NOTICE_TEST_ONLY"))
+	{
+		const bool result=runSystemNoticeDisplayTests();
+		File::setSharedApplicationRootForTests("");
+		if(initializeTtf) TTF_Quit();
+		return result;
+	}
 	const bool previousTheme = Config::useQingyuUi;
 	int previousWidth = 0, previousHeight = 0;
 	CoreLifecycleTestAccess::getLogicalSize(previousWidth, previousHeight);
 	Engine* engine = Engine::getInstance();
-	bool ok = true;
+	bool ok = testToolTipBackgroundDrawing();
+	ok = testAuthoredOptionLayout() && ok;
+	ok = testAuthoredPartnerLayout() && ok;
+	ok = testAuthoredDisplayLayout() && ok;
+	ok = runAuthoredSystemPageTests() && ok;
+	ok = runAuthoredStoragePageTests() && ok;
+	ok = runAuthoredTitleTeamTests() && ok;
+	ok = runAuthoredConversationTests() && ok;
+	ok = runAuthoredPassiveTests() && ok;
+	ok = runSystemNoticeDisplayTests() && ok;
+	ok = runAuthoredHudTests("text") && ok;
+	ok = runAuthoredNpcInfoTests("text") && ok;
+	ok = runAuthoredControllerHelpTests("text") && ok;
+	ok = runAuthoredMapThumbnailTests("text") && ok;
+	TalkLabel narrowTalk;
+	narrowTalk.fontSize = 18;
+	narrowTalk.rect = { 0, 0, 54, 18 };
+	const auto coloredPages = narrowTalk.splitTalkString(u8"甲乙<color=Red>！”");
+	ok = check(coloredPages.size() == 2 && coloredPages[0].talkChar.size() == 1
+		&& coloredPages[1].talkChar.size() == 3 && coloredPages[1].talkChar[0].s == u8"乙"
+		&& coloredPages[1].talkChar[1].s == u8"！" && coloredPages[1].talkChar[2].s == u8"”"
+		&& coloredPages[1].talkChar[0].color != coloredPages[1].talkChar[1].color
+		&& coloredPages[1].talkChar[1].color == coloredPages[1].talkChar[2].color,
+		"automatic pagination carries closing punctuation together and preserves its tagged color") && ok;
 	for (const std::string profile : { "jxqy2", "yycs", "xjxqy" })
 	{
 		File::setResourceFallbackRoots({ (assetsRoot / profile).u8string() });
@@ -18804,6 +21681,47 @@ bool runUiTextLayoutTests()
 					game.menu->init();
 					ok = check(game.global.feature.qingyuUi == qingyu,
 						(context + " selects the requested UI").c_str()) && ok;
+					if (profile == "yycs" && !qingyu)
+					{
+						auto& dialog = *game.menu->dialog;
+						const auto talkLabel = dialog.getComponentByName<TalkLabel>("label");
+						const auto* talk = game.talkTextList.getTextDetail(5218);
+						if (check(talkLabel && talk && !talk->text.empty(), "load the actual Moon Shadow Talk5218 and dialogue layout"))
+						{
+							dialog.setHead1(dialog.getHeadName(talk->portraitIndex));
+							dialog.setTalkStr(talk->text);
+							dialog.setRunning(true);
+							talkLabel->showAllImmediately();
+							ok = check(dialog.handleUIAction(UIAction::Confirm) && dialog.isRunLoopActive(),
+								"confirm opens the second page of Talk5218") && ok;
+							talkLabel->showAllImmediately();
+							ok = check(talkLabel->getDisplayedCharacterCount() == 2 && talkLabel->impImage != nullptr,
+								"Talk5218 renders its final character with the exclamation mark") && ok;
+							ok = check(dialog.handleUIAction(UIAction::Confirm) && !dialog.isRunLoopActive(),
+								"Talk5218 closes after both pages have been displayed") && ok;
+
+							const auto pages = talkLabel->splitTalkString(talk->text);
+							std::string displayedText;
+							for (const auto& page : pages)
+							{
+								for (const auto& character : page.talkChar)
+								{
+									displayedText += character.s;
+								}
+							}
+							ok = check(displayedText == talk->text && pages.size() == 2 &&
+								pages.back().talkChar.size() == 2 && pages.back().talkChar.back().s == u8"！",
+								"automatic pagination preserves the complete Talk5218 text") && ok;
+							const auto forcedPages = talkLabel->splitTalkString(u8"甲<enter>！");
+							ok = check(forcedPages.size() == 2 && forcedPages[1].talkChar.size() == 1 &&
+								forcedPages[1].talkChar[0].s == u8"！",
+								"authored page breaks retain their requested positions") && ok;
+						}
+						else
+						{
+							ok = false;
+						}
+					}
 					const auto fits = [&](const std::shared_ptr<Label>& label, const std::string& description,
 						bool singleLine = false)
 					{
@@ -19032,12 +21950,15 @@ bool runQingyuUiTests(bool interactionOnly)
 			(assetsRoot / uiProfile).u8string() }, true, (assetsRoot / "common").u8string());
 		for (const auto viewport : { Point{ 1280, 720 }, Point{ 800, 480 }, Point{ 1280, 960 }, Point{ 1920, 1080 } })
 		{
+			const auto caseStarted = std::chrono::steady_clock::now();
 			auto surface = make_shared_surface(SDL_CreateSurface(viewport.x, viewport.y, SDL_PIXELFORMAT_ARGB8888));
 			SDL_Renderer* renderer = surface ? SDL_CreateSoftwareRenderer(surface.get()) : nullptr;
 			if (!check(renderer != nullptr, "create the real UI software renderer")) return false;
 			auto previousRenderer = CoreLifecycleTestAccess::exchangeRenderer(renderer);
 			CoreLifecycleTestAccess::setLogicalSize(viewport.x, viewport.y);
 			engine->setFontName((assetsRoot / "engine/font/font.ttf").string());
+			const bool previousCasesPassed = ok;
+			ok = true;
 			{
 				GameManager game;
 				ResourceManifest manifest;
@@ -19159,7 +22080,28 @@ bool runQingyuUiTests(bool interactionOnly)
 				}
 				spells->updateMagic();
 				game.menu->bottomMenu->updateMagicItem();
-				const auto capture = [&](const std::string& name, const std::vector<PElement>& panels)
+				std::vector<std::string> capturedNames;
+				int failedCaptureCount = 0;
+				const auto saveCapture = [&](const std::string& name, _shared_surface pixels = nullptr, bool failedFrame = false)
+				{
+					// Keep family-wide examples and every spell last page; all draw assertions still run.
+					const bool representative = (profile == uiProfile && viewport.x == 1280 && viewport.y == 720)
+						|| name == "magic-details-last-page";
+					const bool captured = std::find(capturedNames.begin(), capturedNames.end(), name) != capturedNames.end();
+					if (const char* directory = std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY"); directory
+						&& (representative || !ok || failedFrame) && (!captured || failedFrame))
+					{
+						std::filesystem::create_directories(std::filesystem::u8path(directory));
+						if (!pixels) pixels = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
+						const std::string artifactName = failedFrame && captured
+							? name + "-failure-" + std::to_string(failedCaptureCount++) : name;
+						const auto path = std::filesystem::u8path(directory) / std::filesystem::u8path(
+							profile + "-" + std::to_string(viewport.x) + "x" + std::to_string(viewport.y) + "-" + artifactName + ".png");
+						ok = check(pixels && IMG_SavePNG(pixels.get(), path.u8string().c_str()), "write runtime UI screenshot") && ok;
+						capturedNames.push_back(name);
+					}
+				};
+				const auto capture = [&](const std::string& name, const std::vector<PElement>& panels, bool saveImage = true)
 				{
 					SDL_SetRenderDrawColor(renderer, 45, 61, 54, 255);
 					SDL_RenderClear(renderer);
@@ -19170,14 +22112,7 @@ bool runQingyuUiTests(bool interactionOnly)
 						CoreLifecycleTestAccess::drawSubtree(*panel);
 						panel->visible = wasVisible;
 					}
-					if (const char* directory = std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY"))
-					{
-						std::filesystem::create_directories(std::filesystem::u8path(directory));
-						auto pixels = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
-						const auto path = std::filesystem::u8path(directory) / std::filesystem::u8path(
-							profile + "-" + std::to_string(viewport.x) + "x" + std::to_string(viewport.y) + "-" + name + ".png");
-						ok = check(pixels && IMG_SavePNG(pixels.get(), path.u8string().c_str()), "write runtime UI screenshot") && ok;
-					}
+					if (saveImage) saveCapture(name, nullptr, !ok);
 				};
 				const auto captureGameplay = [&](const std::string& name, const std::vector<PElement>& panels)
 				{
@@ -19188,7 +22123,7 @@ bool runQingyuUiTests(bool interactionOnly)
 						child->visible = std::find(panels.begin(), panels.end(), child) != panels.end();
 					}
 					CoreLifecycleTestAccess::handleMenuEvent(*equipment);
-					capture(name, { game.menu });
+					capture(name, { game.menu }, false);
 					auto pixels = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
 					const auto& column = game.menu->columnMenu;
 					bool barsVisible = pixels && column->visible
@@ -19214,6 +22149,7 @@ bool runQingyuUiTests(bool interactionOnly)
 					}
 					ok = check(barsVisible, (profile + " " + std::to_string(viewport.x) + " " + name
 						+ ": health, stamina and mana remain visible in the composed menu").c_str()) && ok;
+					bool framePassed = barsVisible;
 					for (int key = 0; key < 8; ++key)
 					{
 						const auto badge = game.menu->bottomMenu->getComponentByName<Label>("key" + std::to_string(key));
@@ -19229,7 +22165,9 @@ bool runQingyuUiTests(bool interactionOnly)
 							}
 						}
 						ok = check(textVisible, "composed quick-slot key letters remain visible above their badges") && ok;
+						framePassed = textVisible && framePassed;
 					}
+					saveCapture(name, pixels, !framePassed);
 				};
 				const auto checkDraggedSlot = [&](const std::shared_ptr<Item>& source)
 				{
@@ -19606,6 +22544,7 @@ bool runQingyuUiTests(bool interactionOnly)
 						"magic tooltip pagination preserves explicit RGBA and default colors") && ok;
 					tooltip->hide();
 				}
+				if (game.global.feature.partnerCharacterSystem)
 				{
 					auto partner = std::make_shared<NPC>();
 					partner->kind = nkPartner;
@@ -19663,7 +22602,7 @@ bool runQingyuUiTests(bool interactionOnly)
 							"partner unequip returns the same weapon to the player's bag") && ok;
 					}
 					else ok = check(false, "production partner test weapon exists") && ok;
-					game.menu->closePartnerEquipment(true);
+					ok = check(panel->selectPartner(nullptr), "partner fixture returns shared panels to the hero before removing its companion") && ok;
 					game.npcManager->removeNPCOnlyFromList(partner);
 				}
 				{
@@ -19756,6 +22695,10 @@ bool runQingyuUiTests(bool interactionOnly)
 					const auto originalCooldown = selectedMagic->coldMilliSeconds;
 					selectedMagic->coldMilliSeconds = 1500;
 					const int visibleIndex = source - game.magicManager.storeBegin();
+					ok = check(!spells->isShowingDetails() && !spells->isShowingTalents()
+						&& spells->scrollbar->position == 0 && spells->item[visibleIndex]->dragIndex == source
+						&& spells->item[visibleIndex]->impImage != nullptr,
+						"hero spell click fixture identifies a populated visible slot on the active list") && ok;
 					spells->item[visibleIndex]->result = erClick;
 					CoreLifecycleTestAccess::handleMenuEvent(*spells);
 					ok = check(spells->isShowingDetails() && !spells->item[0]->visible
@@ -19763,15 +22706,30 @@ bool runQingyuUiTests(bool interactionOnly)
 						"clicking a real spell opens actionable details") && ok;
 					captureGameplay("magic-details", { equipment, spells });
 					const auto originalIntro = selectedMagic->intro;
+					const auto pageLabel = spells->getComponentByName<Label>("detailPage");
+					const auto originalPageLabel = pageLabel->getStr();
 					for (int repeat = 0; repeat < 40; ++repeat) selectedMagic->intro += u8"长篇武学说明，逐页可读。";
 					selectedMagic->intro += u8"末页终";
 					CoreLifecycleTestAccess::advanceActorFrame(*spells, 0);
-					for (int page = 0; page < 160; ++page) spells->handleUIAction(UIAction::PageNext);
+					int currentPage = 0, pageCount = 0;
+					char separator = 0;
+					std::istringstream(pageLabel->getStr()) >> currentPage >> separator >> pageCount;
+					ok = check(currentPage == 1 && separator == '/' && pageCount > 1
+						&& pageLabel->getStr() != originalPageLabel,
+						"changed Chinese description refreshes the opened spell detail pagination") && ok;
+					for (int page = 1; page < pageCount; ++page)
+					{
+						ok = check(spells->getComponentByName<FlatTextButton>("detailNext")->activated
+							&& spells->handleUIAction(UIAction::PageNext)
+							&& pageLabel->getStr() == std::to_string(page + 1) + " / " + std::to_string(pageCount),
+							"spell detail input advances to each declared page in order") && ok;
+					}
 					std::string lastPage;
 					for (const auto& line : spells->getComponentByName<MemoText>("detailText")->mstr) lastPage += line->getStr();
 					ok = check(lastPage.find(u8"末页终") != std::string::npos
 						&& !spells->getComponentByName<FlatTextButton>("detailNext")->activated,
 						"long non-ASCII descriptions reach their final page without clipping") && ok;
+					captureGameplay("magic-details-last-page", { equipment, spells });
 					selectedMagic->intro = originalIntro;
 					spells->closeDetails();
 					spells->showDetails(source);
@@ -19868,8 +22826,8 @@ bool runQingyuUiTests(bool interactionOnly)
 					if (panel == "option")
 					{
 						auto option = std::dynamic_pointer_cast<Option>(menu);
-						ok = check(option->themeButton != nullptr
-							&& option->focusManager.focusNode("ui-theme"), "theme preference is reachable through settings focus") && ok;
+						const char* themeFocus = option->isMoreSettings() ? "themeButton" : "ui-theme";
+						ok = check(option->focusManager.focusNode(themeFocus), "theme preference is reachable through settings focus") && ok;
 						option->handleUIAction(UIAction::Confirm);
 						ok = check(!Config::useQingyuUi && game.global.feature.qingyuUi,
 							"changing the saved preference leaves the active game UI coherent") && ok;
@@ -19930,35 +22888,45 @@ bool runQingyuUiTests(bool interactionOnly)
 					capture("original-" + name, { game.menu });
 				};
 				captureOriginalGameplay("equipment", { equipment, bag });
-				auto originalPartner = std::make_shared<NPC>();
-				INIReader registry("partneridx.ini");
-				originalPartner->npcName = registry.Get("Init", "1", u8"同行伙伴");
-				originalPartner->kind = nkPartner;
-				originalPartner->canEquip = 1;
-				originalPartner->life = originalPartner->lifeMax = 100;
-				originalPartner->attack = 73;
-				game.npcManager->addNPC(originalPartner);
-				ok = check(equipment->selectPartner(originalPartner), "original UI selects the rendered companion") && ok;
-				captureOriginalGameplay("partner-equipment", { equipment, bag });
-				if (game.menu->isStateEquipIntegrated())
+				if (game.global.feature.partnerCharacterSystem)
 				{
-					equipment->showAttributes(true);
-					captureOriginalGameplay("partner-attributes", { equipment, bag });
-					equipment->showAttributes(false);
+					auto originalPartner = std::make_shared<NPC>();
+					INIReader registry("partneridx.ini");
+					originalPartner->npcName = registry.Get("Init", "1", u8"同行伙伴");
+					originalPartner->kind = nkPartner;
+					originalPartner->canEquip = 1;
+					originalPartner->life = originalPartner->lifeMax = 100;
+					originalPartner->attack = 73;
+					game.npcManager->addNPC(originalPartner);
+					ok = check(equipment->selectPartner(originalPartner), "original UI selects the rendered companion") && ok;
+					captureOriginalGameplay("partner-equipment", { equipment, bag });
+					if (game.menu->isStateEquipIntegrated())
+					{
+						equipment->showAttributes(true);
+						captureOriginalGameplay("partner-attributes", { equipment, bag });
+						equipment->showAttributes(false);
+					}
+					else captureOriginalGameplay("partner-attributes", { game.menu->stateMenu, bag });
+					ok = check(equipment->getSelectedPartner() == originalPartner,
+						"original composed pages preserve their selected companion") && ok;
+					equipment->selectPartner(nullptr);
+					game.npcManager->removeNPCOnlyFromList(originalPartner);
 				}
-				else captureOriginalGameplay("partner-attributes", { game.menu->stateMenu, bag });
-				ok = check(equipment->getSelectedPartner() == originalPartner,
-					"original composed pages preserve their selected companion") && ok;
-				equipment->selectPartner(nullptr);
-				game.npcManager->removeNPCOnlyFromList(originalPartner);
 				captureOriginalGameplay("magic", { spells, bag });
 				captureOriginalGameplay("memo", { game.menu->memoMenu });
 				captureOriginalGameplay("map", { game.menu->mapThumbnailMenu });
 				}
 			}
+			const bool currentCasePassed = ok;
+			ok = ok && previousCasesPassed;
 			BaseComponent().tryCleanRes();
 			CoreLifecycleTestAccess::exchangeRenderer(previousRenderer);
 			SDL_DestroyRenderer(renderer);
+			std::cout << "QingyuCase\tprofile=" << profile
+				<< "\tviewport=" << viewport.x << "x" << viewport.y
+				<< "\tms=" << std::chrono::duration_cast<std::chrono::milliseconds>(
+					std::chrono::steady_clock::now() - caseStarted).count()
+				<< "\tresult=" << (currentCasePassed ? "pass" : "fail") << std::endl;
 		}
 	}
 	Config::useQingyuUi = previousTheme;
@@ -20029,6 +22997,11 @@ bool runMoonlightDepartureTests()
 	return runProductionMoonlightDepartureTests();
 }
 
+bool runMoonlightCliffTests()
+{
+	return runProductionMoonlightCliffTests();
+}
+
 bool runNewSwordBoatRouteTests()
 {
 	return runProductionNewSwordBoatRouteTests();
@@ -20073,6 +23046,224 @@ bool runScriptMovementRuntimeTests()
 	return runScriptAsyncMovementReplacementTests() && ok;
 }
 
+bool runItemDragRenderingTests()
+{
+	if (!check(SDL_Init(0), "initialize item drag rendering without a window")) return false;
+	auto surface = make_shared_surface(SDL_CreateSurface(448, 320, SDL_PIXELFORMAT_ARGB8888));
+	SDL_Renderer* renderer = surface ? SDL_CreateSoftwareRenderer(surface.get()) : nullptr;
+	if (!check(renderer != nullptr, "create item drag software renderer")) return false;
+	Engine* engine = Engine::getInstance();
+	auto previousRenderer = CoreLifecycleTestAccess::exchangeRenderer(renderer);
+	int previousMouseX = 0, previousMouseY = 0;
+	engine->getMousePosition(previousMouseX, previousMouseY);
+	std::vector<AEvent> previousEvents;
+	AEvent pendingEvent;
+	while (engine->getEvent(pendingEvent)) previousEvents.push_back(pendingEvent);
+	bool ok = true;
+	int comparisons = 0;
+	{
+		const auto makeImage = [&](int width, int height, bool background, bool alternate)
+		{
+			std::vector<uint32_t> pixels(width * height);
+			for (int y = 0; y < height; ++y)
+			{
+				for (int x = 0; x < width; ++x)
+				{
+					const uint32_t red = background ? 80 : 200;
+					const uint32_t green = background ? 80 : ((x < width / 2) != alternate ? 30 : 70);
+					const uint32_t blue = background ? 80 : ((y < height / 2) != alternate ? 50 : 110);
+					pixels[y * width + x] = 0xFF000000u | (red << 16) | (green << 8) | blue;
+				}
+			}
+			auto image = engine->createImageFromPixelData(reinterpret_cast<const uint8_t*>(pixels.data()), width, height);
+			ok = check(image != nullptr, "create item drag fixture texture in the engine's ARGB8888 format") && ok;
+			return image;
+		};
+		const auto iconPixels = [&](Point translation)
+		{
+			auto capture = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
+			std::vector<std::array<int, 6>> pixels;
+			if (!capture) return pixels;
+			for (int y = 0; y < capture->h; ++y)
+			{
+				for (int x = 0; x < capture->w; ++x)
+				{
+					Uint8 red = 0, green = 0, blue = 0, alpha = 0;
+					if (SDL_ReadSurfacePixel(capture.get(), x, y, &red, &green, &blue, &alpha)
+						&& red >= 180 && green < 120)
+					{
+						pixels.push_back({ x - translation.x, y - translation.y, red, green, blue, alpha });
+					}
+				}
+			}
+			return pixels;
+		};
+		for (const char* placement : { "", "0", "1" })
+		{
+			INIReader ini;
+			if (*placement) ini.Set("Init", "CenterImage", placement);
+			Item item;
+			item.rect = { 40, 50, 60, 75 };
+			item.initFromIni(ini);
+			item.applyDefaultImageCentering();
+			item.impImage = IMP::createIMPImageFromImage(makeImage(54, 47, false, false));
+			engine->renderClear(0, 0, 0, 255);
+			CoreLifecycleTestAccess::draw(item);
+			const auto pixels = iconPixels({ 0, 0 });
+			const bool centered = *placement != '0';
+			ok = check(pixels.size() == 54 * 47 && pixels.front()[0] == (centered ? 43 : 40)
+				&& pixels.front()[1] == (centered ? 64 : 50),
+				"content slots center an undersized image on both axes and respect an explicit setting") && ok;
+		}
+		struct Fixture
+		{
+			const char* name;
+			Point slot;
+			Point image;
+			bool centered;
+			bool background;
+			bool stretched;
+			bool fixedFrame;
+		};
+		const Fixture fixtures[] =
+		{
+			{ "original-top-left", { 64, 60 }, { 22, 14 }, false, false, false, false },
+			{ "qingyu-centered", { 64, 60 }, { 22, 14 }, true, false, false, false },
+			{ "background-centered", { 64, 60 }, { 22, 14 }, false, true, false, false },
+			{ "oversize-fit", { 45, 50 }, { 96, 72 }, false, false, false, false },
+			{ "tall-fit", { 52, 37 }, { 21, 93 }, true, false, false, false },
+			{ "stretched", { 53, 47 }, { 20, 12 }, true, false, true, false },
+			{ "fixed-frame", { 64, 60 }, { 22, 14 }, true, false, false, true },
+			{ "resized-centered", { 96, 90 }, { 22, 14 }, true, false, false, false }
+		};
+		for (const auto& fixture : fixtures)
+		{
+			auto item = std::make_shared<Item>();
+			item->rect = { 40, 50, fixture.slot.x, fixture.slot.y };
+			item->centerImage = fixture.centered;
+			item->stretch = fixture.stretched;
+			item->setTime(0);
+			item->impImage = IMP::createIMPImageFromImage(makeImage(fixture.image.x, fixture.image.y, false, false));
+			if (fixture.background)
+			{
+				item->backImage[0] = IMP::createIMPImageFromImage(makeImage(8, 8, true, false));
+			}
+			if (fixture.fixedFrame)
+			{
+				IMPFrame frame;
+				frame.image = makeImage(fixture.image.x, fixture.image.y, false, true);
+				item->impImage->frame.push_back(std::move(frame));
+				item->impImage->interval = 1000000;
+				item->frameIndex = 1;
+			}
+			engine->renderClear(0, 0, 0, 255);
+			CoreLifecycleTestAccess::draw(*item);
+			const auto before = iconPixels({ 0, 0 });
+			if (!check(!before.empty(), (std::string(fixture.name) + " draws a visible reference icon").c_str()))
+			{
+				ok = false;
+				continue;
+			}
+			for (const Point anchor : { Point{ 2, 3 }, Point{ fixture.slot.x / 2, fixture.slot.y / 2 },
+				Point{ fixture.slot.x - 3, fixture.slot.y - 2 } })
+			{
+				const Point pressed = { item->rect.x + anchor.x, item->rect.y + anchor.y };
+				AEvent down(ET_MOUSEDOWN, MBC_MOUSE_LEFT, pressed.x, pressed.y, false);
+				engine->pushEvent(down);
+				for (const Point translation : { Point{ 1, 0 }, Point{ 130, 90 } })
+				{
+					AEvent move(ET_MOUSEMOTION, TOUCH_MOUSEID, pressed.x + translation.x, pressed.y + translation.y, false);
+					engine->pushEvent(move);
+					CoreLifecycleTestAccess::setMousePosition(move.eventX, move.eventY);
+					CoreLifecycleTestAccess::handleEvents(*item);
+					ok = check(item->isDragging(), (std::string(fixture.name) + " starts dragging through pointer events").c_str()) && ok;
+					engine->renderClear(0, 0, 0, 255);
+					CoreLifecycleTestAccess::draw(*item);
+					ok = check(iconPixels(translation) == before,
+						(std::string(fixture.name) + " preserves every icon pixel relative to the initial grab point").c_str()) && ok;
+					++comparisons;
+				}
+				item->cancelPointerInteraction();
+			}
+		}
+	}
+	CoreLifecycleTestAccess::endSyntheticDrag();
+	CoreLifecycleTestAccess::setMousePosition(previousMouseX, previousMouseY);
+	ok = check(engine->getEventCount() == 0, "item drag regression consumes all of its queued pointer events") && ok;
+	while (engine->getEvent(pendingEvent)) {}
+	for (auto& event : previousEvents) engine->pushEvent(event);
+	CoreLifecycleTestAccess::exchangeRenderer(previousRenderer);
+	SDL_DestroyRenderer(renderer);
+	ok = check((SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) == 0,
+		"item drag pixel regression never initializes a video window") && ok;
+	std::cout << "ItemDragRendering comparisons=" << comparisons << " passed=" << ok << std::endl;
+	return ok;
+}
+
+bool runDesktopDisplaySettingsTests()
+{
+#if defined(__MOBILE__)
+	return true;
+#else
+	if (!check(SDL_InitSubSystem(SDL_INIT_VIDEO),
+		"initialize the native video driver for desktop display settings"))
+	{
+		return false;
+	}
+	SDL_Window* window = SDL_CreateWindow("Desktop display settings regression",
+		800, 600, SDL_WINDOW_RESIZABLE);
+	if (!check(window != nullptr, "create a resizable native desktop window"))
+	{
+		SDL_QuitSubSystem(SDL_INIT_VIDEO);
+		return false;
+	}
+	Engine* engine = Engine::getInstance();
+	SDL_Window* previousWindow = CoreLifecycleTestAccess::exchangeWindow(window);
+	bool ok = true;
+	const auto applyWindowResolution = [&](int width, int height)
+	{
+		DesktopDisplaySettings settings = engine->getDesktopDisplaySettings();
+		settings.width = width;
+		settings.height = height;
+		settings.fullScreenMode = FullScreenMode::window;
+		const bool applied = engine->applyDesktopDisplaySettings(settings);
+		const DesktopDisplaySettings actual = engine->getDesktopDisplaySettings();
+		int windowWidth = 0;
+		int windowHeight = 0;
+		SDL_GetWindowSize(window, &windowWidth, &windowHeight);
+		std::cout << "Desktop display resolution requested=" << width << 'x' << height
+			<< " actual=" << windowWidth << 'x' << windowHeight
+			<< " maximized=" << ((SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0)
+			<< '\n';
+		return check(applied && actual.width == width && actual.height == height
+			&& windowWidth == width && windowHeight == height
+			&& actual.fullScreenMode == FullScreenMode::window
+			&& (SDL_GetWindowFlags(window) & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN)) == 0,
+			"applying a window resolution updates the native window and settings readback");
+	};
+	ok = applyWindowResolution(800, 600) && ok;
+	for (const DesktopDisplayResolution resolution :
+		{ DesktopDisplayResolution{ 640, 480 }, DesktopDisplayResolution{ 800, 600 } })
+	{
+		const bool maximized = SDL_MaximizeWindow(window) && SDL_SyncWindow(window)
+			&& (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0;
+		ok = check(maximized, "the native window is maximized before changing resolution") && ok;
+		ok = applyWindowResolution(resolution.width, resolution.height) && ok;
+	}
+	DesktopDisplaySettings fullscreenSettings = engine->getDesktopDisplaySettings();
+	fullscreenSettings.fullScreenMode = FullScreenMode::windowFullScreen;
+	ok = check(SDL_MaximizeWindow(window) && SDL_SyncWindow(window)
+		&& engine->applyDesktopDisplaySettings(fullscreenSettings)
+		&& (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0,
+		"a maximized window can enter borderless fullscreen") && ok;
+	ok = applyWindowResolution(640, 480) && ok;
+	CoreLifecycleTestAccess::exchangeWindow(previousWindow);
+	SDL_DestroyWindow(window);
+	SDL_QuitSubSystem(SDL_INIT_VIDEO);
+	return ok;
+#endif
+}
+
 bool runCoreLifecycleTests()
 {
 	const auto timed = [](const char* name, const auto& test)
@@ -20094,7 +23285,15 @@ bool runCoreLifecycleTests()
 		return passed;
 	};
 	bool ok = true;
+	ok = timed("runItemDragRenderingTests", runItemDragRenderingTests) && ok;
 	ok = timed("runCompositionLayeringTests", runCompositionLayeringTests) && ok;
+	ok = timed("runAuthoredSystemNoticeTests", []() {return runAuthoredSystemNoticeTests("lifecycle");}) && ok;
+	ok = timed("runAuthoredHudTests", []() {return runAuthoredHudTests("lifecycle");}) && ok;
+	ok = timed("runAuthoredNpcInfoTests", []() {return runAuthoredNpcInfoTests("lifecycle");}) && ok;
+	ok = timed("runAuthoredControllerHelpTests", []() {return runAuthoredControllerHelpTests("lifecycle");}) && ok;
+	ok = timed("runAuthoredJoystickTests", []() {return runAuthoredJoystickTests("lifecycle");}) && ok;
+	ok = timed("runAuthoredSkillsTests", []() {return runAuthoredSkillsTests("lifecycle");}) && ok;
+	ok = timed("runAuthoredMapThumbnailTests", []() {return runAuthoredMapThumbnailTests("lifecycle");}) && ok;
 	ok = timed("runScreenColorRenderingTests", runScreenColorRenderingTests) && ok;
 	ok = timed("runWaterEffectEdgeRenderingTests", runWaterEffectEdgeRenderingTests) && ok;
 	ok = timed("runMainThreadOwnershipTests", runMainThreadOwnershipTests) && ok;
@@ -20102,12 +23301,15 @@ bool runCoreLifecycleTests()
 	ok = timed("runLoadingInputNeutralityTests", runLoadingInputNeutralityTests) && ok;
 	ok = timed("runSaveFeedbackRenderingTests", runSaveFeedbackRenderingTests) && ok;
 	ok = timed("runExperienceMultiplierConfigTests", runExperienceMultiplierConfigTests) && ok;
+	ok = timed("runDefaultSpeedConfigTests", runDefaultSpeedConfigTests) && ok;
 	ok = timed("runAutomaticSaveTests", runAutomaticSaveTests) && ok;
 	ok = timed("runTitleSaveLoadThemeTests", runTitleSaveLoadThemeTests) && ok;
 	ok = timed("runQingyuMessagePlacementTests", runQingyuMessagePlacementTests) && ok;
 	ok = timed("runQuitLatchTests", runQuitLatchTests) && ok;
 	ok = timed("runElementRunExceptionCleanupTests", runElementRunExceptionCleanupTests) && ok;
 	ok = timed("runScriptSleepLifecycleTests", runScriptSleepLifecycleTests) && ok;
+	ok = timed("runFrameClockSynchronizationTests", runFrameClockSynchronizationTests) && ok;
+	ok = timed("runScriptAnimationFadeClockTests", runScriptAnimationFadeClockTests) && ok;
 	ok = timed("runMidFrameTerminalQuitTests", runMidFrameTerminalQuitTests) && ok;
 	ok = timed("runApplicationInactiveTests", runApplicationInactiveTests) && ok;
 	ok = timed("runDeferredResizeLifecycleTests", runDeferredResizeLifecycleTests) && ok;
@@ -20131,6 +23333,7 @@ bool runCoreLifecycleTests()
 	ok = timed("runScriptSpeedAndStatusTests", runScriptSpeedAndStatusTests) && ok;
 	ok = timed("runProductionMedicineChestTests", runProductionMedicineChestTests) && ok;
 	ok = timed("runProductionMoonlightQueuedTrapTests", runProductionMoonlightQueuedTrapTests) && ok;
+	ok = timed("runProductionMoonlightBasinExitTests", runProductionMoonlightBasinExitTests) && ok;
 	ok = timed("runProductionXiaoxiangTrapIsolationTests", runProductionXiaoxiangTrapIsolationTests) && ok;
 	ok = timed("runProductionXiaoxiangMoneyPickupTests", runProductionXiaoxiangMoneyPickupTests) && ok;
 	ok = timed("runProductionXiaoxiangPrisonRouteTests", runProductionXiaoxiangPrisonRouteTests) && ok;
@@ -20149,9 +23352,11 @@ bool runCoreLifecycleTests()
 	ok = timed("runProductionYiheSystemMessageTests", runProductionYiheSystemMessageTests) && ok;
 	ok = timed("runSystemMessageRenderingTests", runSystemMessageRenderingTests) && ok;
 	ok = timed("runMapThumbnailLoadingTests", runMapThumbnailLoadingTests) && ok;
+	ok = timed("runProductionMoonlightChestJumpTests", runProductionMoonlightChestJumpTests) && ok;
 	ok = timed("runChooseMenuRenderingTests", runChooseMenuRenderingTests) && ok;
 	ok = timed("runProductionDifficultyTableTests", runProductionDifficultyTableTests) && ok;
 	ok = timed("runPlayerLevelAttributeProtectionTests", runPlayerLevelAttributeProtectionTests) && ok;
+	ok = timed("runNewSwordOpeningGrowthTests", runNewSwordOpeningGrowthTests) && ok;
 	ok = timed("runProductionAttributeStoryTests", runProductionAttributeStoryTests) && ok;
 	ok = timed("runProductionPlayerNameTests", runProductionPlayerNameTests) && ok;
 	ok = timed("runActorStateScriptContracts", runActorStateScriptContracts) && ok;

@@ -620,6 +620,55 @@ void testIncrementalChainPlanning()
 		"a legacy-only receipt does not claim that earlier chain packages were"
 		" installed");
 
+	Catalog cumulativeCatalog = catalog;
+	auto& cumulativePackage = cumulativeCatalog.resourcePackages.at("chain");
+	cumulativePackage.incrementalChain.erase(
+		cumulativePackage.incrementalChain.begin());
+	InstalledResourceArtifactMap imported = {
+		{ "CHAIN", { "11111111", "BBBBBBBB", true } }
+	};
+	plan = planResourceDownload(cumulativeCatalog, "CHAIN", "2.0.0", imported);
+	expect(plan.succeeded() && plan.downloadOrder.empty() &&
+		plan.totalDownloadBytes == 0,
+		"an offline cumulative import needs no download when its full and only"
+		" incremental receipts match, even without a chain receipt");
+
+	plan = planResourceDownload(cumulativeCatalog, "CHAIN", "2.0.0", imported,
+		RequestedResourceDownloadMode::ForceFullPackage);
+	expect(plan.succeeded() && plan.downloadOrder.size() == 1 &&
+		plan.downloadOrder[0].artifactKind ==
+			ResourceDownloadPlan::ArtifactKind::FullAndIncremental &&
+		plan.downloadOrder[0].downloadSize == 120,
+		"a matching offline import still permits an explicit full reinstall");
+
+	imported["CHAIN"].fullArtifactCrc32 = "22222222";
+	plan = planResourceDownload(cumulativeCatalog, "CHAIN", "2.0.0", imported);
+	expect(plan.succeeded() && plan.downloadOrder.size() == 1 &&
+		plan.downloadOrder[0].artifactKind ==
+			ResourceDownloadPlan::ArtifactKind::FullAndIncremental &&
+		plan.downloadOrder[0].downloadSize == 120,
+		"an imported cumulative receipt cannot hide a changed full package");
+
+	imported["CHAIN"].fullArtifactCrc32 = "11111111";
+	for (const std::string receipt : { "", "aaaaaaaa" })
+	{
+		imported["CHAIN"].incrementalArtifactCrc32 = receipt;
+		plan = planResourceDownload(cumulativeCatalog, "CHAIN", "2.0.0", imported);
+		expect(plan.succeeded() && plan.downloadOrder.size() == 1 &&
+			plan.downloadOrder[0].artifactKind ==
+				ResourceDownloadPlan::ArtifactKind::Incremental &&
+			plan.downloadOrder[0].downloadSize == 20,
+			"a missing or older imported increment still downloads the cumulative package");
+	}
+	imported["CHAIN"].incrementalArtifactCrc32 = "bbbbbbbb";
+	imported["CHAIN"].incrementalChainCrc32s = { "aaaaaaaa" };
+	plan = planResourceDownload(cumulativeCatalog, "CHAIN", "2.0.0", imported);
+	expect(plan.succeeded() && plan.downloadOrder.size() == 1 &&
+		plan.downloadOrder[0].artifactKind ==
+			ResourceDownloadPlan::ArtifactKind::Incremental &&
+		plan.downloadOrder[0].downloadSize == 20,
+		"a conflicting explicit chain receipt is not replaced by an imported tail");
+
 	installed["CHAIN"].incrementalChainCrc32s = { "aaaaaaaa" };
 	plan = planResourceDownload(catalog, "CHAIN", "2.0.0", installed);
 	expect(plan.succeeded() && plan.downloadOrder.size() == 1 &&
@@ -733,6 +782,59 @@ void testInstallDirectory()
 		expect(!result.succeeded(), std::string("unsafe install directory rejected: ") + name);
 	}
 }
+
+void testMultipleResourceReleases()
+{
+	using namespace OnlineUpdate;
+	const std::string releases =
+		"[Release.mods-extra]\n"
+		"ArtifactBaseUrls=https://cnb.cool/owner/repo/-/releases/mods-extra/download/,"
+		"https://gitee.com/owner/repo/releases/download/mods-extra/,"
+		"https://github.com/owner/repo/releases/download/mods-extra/\n";
+	const auto definition = [](const std::string& release, const std::string& minimum)
+	{
+		return "[Catalog]\nSchemaVersion=1\n"
+			"[Resource.BASE]\nVersion=1.0.0\nMinimumEngineVersion=1.2.2\n"
+			"Artifact=base.zip\nSize=10\nCrc32=11111111\n"
+			"[Resource.MOD]\nVersion=1.0.0\nMinimumEngineVersion=" + minimum
+			+ "\nRelease=" + release + "\nArtifact=mod.zip\nSize=20\nCrc32=22222222\n"
+			"IncrementalArtifact=mod-incremental.zip\nIncrementalSize=5\n"
+			"IncrementalCrc32=33333333\nDependencies=BASE\n";
+	};
+	const auto parsed = parseCatalog(definition("MoDs-ExTrA", "1.2.3") + releases);
+	expect(parsed.succeeded() && parsed.catalog.releaseBaseUrls.at("mods-extra").size() == 3
+		&& parsed.catalog.resourcePackages.at("mod").releaseId == "mods-extra"
+		&& parsed.catalog.resourcePackages.at("base").releaseId.empty(),
+		"one catalog resolves a case-insensitive resource Release and keeps legacy artifacts local");
+	const auto plan = planResourceDownload(parsed.catalog, "MOD", "1.2.3");
+	expect(plan.succeeded() && plan.downloadOrder.size() == 2 && plan.totalDownloadBytes == 35,
+		"cross-release dependencies and the sole cumulative increment share one download plan");
+	expect(planResourceDownload(parsed.catalog, "MOD", "1.2.2").status == ResourcePlanStatus::RequiresNewerEngine
+		&& planResourceDownload(parsed.catalog, "BASE", "1.2.2").succeeded(),
+		"older clients can still use primary resources and must upgrade before routed resources");
+	expect(!parseCatalog(definition("missing", "1.2.3") + releases).succeeded(),
+		"an unknown Release cannot silently fall back to the primary release");
+	expect(!parseCatalog(definition("mods-extra", "1.2.2") + releases).succeeded(),
+		"routed resources declare at least the first multi-release client version");
+	expect(!parseCatalog(definition("mods-extra", "1.2.3") + releases + releases).succeeded(),
+		"duplicate release identifiers are rejected");
+	for (const std::string id : {"../escape", "nested/group", "nested\\group", ".", "..", "NUL", ".git"})
+	{
+		expect(!parseCatalog(definition(id, "1.2.3") + "[Release." + id
+			+ "]\nArtifactBaseUrls=https://example.com/releases/\n").succeeded(),
+			"release identifiers are safe local staging directory names: " + id);
+	}
+	for (const std::string base : {"http://example.com/releases/", "https://user@example.com/releases/",
+		"https://example.com/releases/?token=x", "https://example.com/releases/#fragment", "https://example.com/no-slash"})
+	{
+		expect(!parseCatalog(definition("mods-extra", "1.2.3")
+			+ "[Release.mods-extra]\nArtifactBaseUrls=" + base + "\n").succeeded(),
+			"release download bases require plain HTTPS directory URLs: " + base);
+	}
+	const auto legacy = parseCatalog(validCatalog());
+	expect(legacy.succeeded() && legacy.catalog.releaseBaseUrls.empty(),
+		"existing Schema 1 catalogs keep their original download addressing");
+}
 }
 
 int main()
@@ -747,6 +849,7 @@ int main()
 	testProgramUpdateCheck();
 	testArtifactHashing();
 	testInstallDirectory();
+	testMultipleResourceReleases();
 	if (failureCount != 0)
 	{
 		std::cerr << failureCount << " online update test(s) failed"

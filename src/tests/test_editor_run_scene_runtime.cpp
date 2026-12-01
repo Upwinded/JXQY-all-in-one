@@ -873,6 +873,9 @@ bool runProductionSuccessTest(
 		"production editor-run applicator succeeds with valid pinned targets: " +
 			result.diagnosticCode + " " + result.message);
 	ok = check(
+		gameManager.weather != nullptr && gameManager.weather->lum == 255,
+		"editor-run initializes the world lighting from the default full-brightness scene") && ok;
+	ok = check(
 		gameManager.player != nullptr &&
 			EditorRunSceneRuntimeTestAccess::
 				characterIndex(gameManager) == 0 &&

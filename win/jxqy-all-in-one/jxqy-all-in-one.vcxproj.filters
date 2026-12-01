@@ -277,6 +277,9 @@
     <ClCompile Include="..\..\src\Game\Data\Map.cpp">
       <Filter>Src\Game\Data</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\src\Game\Data\MapSpatialIndex.cpp">
+      <Filter>Src\Game\Data</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\src\Game\Data\Memo.cpp">
       <Filter>Src\Game\Data</Filter>
     </ClCompile>
@@ -379,6 +382,9 @@
     <ClCompile Include="..\..\src\Game\Menu\Option.cpp">
       <Filter>Src\Game\Menu</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\src\Game\Menu\OptionMoreSettings.cpp">
+      <Filter>Src\Game\Menu</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\src\Game\Menu\PracticeMenu.cpp">
       <Filter>Src\Game\Menu</Filter>
     </ClCompile>
@@ -386,6 +392,9 @@
       <Filter>Src\Game\Menu</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\Game\Menu\SkillsPanel.cpp">
+      <Filter>Src\Game\Menu</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\Game\Menu\TouchLayout.cpp">
       <Filter>Src\Game\Menu</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\Game\Menu\SlotGridController.cpp">
@@ -964,6 +973,12 @@
       <Filter>Src\Game\Data</Filter>
     </ClInclude>
     <ClInclude Include="..\..\src\Game\Data\Map.h">
+      <Filter>Src\Game\Data</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\Game\Data\MapSpatialIndex.h">
+      <Filter>Src\Game\Data</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\Game\Data\SpatialOccupancy.h">
       <Filter>Src\Game\Data</Filter>
     </ClInclude>
     <ClInclude Include="..\..\src\Game\Data\Memo.h">

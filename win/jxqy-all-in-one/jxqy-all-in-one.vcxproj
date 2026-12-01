@@ -286,6 +286,7 @@ if exist "$(VCToolsRedistDir)$(SdlRuntimeArchDir)\Microsoft.VC145.CRT\vcruntime1
     <ClCompile Include="..\..\src\Game\Data\MagicRegionFile.cpp" />
     <ClCompile Include="..\..\src\Game\Data\MagicTransport.cpp" />
     <ClCompile Include="..\..\src\Game\Data\Map.cpp" />
+    <ClCompile Include="..\..\src\Game\Data\MapSpatialIndex.cpp" />
     <ClCompile Include="..\..\src\Game\Data\MediaPathResolver.cpp" />
     <ClCompile Include="..\..\src\Game\Data\WaterEffect.cpp" />
     <ClCompile Include="..\..\src\Game\Data\Memo.cpp" />
@@ -350,11 +351,13 @@ if exist "$(VCToolsRedistDir)$(SdlRuntimeArchDir)\Microsoft.VC145.CRT\vcruntime1
     <ClCompile Include="..\..\src\Game\Menu\MsgBox.cpp" />
     <ClCompile Include="..\..\src\Game\Menu\NpcInfoPanel.cpp" />
     <ClCompile Include="..\..\src\Game\Menu\Option.cpp" />
+    <ClCompile Include="..\..\src\Game\Menu\OptionMoreSettings.cpp" />
     <ClCompile Include="..\..\src\Game\Menu\PartnerEquipMenu.cpp" />
     <ClCompile Include="..\..\src\Game\Menu\PartnerHeadMenu.cpp" />
     <ClCompile Include="..\..\src\Game\Menu\PracticeMenu.cpp" />
     <ClCompile Include="..\..\src\Game\Menu\SaveLoad.cpp" />
     <ClCompile Include="..\..\src\Game\Menu\SkillsPanel.cpp" />
+    <ClCompile Include="..\..\src\Game\Menu\TouchLayout.cpp" />
     <ClCompile Include="..\..\src\Game\Menu\SlotGridController.cpp" />
     <ClCompile Include="..\..\src\Game\Menu\StateMenu.cpp" />
     <ClCompile Include="..\..\src\Game\Menu\System.cpp" />
@@ -509,6 +512,8 @@ if exist "$(VCToolsRedistDir)$(SdlRuntimeArchDir)\Microsoft.VC145.CRT\vcruntime1
     <ClInclude Include="..\..\src\Game\Data\Magic.h" />
     <ClInclude Include="..\..\src\Game\Data\MagicManager.h" />
     <ClInclude Include="..\..\src\Game\Data\Map.h" />
+    <ClInclude Include="..\..\src\Game\Data\MapSpatialIndex.h" />
+    <ClInclude Include="..\..\src\Game\Data\SpatialOccupancy.h" />
     <ClInclude Include="..\..\src\Game\Data\NPCAction\NPCActionBase.h" />
     <ClInclude Include="..\..\src\Game\Data\NPCAction\NPCActionStand.h" />
     <ClInclude Include="..\..\src\Game\Data\NPCAction\NPCActionWalk.h" />
@@ -659,6 +664,9 @@ if exist "$(VCToolsRedistDir)$(SdlRuntimeArchDir)\Microsoft.VC145.CRT\vcruntime1
   <ItemGroup>
     <Image Include="..\..\assets\engine\config\logo.png" />
     <Image Include="jxqy.ico" />
+  </ItemGroup>
+  <ItemGroup>
+    <Manifest Include="..\long-path.manifest" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

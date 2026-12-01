@@ -79,5 +79,8 @@
   <ItemGroup>
     <ResourceCompile Include="jxqy-starter.rc" />
   </ItemGroup>
+  <ItemGroup>
+    <Manifest Include="..\long-path.manifest" />
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

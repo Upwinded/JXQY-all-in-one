@@ -112,8 +112,12 @@ int main()
         "projected speed derives horizontal jump speed from projected length and duration") && ok;
     ok = checkNear(getProjectedFrameDistance(10.0f, 16.0f, 0.004f), 0.64f, 0.001f,
         "projected frame distance keeps speed and game speed conversion explicit") && ok;
-    ok = checkNear(getProjectedMagicFrameDistance(1.0f, 16.0f, 0.004f), 2.048f, 0.001f,
-        "projected magic frame distance keeps magic flying scale explicit") && ok;
+    ok = checkNear(getProjectedMagicFrameDistance(1.0f, 16.0f, 0.004f), 1.024f, 0.001f,
+        "projected magic frame distance has no blanket double-speed compensation") && ok;
+    ok = checkNear(getLegacyMovementFrameCount(1000.0f, SPEED_TIME_DEFAULT), 64.0f, 0.001f,
+        "legacy movement keeps the existing default time conversion") && ok;
+    ok = checkNear(getLegacyMovementFrameCount(1000.0f, SPEED_TIME_MAX), 96.0f, 0.001f,
+        "legacy movement keeps the existing maximum speed option") && ok;
     ok = checkNear(getProjectedMovementSpeedForDuration({ 32.0f, 16.0f }, 0.0f, 1.0f), 0.0f, 0.001f,
         "projected speed with zero duration does not move") && ok;
     ok = checkNear(getProjectedMovementSpeedForDuration({ 32.0f, 16.0f }, 20.0f, 0.0f), 0.0f, 0.001f,

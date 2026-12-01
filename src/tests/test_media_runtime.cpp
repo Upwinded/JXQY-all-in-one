@@ -9,6 +9,12 @@
 #include "../Game/Data/ColorStyle.h"
 #include "../Game/Data/GameElement.h"
 #include "../Game/Data/MediaPathResolver.h"
+#include "../Game/Data/Effect.h"
+#include "../Game/Data/EffectManager.h"
+#include "../Game/Data/NPCManager.h"
+#include "../Game/Data/Player.h"
+#include "../Game/GameManager/GameManager.h"
+#include "../Resource/ResourceManager.h"
 #include "../Game/Script/ScriptAPI.h"
 #include "../Image/IMP.h"
 #include "../Image/PngImageEncoder.h"
@@ -16,8 +22,10 @@
 #include "TestTemporaryDirectory.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <climits>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
@@ -1075,9 +1083,108 @@ bool runMediaRuntimeTests()
 			"sound cache test initializes the SDL mixer") && ok;
 		if (mixerReady)
 		{
+			SDL_AudioSpec stereoSpec = {};
+			stereoSpec.format = SDL_AUDIO_F32;
+			stereoSpec.channels = 2;
+			stereoSpec.freq = 8000;
+			MIX_Mixer* positionalMixer = MIX_CreateMixer(&stereoSpec);
+			ok = check(positionalMixer != nullptr,
+				"positional audio test creates an offline stereo mixer") && ok;
+			if (positionalMixer != nullptr)
+			{
+				for (bool positional : { true, false })
+				{
+					std::array<float, 1024> inputSamples;
+					for (std::size_t index = 0; index < inputSamples.size(); ++index)
+					{
+						inputSamples[index] = !positional && index % 2 == 0 ? 0.125f : 0.25f;
+					}
+					AudioBuffer sourceAudio;
+					sourceAudio.positional = positional;
+					sourceAudio.audio = MIX_LoadRawAudio(positionalMixer,
+						inputSamples.data(), sizeof(inputSamples), &stereoSpec);
+					MIX_Track* track = MIX_CreateTrack(positionalMixer);
+					const bool trackReady = sourceAudio.audio != nullptr && track != nullptr &&
+						MIX_SetTrackAudio(track, sourceAudio.audio);
+					ok = check(trackReady,
+						"positional audio test attaches stereo PCM to a track") && ok;
+					if (trackReady)
+					{
+						auto channel = std::make_unique<Channel_t>();
+						channel->music = &sourceAudio;
+						channel->track = track;
+						channel->volume = 0.5f;
+						const _channel handle = audioEngineBase->registerAudioChannel(std::move(channel));
+						auto renderEnergy = [&](float x, float y)
+						{
+							engine->setMusicPosition(handle, x, y);
+							std::array<float, 256> outputSamples = {};
+							ok = check(MIX_PlayTrack(track, 0) &&
+								MIX_Generate(positionalMixer, outputSamples.data(),
+									static_cast<int>(sizeof(outputSamples))) == static_cast<int>(sizeof(outputSamples)),
+								"positional audio test renders actual stereo output") && ok;
+							std::array<double, 2> energy = {};
+							for (std::size_t index = 0; index < outputSamples.size(); ++index)
+							{
+								energy[index % 2] += outputSamples[index] * outputSamples[index];
+							}
+							return energy;
+						};
+						const auto centered = renderEnergy(0.0f, 0.0f);
+						const auto left = renderEnergy(-3.0f, 4.0f);
+						const auto right = renderEnergy(3.0f, 4.0f);
+						if (positional)
+						{
+							ok = check(std::abs(centered[0] - 0.5) < 0.0001 &&
+								std::abs(centered[1] - 0.5) < 0.0001,
+								"centered positional sound preserves its previous stereo level") && ok;
+							ok = check(left[0] > left[1] && right[1] > right[0] &&
+								std::abs(left[0] - right[1]) < 0.0001 &&
+								std::abs(left[1] - right[0]) < 0.0001,
+								"mirrored source positions pan the rendered sound to the correct speakers") && ok;
+							const auto forward = renderEnergy(0.0f, 5.0f);
+							ok = check(std::abs(forward[0] - forward[1]) < 0.0001 &&
+								std::abs(left[0] + left[1] - forward[0] - forward[1]) < 0.0001,
+								"panning preserves total power at the same distance") && ok;
+							const Sint64 playbackPosition = MIX_GetTrackPlaybackPosition(track);
+							engine->setMusicPosition(handle, -3.0f, 4.0f);
+							engine->setMusicVolume(handle, 0.25f);
+							ok = check(MIX_GetTrackPlaybackPosition(track) == playbackPosition,
+								"position and volume updates preserve playback progress") && ok;
+							const auto quieter = renderEnergy(-3.0f, 4.0f);
+							ok = check(std::abs(quieter[0] * 4.0 - left[0]) < 0.0001 &&
+								std::abs(quieter[1] * 4.0 - left[1]) < 0.0001,
+								"volume updates preserve positional stereo balance") && ok;
+							engine->setMusicVolume(handle, 0.0f);
+							const auto muted = renderEnergy(3.0f, 4.0f);
+							ok = check(muted[0] == 0.0 && muted[1] == 0.0,
+								"muted positional sounds are silent on both speakers") && ok;
+						}
+						else
+						{
+							ok = check(centered[0] > 0.0 && centered[1] > 0.0 &&
+								std::abs(centered[1] - centered[0] * 4.0) < 0.0001 &&
+								left == centered && right == centered,
+								"non-positional stereo music preserves its original channels at every position") && ok;
+						}
+						engine->stopMusic(handle);
+					}
+					else if (track != nullptr)
+					{
+						MIX_DestroyTrack(track);
+					}
+					if (sourceAudio.audio != nullptr)
+					{
+						MIX_DestroyAudio(sourceAudio.audio);
+					}
+				}
+				MIX_DestroyMixer(positionalMixer);
+			}
 			namespace fs = std::filesystem;
 			fs::path cacheTestRoot =
 				makeUniqueTestDirectory("jxqy-sound-cache-tests");
+			File::setPlatformStateParentForTests(cacheTestRoot.generic_string());
+			File::setSharedApplicationRootForTests((cacheTestRoot / "application").generic_string());
 			fs::path resourceRootA = cacheTestRoot / "resource-a";
 			fs::path resourceRootB = cacheTestRoot / "resource-b";
 			std::error_code cacheTestError;
@@ -1097,6 +1204,48 @@ bool runMediaRuntimeTests()
 			File::setActiveResourceRoot(resourceRootA.string());
 			File::setActiveSaveNamespace("sound-cache-a");
 			File::setResourceFallbackRoots({});
+			{
+				const float previousSoundVolume = engine->getSoundVolume();
+				engine->setSoundVolume(0.75f);
+				const auto checkScriptSound = [&](ScriptAPI& script, const char* description)
+				{
+					script.playSound("cached.wav");
+					{
+						std::lock_guard<std::recursive_mutex> locker(audioEngineBase->soundMutex);
+						const auto& sounds = audioEngineBase->soundList;
+						const auto* channel = sounds.empty() ? nullptr
+							: audioEngineBase->resolveAudioChannel(sounds.back().c);
+						ok = check(channel != nullptr && channel->track != nullptr &&
+							channel->music != nullptr && !channel->music->positional &&
+							MIX_GetTrackGain(channel->track) == 0.75f, description) && ok;
+					}
+					script.stopSound();
+					audioEngineBase->checkSoundRelease();
+				};
+				ScriptAPI unownedScript(nullptr);
+				checkScriptSound(unownedScript, "a script sound without a source uses the configured volume");
+
+				GameManager scriptGame;
+				scriptGame.camera->position = { 0, 0 };
+				scriptGame.scriptType = stNPCDeath;
+				scriptGame.scriptNPC = std::make_shared<NPC>();
+				scriptGame.scriptNPC->setPosition({ 300, 300 }, false);
+				checkScriptSound(scriptGame.scriptAPI, "a distant NPC death script sound is non-positional");
+				ok = check(scriptGame.lastScriptSoundSourceType == 1 &&
+					scriptGame.lastScriptSoundHasPosition == 0 &&
+					scriptGame.lastScriptSoundMapX == 300,
+					"the NPC script source is still available for diagnostics") && ok;
+
+				scriptGame.scriptType = stObject;
+				scriptGame.scriptObj = std::make_shared<Object>();
+				scriptGame.scriptObj->position = { 200, 250 };
+				checkScriptSound(scriptGame.scriptAPI, "a distant object script sound is non-positional");
+				ok = check(scriptGame.lastScriptSoundSourceType == 2 &&
+					scriptGame.lastScriptSoundHasPosition == 0 &&
+					scriptGame.lastScriptSoundMapY == 250,
+					"the object script source is still available for diagnostics") && ok;
+				engine->setSoundVolume(previousSoundVolume);
+			}
 			audioEngineBase->clearSoundCache();
 			engine->cachedSoundDecodeCountForTests = 0;
 			mediaAssetResolutionCountForTests = 0;
@@ -1199,6 +1348,337 @@ bool runMediaRuntimeTests()
 			engine->stopMusic(switchedResourceHandle);
 			audioEngineBase->clearSoundCache();
 
+			const float previousSoundVolume = engine->getSoundVolume();
+			const auto magicWave = makeTestPcmWave(80000);
+			for (const auto& resourceRoot : { resourceRootA, resourceRootB })
+			{
+				for (const char* name : { "magic.wav", "impact.wav" })
+				{
+					std::ofstream output(resourceRoot / "sound" / name, std::ios::binary);
+					output.write(reinterpret_cast<const char*>(magicWave.data()),
+						static_cast<std::streamsize>(magicWave.size()));
+				}
+			}
+			auto clearTestSounds = [&]()
+			{
+				engine->stopAllSounds();
+				audioEngineBase->checkSoundRelease();
+			};
+			engine->setSoundVolume(1.0f);
+			_channel magicSoundA = engine->playMagicSoundFile("magic.wav", 3.0f, 4.0f);
+			_channel magicSoundB = engine->playMagicSoundFile("sound\\magic.wav", 0.0f, 0.0f);
+			_channel magicSoundC = engine->playMagicSoundFile("sound/magic.wav", 0.0f, 0.0f);
+			for (_channel handle : { magicSoundA, magicSoundB, magicSoundC })
+			{
+				engine->pauseMusic(handle);
+			}
+			const auto decodeCountBeforeLimit = engine->cachedSoundDecodeCountForTests;
+			ok = check(magicSoundA != nullptr && magicSoundB != nullptr && magicSoundC != nullptr
+				&& engine->playMagicSoundFile("SOUND/MAGIC.WAV", 0.0f, 0.0f) == nullptr
+				&& engine->cachedSoundDecodeCountForTests == decodeCountBeforeLimit,
+				"three paused magic sounds reserve their slots and reject an alias before decoding") && ok;
+			_channel otherMagicSound = engine->playMagicSoundFile("impact.wav", 0.0f, 0.0f);
+			_channel ordinarySound = engine->playCachedSoundFile("magic.wav", 0.0f, 0.0f, 0.25f);
+			ok = check(otherMagicSound != nullptr && ordinarySound != nullptr,
+				"different magic sounds and ordinary cached sounds remain independent of the limit") && ok;
+			for (float volume : { 0.5f, 0.0f, 1.0f })
+			{
+				engine->setSoundVolume(volume);
+				auto* pausedChannel = audioEngineBase->resolveAudioChannel(magicSoundA);
+				auto* unmarkedChannel = audioEngineBase->resolveAudioChannel(ordinarySound);
+				ok = check(pausedChannel != nullptr && pausedChannel->volume == volume
+					&& std::abs(MIX_GetTrackGain(pausedChannel->track)
+						- volume * 0.5f / std::sqrt(26.0f)) < 0.0001f
+					&& unmarkedChannel != nullptr && unmarkedChannel->volume == 0.25f,
+					"master sound volume updates paused magic tracks with unchanged distance rolloff") && ok;
+			}
+			engine->stopMusic(magicSoundB);
+			_channel replacementMagicSound = engine->playMagicSoundFile("magic.wav", 0.0f, 0.0f);
+			ok = check(replacementMagicSound != nullptr && !engine->getMusicPlaying(magicSoundB),
+				"stopping one sound immediately frees its quota without reviving its old handle") && ok;
+			if (auto* finishedChannel = audioEngineBase->resolveAudioChannel(magicSoundA))
+			{
+				MIX_StopTrack(finishedChannel->track, 0);
+			}
+			ok = check(engine->playMagicSoundFile("magic.wav", 0.0f, 0.0f) != nullptr
+				&& !engine->getMusicPlaying(magicSoundA),
+				"a finished mixer track frees its quota before the next engine frame") && ok;
+			File::setActiveResourceRoot(resourceRootA.string());
+			File::setActiveSaveNamespace("sound-cache-a");
+			ok = check(engine->playMagicSoundFile("magic.wav", 0.0f, 0.0f) != nullptr
+				&& !engine->getMusicPlaying(magicSoundC),
+				"a new resource scope has its own quota and releases old cached playback") && ok;
+			clearTestSounds();
+			File::setActiveResourceRoot(resourceRootB.string());
+			File::setActiveSaveNamespace("sound-cache-b");
+			const auto channelCountBeforeMissingSound = countActiveAudioChannels();
+			ok = check(engine->playMagicSoundFile("missing.wav", 0.0f, 0.0f) == nullptr
+				&& countActiveAudioChannels() == channelCountBeforeMissingSound,
+				"a missing magic sound consumes no playback quota") && ok;
+
+			{
+				const std::string previousCollectionRoot = File::getAssetsCollectionRoot();
+				fs::create_directories(resourceRootB / "ini/magic", cacheTestError);
+				std::ofstream(resourceRootB / "game_profile.ini", std::ios::binary)
+					<< "[Game]\nId=MAGIC_SOUND_TEST\nType=1\n"
+					<< "[LevelUp]\nEffectMode=Replace\nMaleEffect=level-up.ini\n"
+					<< "FemaleEffect=level-up.ini\nMessage=\n";
+				std::ofstream(resourceRootB / "ini/magic/level-up.ini", std::ios::binary)
+					<< "[Init]\nMoveKind=13\nWaitFrame=4\nFlyingSound=magic.wav\n";
+				auto& resources = ResourceManager::instance();
+				const bool profileReady = resources.initialize(resourceRootB.string())
+					&& resources.setActiveResourcePackById("MAGIC_SOUND_TEST");
+				ok = check(profileReady, "activate an isolated profile with a delayed level-up sound") && ok;
+				if (profileReady)
+				{
+					GameManager gameManager;
+					{
+						clearTestSounds();
+						auto& objects = *gameManager.objectManager;
+						gameManager.camera->position = { 20, 20 };
+						gameManager.camera->offset = { 0.0f, 0.0f };
+						auto addSoundObject = [&](const std::string& fileName, int kind, int x)
+						{
+							auto object = std::make_shared<Object>();
+							object->wavFile = fileName;
+							object->position = { x, 20 };
+							object->setKind(kind);
+							object->randSoundTime = 0;
+							object->setTime(SOUND_RAND_INTERVAL + 1);
+							objects.objectList.push_back(object);
+							objects.addChild(object);
+							return object;
+						};
+						auto left = addSoundObject("magic.wav", okSound, 19);
+						auto right = addSoundObject("SOUND\\MAGIC.WAV", okSound, 21);
+						auto intermittent = addSoundObject("magic.wav", okRndSound, 20);
+						objects.onUpdate();
+						const _channel waveVoice = left->channel;
+						ok = check(waveVoice != nullptr && countActiveAudioChannels() == 1 &&
+							right->channel == nullptr && intermittent->channel == nullptr,
+							"same-WAV loop and intermittent objects share one playing voice") && ok;
+						engine->pauseMusic(waveVoice);
+						auto* waveChannel = audioEngineBase->resolveAudioChannel(waveVoice);
+						const Sint64 playbackPosition = waveChannel != nullptr
+							? MIX_GetTrackPlaybackPosition(waveChannel->track) : -1;
+						const auto resolutionsBeforeUpdates = mediaAssetResolutionCountForTests.load();
+						gameManager.camera->position = { 21, 20 };
+						for (int repeat = 0; repeat < 5; ++repeat)
+						{
+							objects.onUpdate();
+						}
+						ok = check(waveChannel != nullptr && left->channel == waveVoice &&
+							waveChannel->positionX == 0.0f && waveChannel->positionY == 0.0f &&
+							MIX_GetTrackPlaybackPosition(waveChannel->track) == playbackPosition &&
+							countActiveAudioChannels() == 1 &&
+							mediaAssetResolutionCountForTests == resolutionsBeforeUpdates,
+							"OBJ sound follows the nearest emitter without replaying or resolving files") && ok;
+						const float previousVolume = engine->getSoundVolume();
+						gameManager.camera->position = { 500, 500 };
+						engine->setSoundVolume(0.0f);
+						objects.onUpdate();
+						ok = check(waveChannel != nullptr && waveChannel->volume == 0.0f &&
+							waveChannel->positionX == SOUND_FAREST &&
+							waveChannel->positionY == SOUND_FAREST,
+							"offscreen OBJ sound preserves its voice and responds to mute") && ok;
+						engine->setSoundVolume(previousVolume);
+						gameManager.camera->position = { 20, 20 };
+						auto differentSound = addSoundObject("impact.wav", okSound, 20);
+						objects.onUpdate();
+						ok = check(countActiveAudioChannels() == 2,
+							"different OBJ sound files remain independently audible") && ok;
+						objects.deleteObject(differentSound);
+						ok = check(countActiveAudioChannels() == 1 && differentSound->channel == nullptr,
+							"removing an OBJ stops its voice even while another owner retains the object") && ok;
+						objects.deleteObject(left);
+						objects.onUpdate();
+						ok = check(countActiveAudioChannels() == 1 && right->channel != nullptr &&
+							!engine->getMusicPlaying(waveVoice),
+							"remaining sound objects can play after the previous voice owner is removed") && ok;
+						objects.freeResource();
+						ok = check(countActiveAudioChannels() == 0,
+							"clearing the object list stops every OBJ sound") && ok;
+						auto randomA = addSoundObject("magic.wav", okRndSound, 19);
+						auto randomB = addSoundObject("magic.wav", okRndSound, 21);
+						objects.onUpdate();
+						const _channel randomVoice = randomA->channel;
+						ok = check(randomVoice != nullptr && randomB->channel == nullptr &&
+							countActiveAudioChannels() == 1,
+							"same-WAV intermittent objects cannot overlap") && ok;
+						if (auto* randomChannel = audioEngineBase->resolveAudioChannel(randomVoice))
+						{
+							MIX_StopTrack(randomChannel->track, 0);
+						}
+						randomA->setTime(2 * SOUND_RAND_INTERVAL + 2);
+						objects.onUpdate();
+						ok = check(randomA->channel != nullptr &&
+							!engine->getMusicPlaying(randomVoice) && countActiveAudioChannels() == 1,
+							"intermittent OBJ sound can play again after completion and its interval") && ok;
+						objects.freeResource();
+						ok = check(countActiveAudioChannels() == 0,
+							"clearing intermittent objects releases their voice") && ok;
+					}
+					{
+						clearTestSounds();
+						NPC standingNpc;
+						standingNpc.res.stand.soundFile = "magic.wav";
+						standingNpc.res.stand1.soundFile = "magic.wav";
+						standingNpc.res.astand.soundFile = "magic.wav";
+						standingNpc.res.attack.soundFile = "impact.wav";
+						standingNpc.playSound(acStand);
+						ok = check(countActiveAudioChannels() == 1,
+							"NPC standing sound starts one mixer channel") && ok;
+						Channel_t* standingChannel = nullptr;
+						for (const auto& slot : audioEngineBase->channelSlots)
+						{
+							if (slot.channel != nullptr)
+							{
+								standingChannel = slot.channel.get();
+								break;
+							}
+						}
+						const auto decodeCountBeforeStandingRepeat = engine->cachedSoundDecodeCountForTests;
+						for (int repeat = 0; repeat < 20; ++repeat)
+						{
+							standingNpc.playSound(acStand);
+							standingNpc.playSound(acStand1);
+							standingNpc.playSound(acAStand);
+						}
+						ok = check(countActiveAudioChannels() == 1
+							&& engine->cachedSoundDecodeCountForTests == decodeCountBeforeStandingRepeat,
+							"repeated NPC standing variants preserve one unfinished voice") && ok;
+						if (standingChannel != nullptr && standingChannel->track != nullptr)
+						{
+							MIX_PauseTrack(standingChannel->track);
+							standingNpc.playSound(acStand1);
+							ok = check(countActiveAudioChannels() == 1,
+								"paused NPC standing voice still prevents overlapping playback") && ok;
+							MIX_StopTrack(standingChannel->track, 0);
+							standingNpc.playSound(acStand);
+							ok = check(countActiveAudioChannels() == 1,
+								"NPC standing voice can restart after its mixer track finishes") && ok;
+						}
+						NPC otherStandingNpc;
+						otherStandingNpc.res.stand.soundFile = "magic.wav";
+						otherStandingNpc.playSound(acStand);
+						standingNpc.playSound(acAttack);
+						ok = check(countActiveAudioChannels() == 3,
+							"other NPCs and attack sounds retain independent playback") && ok;
+						standingNpc.freeResource();
+						ok = check(countActiveAudioChannels() == 2,
+							"releasing an NPC stops only its own standing voice") && ok;
+						otherStandingNpc.freeResource();
+						ok = check(countActiveAudioChannels() == 1,
+							"releasing the other NPC preserves the independent attack sound") && ok;
+						clearTestSounds();
+					}
+					gameManager.player->life = gameManager.player->info.lifeMax = 100;
+					auto spell = std::make_shared<Magic>();
+					spell->iniName = "shield.ini";
+					spell->loadSucceeded = true;
+					spell->flyingSound = "magic.wav";
+					spell->level[1].moveKind = mmkSelf;
+					spell->level[1].specialKind = mskAddDamageReduceShield;
+					auto cast = [&](const std::shared_ptr<Magic>& magic,
+						std::shared_ptr<MagicDispatchContext> context = nullptr)
+					{
+						return Magic::addEffect(magic, gameManager.player, { 0, 0 }, { 0, 0 },
+							1, 0, 0, lkSelf, nullptr, context);
+					};
+					clearTestSounds();
+					auto effects = cast(spell);
+					ok = check(effects.size() == 1 && effects.front()->waitTime == 0
+						&& countActiveAudioChannels() == 1,
+						"a zero-wait damage-reduction shield requests its cast sound") && ok;
+					spell->level[1].waitFrame = 4;
+					spell->iniName = "healing.ini";
+					spell->level[1].specialKind = mskAddLife;
+					clearTestSounds();
+					effects = cast(spell);
+					if (!effects.empty())
+					{
+						effects.front()->setTime(effects.front()->beginTime + effects.front()->waitTime);
+						effects.front()->onUpdate();
+					}
+					ok = check(effects.size() == 1 && effects.front()->waitTime == 0
+						&& countActiveAudioChannels() == 1,
+						"a delayed self effect does not replay the cast sound when it activates") && ok;
+					spell->level[1].moveKind = mmkCircle;
+					spell->level[1].waitFrame = 0;
+					clearTestSounds();
+					effects = cast(spell);
+					for (auto& effect : effects)
+					{
+						effect->beginFly();
+					}
+					ok = check(effects.size() == MAGIC_CIRCLE_COUNT && countActiveAudioChannels() == 1,
+						"a complete circle and projectile restarts share one unattenuated cast sound") && ok;
+					for (const auto& slot : audioEngineBase->channelSlots)
+					{
+						if (slot.channel != nullptr)
+						{
+							ok = check(slot.channel->volume == 1.0f,
+								"multi-projectile casts no longer use a type-dependent volume multiplier") && ok;
+						}
+					}
+					clearTestSounds();
+					auto context = Magic::createRootDispatchContext(spell);
+					cast(spell, context);
+					cast(spell, context);
+					ok = check(countActiveAudioChannels() == 1,
+						"re-entering one dispatch context does not repeat the cast sound") && ok;
+					auto child = std::make_shared<Magic>();
+					child->copy(*spell);
+					child->iniName = "child.ini";
+					child->loadSucceeded = true;
+					cast(child, Magic::createDerivedDispatchContext(context, child, "SecondMagic"));
+					ok = check(countActiveAudioChannels() == 2,
+						"an independently triggered child spell requests its own cast sound") && ok;
+					cast(child, Magic::createDerivedDispatchContext(context, child, "ChangeMagic"));
+					ok = check(countActiveAudioChannels() == 2,
+						"a replacement within an already handled cast does not add another sound") && ok;
+					clearTestSounds();
+					for (int sex : { 0, 2 })
+					{
+						gameManager.player->sex = sex;
+						const auto previousEffectCount = gameManager.effectManager->effectList.size();
+						gameManager.player->levelUp();
+						const bool effectCreated = gameManager.effectManager->effectList.size()
+							== previousEffectCount + 1;
+						ok = check(effectCreated && countActiveAudioChannels() == 1,
+							"the production level-up path starts its sound before the visual wait") && ok;
+						if (effectCreated)
+						{
+							auto levelUpEffect = gameManager.effectManager->effectList.back();
+							levelUpEffect->setTime(levelUpEffect->beginTime + levelUpEffect->waitTime);
+							levelUpEffect->onUpdate();
+						}
+						ok = check(countActiveAudioChannels() == 1,
+							"male and female level-up paths play once before and after delayed activation") && ok;
+						clearTestSounds();
+					}
+					Effect impact;
+					impact.magic.level[1].moveKind = mmkFullScreen;
+					impact.magic.vanishSound = "impact.wav";
+					impact.playSound(ekExploding);
+					engine->setSoundVolume(0.5f);
+					impact.updateSound();
+					auto* impactChannel = audioEngineBase->resolveAudioChannel(impact.channel);
+					ok = check(impactChannel != nullptr && impactChannel->volume == 0.5f,
+						"full-screen impacts follow master volume without the old 0.2 multiplier") && ok;
+					clearTestSounds();
+					engine->setSoundVolume(1.0f);
+				}
+				const auto emptyCollection = cacheTestRoot / "empty-collection";
+				fs::create_directories(emptyCollection, cacheTestError);
+				resources.initialize(emptyCollection.string());
+				File::setAssetsCollectionRoot(previousCollectionRoot);
+				File::setActiveResourceRoot(resourceRootB.string());
+				File::setActiveSaveNamespace("sound-cache-b");
+				engine->preloadCachedSoundFile("magic.wav");
+				audioEngineBase->clearSoundCache();
+			}
+
 			auto* fullCacheSound = new AudioBuffer;
 			fullCacheSound->decodedByteCount =
 				EngineBase::CachedSoundLimitBytes;
@@ -1222,11 +1702,38 @@ bool runMediaRuntimeTests()
 			audioEngineBase->checkSoundRelease();
 			ok = check(EngineBase::soundList.empty(),
 				"capacity fallback sound releases after its channel stops") && ok;
+			std::vector<_channel> fallbackMagicSounds;
+			for (int index = 0; index < 3; index++)
+			{
+				auto handle = engine->playMagicSoundFile("magic.wav", 0.0f, 0.0f);
+				fallbackMagicSounds.push_back(handle);
+				engine->pauseMusic(handle);
+			}
+			const auto fallbackDecodeCount = engine->cachedSoundDecodeCountForTests;
+			ok = check(std::all_of(fallbackMagicSounds.begin(), fallbackMagicSounds.end(),
+				[](_channel handle) { return handle != nullptr; })
+				&& engine->playMagicSoundFile("sound\\magic.wav", 0.0f, 0.0f) == nullptr
+				&& engine->cachedSoundDecodeCountForTests == fallbackDecodeCount
+				&& EngineBase::soundList.size() == 3,
+				"uncached fallback instances share the same limit and reject the fourth before decoding") && ok;
+			engine->setSoundVolume(0.0f);
+			engine->setSoundVolume(0.75f);
+			for (auto handle : fallbackMagicSounds)
+			{
+				auto* channel = audioEngineBase->resolveAudioChannel(handle);
+				ok = check(channel != nullptr && channel->volume == 0.75f,
+					"uncached magic sounds retain master-volume updates across mute and restore") && ok;
+			}
+			clearTestSounds();
+			ok = check(EngineBase::soundList.empty(), "all fallback magic buffers are released") && ok;
+			engine->setSoundVolume(previousSoundVolume);
 			if (retainedFullCacheSound == nullptr)
 			{
 				audioEngineBase->freeMusic(fullCacheSound);
 			}
 			audioEngineBase->clearSoundCache();
+			File::setSharedApplicationRootForTests("");
+			File::setPlatformStateParentForTests("");
 			fs::remove_all(cacheTestRoot, cacheTestError);
 			audioEngineBase->destroySoundSystem();
 		}
@@ -1420,6 +1927,59 @@ bool runMediaRuntimeTests()
 	if (talkRenderer != nullptr)
 	{
 		SDL_Renderer* previousRenderer = EngineBase::renderer.exchange(talkRenderer);
+		{
+			GameManager gameManager;
+			auto player = gameManager.player;
+			player->npcName = u8"杨影枫";
+			player->setPosition({ 0, 0 }, false);
+			const std::uint32_t bodyPixel = 0xFFFF0000;
+			const std::uint32_t shadowPixel = 0xFF00FF00;
+			auto* engineBase = static_cast<EngineBase*>(engine);
+			player->res.stand.imagePackage = IMP::createIMPImageFromImage(
+				engineBase->createImageFromPixelData(
+					reinterpret_cast<const std::uint8_t*>(&bodyPixel), 1, 1));
+			player->res.stand.shadowPackage = IMP::createIMPImageFromImage(
+				engineBase->createImageFromPixelData(
+					reinterpret_cast<const std::uint8_t*>(&shadowPixel), 1, 1));
+			const bool playerImagesReady = !player->res.stand.imagePackage->frame.empty()
+				&& !player->res.stand.shadowPackage->frame.empty();
+			ok = check(playerImagesReady, "create player body and shadow rendering fixtures") && ok;
+			if (playerImagesReady)
+			{
+				player->res.stand.shadowPackage->frame[0].xOffset = -2;
+				for (const bool alpha : { false, true })
+				{
+					for (const bool hidden : { false, true, false })
+					{
+						const std::string source = hidden
+							? u8"shownpc('杨影枫',0);" : u8"shownpc('杨影枫',1);";
+						auto scriptData = std::make_unique<char[]>(source.size());
+						std::memcpy(scriptData.get(), source.data(), source.size());
+						ok = check(gameManager.script.runScript(scriptData, static_cast<int>(source.size())) == LUA_OK
+							&& player->scriptHidden == hidden,
+							"ShowNpc changes player visibility through Lua") && ok;
+						SDL_SetRenderDrawColor(talkRenderer, 0, 0, 0, 255);
+						SDL_RenderClear(talkRenderer);
+						if (alpha)
+						{
+							player->drawAlpha({ 0, 0 }, { 4, 4 }, { 0, 0 }, ColorStyle::Normal);
+						}
+						else
+						{
+							player->draw({ 0, 0 }, { 4, 4 }, { 0, 0 }, ColorStyle::Normal);
+						}
+						auto pixels = make_shared_surface(SDL_RenderReadPixels(talkRenderer, nullptr));
+						std::uint8_t red = 0, green = 0, blue = 0, opacity = 0;
+						ok = check(pixels && SDL_ReadSurfacePixel(pixels.get(), 4, 4, &red, &green, &blue, &opacity)
+							&& red == (hidden ? 0 : alpha ? 128 : 255) && green == 0 && blue == 0,
+							"ShowNpc suppresses player body and translucent overlay, then restores them") && ok;
+						ok = check(pixels && SDL_ReadSurfacePixel(pixels.get(), 6, 4, &red, &green, &blue, &opacity)
+							&& green == (!hidden && !alpha ? 255 : 0) && red == 0 && blue == 0,
+							"ShowNpc suppresses the player shadow and restores it with normal drawing") && ok;
+					}
+				}
+			}
+		}
 		AVFrame* videoFrame = av_frame_alloc();
 		ok = check(videoFrame != nullptr,
 			"video timeline fixture allocates a decoded frame") && ok;
@@ -1568,6 +2128,50 @@ bool runMediaRuntimeTests()
 
 		EngineBase* grayscaleEngineBase =
 			static_cast<EngineBase*>(engine);
+		const std::uint32_t flightPixels[] = {0xFFFF6000, 0xFFFF6000, 0xFFFF6000};
+		auto flightImage = grayscaleEngineBase->createImageFromPixelData(
+			reinterpret_cast<const std::uint8_t*>(flightPixels), 1, 3);
+		const PointEx flightPivot = {0.5f, 1.5f};
+		for (const std::uint32_t style : {ColorStyle::Normal, ColorStyle::Grayscale, std::uint32_t(0x0000FF00)})
+		{
+			SDL_SetRenderTarget(talkRenderer, originalRenderTarget.get());
+			SDL_SetRenderDrawColor(talkRenderer, 0, 0, 0, 0);
+			SDL_RenderClear(talkRenderer);
+			ColorStyle::drawImage(engine, flightImage, 5, 5, style, 128,
+				static_cast<float>(std::acos(-1.0) / 2.0), &flightPivot);
+			auto pixels = make_shared_surface(SDL_RenderReadPixels(talkRenderer, nullptr));
+			bool horizontal = pixels != nullptr;
+			for (int x = 4; x <= 6; ++x)
+			{
+				std::uint8_t red = 0, green = 0, blue = 0, alpha = 0;
+				horizontal = horizontal && SDL_ReadSurfacePixel(pixels.get(), x, 6, &red, &green, &blue, &alpha)
+					&& alpha >= 127 && alpha <= 128;
+				if (style == ColorStyle::Grayscale)
+				{
+					horizontal = horizontal && red == green && green == blue;
+				}
+				if (style == 0x0000FF00)
+				{
+					horizontal = horizontal && red == 0 && green > 0 && blue == 0;
+				}
+			}
+			ok = check(horizontal, "rotation preserves the floating-point pivot, tint and translucent grayscale rendering") && ok;
+		}
+		if (flightImage != nullptr)
+		{
+			SDL_SetTextureBlendMode(flightImage.get(), SDL_BLENDMODE_ADD);
+			SDL_SetTextureAlphaMod(flightImage.get(), 73);
+			engine->drawImageWithBlendAlpha(flightImage, 5, 5, 255, SDL_BLENDMODE_BLEND,
+				0.1f, &flightPivot);
+			SDL_BlendMode restoredBlend = SDL_BLENDMODE_NONE;
+			std::uint8_t restoredAlpha = 0;
+			ok = check(SDL_GetTextureBlendMode(flightImage.get(), &restoredBlend)
+				&& SDL_GetTextureAlphaMod(flightImage.get(), &restoredAlpha)
+				&& restoredBlend == SDL_BLENDMODE_ADD && restoredAlpha == 73,
+				"rotated additive images restore their original blend and alpha state") && ok;
+		}
+		flightImage.reset();
+		grayscaleEngineBase->clearGrayscaleImageCache();
 		const std::uint32_t redPixel = 0xFFFF0000;
 		auto redImage = grayscaleEngineBase->createImageFromPixelData(
 			reinterpret_cast<const std::uint8_t*>(&redPixel),

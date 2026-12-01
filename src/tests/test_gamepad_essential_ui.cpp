@@ -1,5 +1,9 @@
+bool checkMoreSettingsController(class Option& option);
+#include "SceneFixtureMembers.h"
 #include "../Component/Button.h"
+#include "../Component/Scrollbar.h"
 #include "../Component/TextLayout.h"
+#include "../Component/TransImage.h"
 #include "../Engine/Engine.h"
 #include "../JxqyEngineVersion.h"
 #include "../File/File.h"
@@ -9,6 +13,8 @@
 #include "../Game/GameManager/GameManager.h"
 #include "../Game/GameManager/SaveFileManager.h"
 #include "../Game/Menu/ColumnMenu.h"
+#include "../Game/Menu/BottomMenu.h"
+#include "../Game/Menu/BuySellMenu.h"
 #include "../Game/Menu/ChooseMenu.h"
 #include "../Game/Menu/ControllerHelpOverlay.h"
 #include "../Game/Menu/ControllerPromptPresenter.h"
@@ -37,21 +43,624 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <initializer_list>
 #include <iostream>
 #include <limits>
+#include <map>
+#include <sstream>
+#include <tuple>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
+
+void setNpcInfoFriendlyTargetForTests(GameController& controller, const std::shared_ptr<NPC>& target);
+bool engineFontMatchesForTests(const std::vector<char>& expected);
+bool engineCursorEmptyForTests();
+
+class ResourceManagerPolicyTestAccess
+{
+public:
+    explicit ResourceManagerPolicyTestAccess(const ResourceManifest& manifest)
+        : previous(ResourceManager::instance().activeManifest)
+    { ResourceManager::instance().activeManifest = manifest; }
+    ~ResourceManagerPolicyTestAccess() { ResourceManager::instance().activeManifest = previous; }
+
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+	static std::string exchangeWritableResourceCollectionRoot(std::string root)
+	{
+		root.swap(ResourceManager::instance().writableResourceCollectionRoot);
+		return root;
+	}
+
+	static bool programUpdateCacheCleanupPreservesData()
+	{
+		const auto root = makeUniqueTestDirectory("jxqy-program-cache-cleanup");
+		const auto workspace = root / "bin" / ".jxqy-program-update";
+		const auto assets = root / "assets";
+		const auto save = root / "save";
+		std::filesystem::create_directories(workspace / "download");
+		std::filesystem::create_directories(workspace / "staging");
+		std::filesystem::create_directories(assets / ".jxqy-update" / "downloads");
+		std::filesystem::create_directories(save);
+		const auto write = [](const std::filesystem::path& path)
+		{
+			std::ofstream(path, std::ios::binary) << "keep";
+		};
+		const std::vector<std::filesystem::path> protectedFiles = {
+			root / "bin" / "live-program.bin", assets / "game.bin",
+			assets / ".jxqy-update" / "downloads" / "resource.part", save / "game.ini"
+		};
+		for (const auto& path : protectedFiles)
+		{
+			write(path);
+		}
+		write(workspace / "old-version.zip");
+		write(workspace / "download" / "program-update.download");
+		write(workspace / "staging" / "pending-program.bin");
+		auto& manager = ResourceManager::instance();
+		const std::string previousRoot = manager.writableResourceCollectionRoot;
+		manager.writableResourceCollectionRoot = assets.generic_u8string();
+		ResourceSelectScene::cleanupProgramUpdateCacheAtStartup();
+		bool ok = !std::filesystem::exists(workspace);
+		ResourceSelectScene::cleanupProgramUpdateCacheAtStartup();
+		for (const auto& path : protectedFiles)
+		{
+			std::ifstream input(path, std::ios::binary);
+			ok = std::string(std::istreambuf_iterator<char>(input), {}) == "keep" && ok;
+		}
+
+		std::filesystem::create_directories(workspace / "previous");
+		std::filesystem::create_directories(workspace / "staging");
+		std::filesystem::create_directories(workspace / "download");
+		write(workspace / "previous" / "recovery-program.bin");
+		write(workspace / "staging" / "pending-program.bin");
+		write(workspace / "download" / "program-update.download");
+		ResourceSelectScene::cleanupProgramUpdateCacheAtStartup();
+		ok = std::filesystem::exists(workspace / "previous" / "recovery-program.bin") &&
+			std::filesystem::exists(workspace / "staging" / "pending-program.bin") &&
+			!std::filesystem::exists(workspace / "download") && ok;
+
+		std::filesystem::remove_all(workspace);
+		write(workspace);
+		ResourceSelectScene::cleanupProgramUpdateCacheAtStartup();
+		ok = std::filesystem::is_regular_file(workspace) && ok;
+		manager.writableResourceCollectionRoot = previousRoot;
+		std::filesystem::remove_all(root);
+		return ok;
+	}
+#endif
+private:
+    ResourceManifest previous;
+};
 
 class GamepadEssentialUITestAccess
 {
 public:
-	static bool clickControl(Element& owner, const PElement& control, bool touch)
+	static Element* currentRunOwner()
+	{
+		return Element::runningElement.empty() ? nullptr : Element::runningElement.back().get();
+	}
+	static void updateGoodsCooldownSurfaces(BottomMenu& bottom, GoodsMenu& bag)
+	{
+		static_cast<Element&>(bottom).onUpdate();
+		static_cast<Element&>(bag).onUpdate();
+	}
+    static const auto& helpGeometry(const ControllerHelpOverlay& value) {return value.layout;}
+    static const auto& helpValues(const ControllerHelpOverlay& value) {return value.display.values;}
+    static auto helpImage(const ControllerHelpOverlay& value) {return value.controllerImage;}
+    static bool helpAttempted(const ControllerHelpOverlay& value) {return value.controllerImageLoadAttempted;}
+    static auto helpTextCounts(const ControllerHelpOverlay& value) {return std::make_pair(value.worldHelpTextTextures.size(),value.menuHelpTextTextures.size());}
+    static void helpDraw(ControllerHelpOverlay& value) {value.drawSelf();}
+    static void helpTheme(ControllerHelpOverlay& value,const ControllerPromptLabelTheme& theme) {value.labelTheme=theme;}
+    static bool authoredHudState(GameManager& game,std::shared_ptr<ConfigDrivenPanel> owner,const std::string& page,
+        int width,int height,int expectedLeft,int expectedWidth,const Rect& expectedPanel,const std::string& artifact,std::ostream& metrics)
+    {
+        bool ok=true;const auto verify=[&](bool value,const char* message)
+        {if(!value){std::cerr<<"FAIL U3-B4 "<<page<<" "<<width<<"x"<<height<<": "<<message<<std::endl;ok=false;}};
+        auto* engine=Engine::getInstance();setLogicalSize(width,height);
+        resizeElementTree(*game.menu,width,height);
+        if(page=="column") owner=game.menu->columnMenu?game.menu->columnMenu:game.menu->bottomMenu->columnMenu;
+        if(!owner) return false;
+        verify(owner->rect.x==expectedPanel.x&&owner->rect.y==expectedPanel.y&&owner->rect.w==expectedPanel.w&&owner->rect.h==expectedPanel.h,
+            "actual instance window agrees with editor derived geometry after same-instance resize");
+        const std::string role=page=="bottom"?"goodsItem1":page=="top"?"goodsBtn":"columnLife";
+        const auto control=owner->getComponentByName<BaseComponent>(role);
+        float sx=1,sy=1;int ox=0,oy=0;owner->getChildScaleFactor(sx,sy);owner->getChildLayoutOffset(ox,oy);
+        verify(control&&control->rect.x==owner->rect.x+ox+int(expectedLeft*sx)&&control->rect.w==int(expectedWidth*sx),"saved relative component position/width follows real parent transform");
+        if(!control) return false;
+        const auto capture=[&]() {return make_shared_surface(SDL_RenderReadPixels(Engine::renderer.load(),nullptr));};
+        const auto draw=[&]() {engine->renderClear(9,17,25,255);owner->visible=true;static_cast<Element&>(*owner).drawSelf();return capture();};
+        if(page=="column")
+        {
+            const auto column=std::static_pointer_cast<ColumnMenu>(owner);
+            if(const auto background=column->getComponentByName<TransImage>("image"))
+            {
+                auto media=IMP::loadImageForTime(background->impImage,0);
+                verify(media&&background->alpha==72,"TransImage retains its fixed alpha and real resolved media");
+                if(media)
+                {
+                    engine->renderClear(9,17,25,255);static_cast<Element&>(*background).drawSelf();const auto actual=capture();
+                    engine->renderClear(9,17,25,255);engine->setImageAlpha(media,72);
+                    if(background->stretch) engine->drawImage(media,nullptr,&background->rect);else engine->drawImage(media,background->rect.x,background->rect.y);
+                    const auto expected=capture();bool equal=actual&&expected&&actual->format==expected->format&&actual->w==expected->w&&actual->h==expected->h;
+                    if(equal) for(int y=0;y<actual->h;++y) equal=equal&&std::memcmp(static_cast<const char*>(actual->pixels)+y*actual->pitch,static_cast<const char*>(expected->pixels)+y*expected->pitch,actual->w*SDL_BYTESPERPIXEL(actual->format))==0;
+                    verify(equal,"actual TransImage pixels retain alpha72 and the existing stretch/original-size drawing branch");
+                }
+            }
+            for(int state:{0,50,100})
+            {
+                game.player->info.lifeMax=game.player->info.thewMax=game.player->info.manaMax=100;
+                game.player->life=game.player->thew=game.player->mana=state;
+                static_cast<Element&>(*column).onUpdate();
+                verify(std::abs(column->columnLife->percent-state/100.0f)<0.0001f&&std::abs(column->columnMana->percent-state/100.0f)<0.0001f,"ColumnMenu refresh uses player values, never a saved percent");
+                for(const auto& bar:{column->columnLife,column->columnMana,column->columnThew}) if(bar) bar->lagPercent=state==50?0.75f:state/100.0f;
+                if(column->columnRage) verify(column->columnRage->visible==game.global.feature.rageSystem,"rage visibility stays feature-controlled");
+                auto image=draw();
+                for(const auto& definition:column->getComponentDefinitions()) if(definition.name=="columnLife")
+                {
+                    INIReader ini(definition.file);
+                    if(ini.GetBoolean("Init","Horizontal",false))
+                    {
+                        const auto rect=column->columnLife->rect;const int filled=int(std::max(0,rect.w-2)*state/100.0f);
+                        Uint8 r=0,g=0,b=0,a=0;const int x=rect.x+1+(filled?filled-1:0),y=rect.y+2;
+                        const auto color=ini.GetColor("Init","FillColor",0xFF527D6A);
+                        verify(image&&SDL_ReadSurfacePixel(image.get(),x,y,&r,&g,&b,&a)&&r==(state?int((color>>16)&255):42)&&g==(state?int((color>>8)&255):55)&&b==(state?int(color&255):46)&&a==255,
+                            "real horizontal bar paints fill/empty RGB and forces opaque alpha");
+                        if(state==50) verify(SDL_ReadSurfacePixel(image.get(),rect.x+1+filled,y,&r,&g,&b,&a)&&r==42&&g==55&&b==46,"half-filled bar clips at the actual inner width");
+                    }
+                    else
+                    {
+                        auto media=IMP::loadImageForTime(column->columnLife->impImage,0);int mw=0,mh=0;
+                        verify(media&&engine->getImageSize(media,mw,mh)&&mw>0&&mh>0,"vertical bar uses real resolved media");
+                        if(media&&state==50)
+                        {
+                            const auto bar=column->columnLife;
+                            const auto barFrame=[&](float percent,float lag)
+                            {engine->renderClear(9,17,25,255);bar->percent=percent;bar->lagPercent=lag;static_cast<Element&>(*bar).drawSelf();return capture();};
+                            const auto empty=barFrame(0,0),full=barFrame(1,1),half=barFrame(0.5f,0.75f);
+                            const int h=bar->stretch?bar->rect.h:mh,w=bar->stretch?bar->rect.w:mw;
+                            const int fillTop=bar->rect.y+h-int(0.5f*h),lagTop=bar->rect.y+h-int(bar->lagPercent*h);
+                            int filled=0,emptyPixels=0,lagPixels=0;bool cropCorrect=true;
+                            for(int y=std::max(0,bar->rect.y);y<std::min(height,bar->rect.y+h);++y) for(int x=std::max(0,bar->rect.x);x<std::min(width,bar->rect.x+w);++x)
+                            {
+                                Uint8 er,eg,eb,ea,fr,fg,fb,fa,hr,hg,hb,ha;
+                                if(!empty||!full||!half||!SDL_ReadSurfacePixel(empty.get(),x,y,&er,&eg,&eb,&ea)||!SDL_ReadSurfacePixel(full.get(),x,y,&fr,&fg,&fb,&fa)||!SDL_ReadSurfacePixel(half.get(),x,y,&hr,&hg,&hb,&ha)) {cropCorrect=false;continue;}
+                                if(fr==er&&fg==eg&&fb==eb) continue;
+                                if(y>=fillTop) {++filled;cropCorrect=cropCorrect&&hr==fr&&hg==fg&&hb==fb;}
+                                else if(y<lagTop) {++emptyPixels;cropCorrect=cropCorrect&&hr==er&&hg==eg&&hb==eb;}
+                                else if(hr!=er||hg!=eg||hb!=eb) ++lagPixels;
+                            }
+                            verify(cropCorrect&&filled>0&&emptyPixels>0&&lagPixels>0,"actual vertical image keeps the lower fill, transparent upper crop and visible lag segment");
+                            bar->percent=0.5f;bar->lagPercent=0.75f;
+                        }
+                    }
+                }
+                if(auto label=column->getComponentByName<Label>("valueLife"))
+                    verify(label->getStr().find(std::to_string(state))!=std::string::npos,"bound value label displays current player data with its preserved format");
+                if(image&&!artifact.empty()) {const auto p=std::filesystem::u8path(artifact);verify(IMG_SavePNG(image.get(),(p.parent_path()/(p.stem().u8string()+"-"+std::to_string(state)+".png")).u8string().c_str()),"save actual state-bar software frame");}
+            }
+        }
+        else
+        {
+            auto image=draw();if(image&&!artifact.empty()) verify(IMG_SavePNG(image.get(),artifact.c_str()),"save actual top/bottom software frame");
+        }
+        if(page=="top"||(page=="bottom"&&game.menu->bottomMenu->goodsBtn))
+        {
+            auto button=owner->getComponentByName<CheckBox>("goodsBtn");game.menu->goodsMenu->visible=false;
+            verify(clickControl(*owner,button,false)&&game.menu->goodsMenu->visible,"real pointer at authored checkbox follows its existing goods-menu action");
+            game.menu->toggleGoodsView();
+        }
+        if(page=="bottom")
+        {
+            auto bottom=game.menu->bottomMenu;
+            for(int index:{0,2}) verify(bottom->goodsItem[index]&&bottom->goodsItem[index]->dragIndex==game.goodsManager.bottomIndex(index)&&bottom->goodsItem[index]->dragType==dtGoods,"fixed three goods quick slots retain manager index domain");
+            for(int index:{0,4}) verify(bottom->magicItem[index]&&bottom->magicItem[index]->dragIndex==game.magicManager.bottomIndex(index)&&bottom->magicItem[index]->dragType==dtMagic,"fixed five magic quick slots retain manager index domain");
+            verify(bottom->focusControllerGoodsQuick()&&bottom->focusControllerElement(bottom->goodsItem[2])&&bottom->controllerFocusedElement()==bottom->goodsItem[2],"spatial goods endpoint is focusable after layout changes");
+            verify(bottom->focusControllerMagicQuick()&&bottom->focusControllerElement(bottom->magicItem[4])&&bottom->controllerFocusedElement()==bottom->magicItem[4],"spatial magic endpoint is focusable after layout changes");
+            const int goodIndex=game.goodsManager.bottomIndex(0);auto& entry=game.goodsManager.goodsList[goodIndex];
+            game.goodsManager.goodsList[game.goodsManager.bottomIndex(2)].clear();
+            entry.iniFile="u3-b4-test-drug.ini";entry.number=3;entry.goods=std::make_shared<Goods>();entry.goods->kind=gkDrug;entry.goods->life=1;entry.goods->icon="asf/ui/qingyu/panel.png";entry.goods->name="HUD software fixture";
+            game.player->info.lifeMax=100;game.player->life=50;bottom->updateGoodsItem();
+            verify(bottom->goodsItem[0]->impImage!=nullptr,"quick item gets the actual icon through Goods::createGoodsIcon");
+            verify(bottom->goodsItem[0]->getStr()=="3","quick quantity is filled from the manager");
+            bottom->focusControllerGoodsQuick();bottom->focusControllerElement(bottom->goodsItem[0]);bottom->handleUIAction(UIAction::Confirm);
+            verify(entry.number==2,"software primary quick action uses the mapped goods item");
+            verify(dragStorageControl(*bottom,bottom->goodsItem[0],bottom->goodsItem[2])&&game.goodsManager.goodsList[game.goodsManager.bottomIndex(2)].number==2&&!game.goodsManager.goodsListExists(goodIndex),"real pointer drag moves goods between authored quick slots and accepts an empty target");
+            bottom->deactivateControllerFocus();
+            auto& magic=game.magicManager.magicList[game.magicManager.bottomIndex(0)];magic.iniFile="u3-b4-test-magic.ini";magic.level=1;magic.magic=std::make_shared<Magic>();magic.magic->name="HUD software spell";magic.magic->icon="asf/ui/qingyu/panel.png";
+            magic.magic->coldMilliSeconds=10000;magic.remainColdMilliseconds=5000;
+            bottom->updateMagicItem();
+            verify(bottom->magicItem[0]->impImage&&std::abs(bottom->magicItem[0]->cooldownFraction-0.5f)<0.0001f&&bottom->magicItem[0]->getStr()=="5","real quick magic icon and cooldown use the mapped manager record");
+            if(!artifact.empty()) {const auto p=std::filesystem::u8path(artifact);auto occupied=draw();verify(occupied&&IMG_SavePNG(occupied.get(),(p.parent_path()/(p.stem().u8string()+"-occupied.png")).u8string().c_str()),"save real occupied quick-slot/cooldown frame");}
+            game.player->magicIndex=-1;bottom->focusControllerMagicQuick();bottom->focusControllerElement(bottom->magicItem[0]);bottom->handleUIAction(UIAction::Confirm);
+            verify(game.global.feature.qingyuUi?game.menu->magicMenu->isShowingDetails():(!game.menu->magicMenu->isShowingDetails()&&game.player->magicIndex==-1),"quick magic Confirm retains the existing Qingyu-details/original-no-primary semantics");
+            game.menu->clearMenu();
+            verify(game.menu->adoptControllerPointerFocus(bottom,bottom->magicItem[0]),"production HUD focus adoption registers the authored quick-magic owner");
+            verify(game.menu->handleUIAction(UIAction::Secondary)&&game.menu->controllerTransfers().hasSource(),"software secondary starts the existing quick-magic transfer");
+            verify(game.menu->handleUIAction(UIAction::Cancel)&&!game.menu->controllerTransfers().hasSource()&&game.magicManager.magicListExists(game.magicManager.bottomIndex(0)),"MenuController cancel clears the transfer source without losing the quick skill");
+            game.menu->cancelControllerInteraction();
+        }
+        metrics<<page<<'\t'<<width<<'\t'<<height<<'\t'<<owner->rect.x<<'\t'<<owner->rect.y<<'\t'<<owner->rect.w<<'\t'<<owner->rect.h<<'\t'<<control->rect.x<<'\t'<<control->rect.w<<'\n';
+        return ok;
+    }
+    static bool noticeFontEquals(const SystemNotice& notice,const std::string& bytes)
+    {
+        return notice.fontData&&notice.fontLength==bytes.size()&&std::equal(bytes.begin(),bytes.end(),notice.fontData.get());
+    }
+    static bool noticeHasText(const SystemNotice& notice) {return notice.textImage!=nullptr;}
+    static void drawNoticeOnly(SystemNotice& notice) {notice.drawSelf();}
+    static bool authoredNoticeState(const std::shared_ptr<SystemNotice>& notice,bool script,int font,bool custom,
+        bool client,bool positioned,int width,int height,const std::string& artifact,std::ostream& metrics)
+    {
+        bool ok=true;
+        const auto verify=[&](bool value,const char* message)
+        {if(!value) {std::cerr<<"FAIL U3-B3 authored "<<width<<"x"<<height<<": "<<message<<std::endl;ok=false;}};
+        auto* engine=Engine::getInstance();
+        const auto oldMessage=notice->currentMessage;
+        std::vector<std::tuple<std::string,UTime,UTime>> times;
+        for(const auto& message:notice->messages) times.emplace_back(message.text,message.beginTime,message.duration);
+        setLogicalSize(width,height);resizeElementTree(*notice,width,height);
+        std::vector<std::tuple<std::string,UTime,UTime>> resizedTimes;
+        for(const auto& message:notice->messages) resizedTimes.emplace_back(message.text,message.beginTime,message.duration);
+        verify(oldMessage==notice->currentMessage&&times==resizedTimes,"same-instance resize preserves message content and deadlines");
+        const auto& layout=notice->displayLayout;
+        verify(layout.font==font&&layout.padding==(custom?23:14)&&layout.lineGap==(script&&custom?6:3),"actual editor font, padding and gap reach SystemNotice");
+        if(custom)
+        {
+            const Rect expected=client?Rect{0,0,width,height}:positioned?Rect{31,47,380,90}:Rect{width/2-190-7,height/2-45+11,380,90};
+            verify(notice->rect.x==expected.x&&notice->rect.y==expected.y&&notice->rect.w==expected.w&&notice->rect.h==expected.h,
+                "authored alClient, centered offsets or explicit positions use real Panel alignment");
+            verify(layout.contentWidth()==expected.w-46,"final aligned width is used before text wrapping");
+        }
+        verify(notice->children.empty()&&!notice->needEvents&&!notice->coverMouse&&notice->getPriority()==epMax,"configuration adds no child, focus, input capture or priority change");
+        const auto capture=[&]() {return make_shared_surface(SDL_RenderReadPixels(Engine::renderer.load(),nullptr));};
+        const auto equal=[](const _shared_surface& first,const _shared_surface& second,const Rect& area)
+        {
+            if(!first||!second) return false;
+            for(int y=std::max(0,area.y);y<std::min(first->h,area.y+area.h);++y)
+                for(int x=std::max(0,area.x);x<std::min(first->w,area.x+area.w);++x)
+                {
+                    Uint8 ar,ag,ab,aa,br,bg,bb,ba;
+                    if(!SDL_ReadSurfacePixel(first.get(),x,y,&ar,&ag,&ab,&aa)||!SDL_ReadSurfacePixel(second.get(),x,y,&br,&bg,&bb,&ba)||ar!=br||ag!=bg||ab!=bb||aa!=ba) return false;
+                }
+            return true;
+        };
+        notice->dismiss();notice->showMessage("",60000);
+        engine->renderClear(9,17,25,255);notice->drawSelf();const auto background=capture();
+        engine->renderClear(9,17,25,255);
+        if(!script)
+        {
+            const auto rectangle=notice->rect;
+            engine->fillRect(rectangle.x,rectangle.y,rectangle.w,rectangle.h,custom?20:24,custom?60:27,custom?100:32,custom?128:232);
+            engine->fillRect(rectangle.x,rectangle.y,rectangle.w,1,custom?255:154,custom?0:162,custom?0:174,custom?64:255);
+            engine->fillRect(rectangle.x,rectangle.y+rectangle.h-1,rectangle.w,1,custom?0:82,custom?0:88,custom?255:98,custom?200:255);
+        }
+        verify(equal(background,capture(),{0,0,width,height}),"actual single background/border alpha or script transparency equals explicit pixel oracle");
+        for(const bool colored:{false,true})
+        {
+            notice->dismiss();
+            if(script)
+            {
+                notice->showMessage(colored?"<color=Red>RED":"FIRST",60000);
+                std::string longText;for(int index=0;index<1000;++index) longText+=u8"江湖";
+                notice->showMessage(longText,120000);notice->showMessage("END",90000);
+            }
+            else notice->showMessage(colored?u8"系统：<color=Red>彩色<color=Default>通知":u8"系统：中文通知换行与居中。",60000);
+            engine->renderClear(9,17,25,255);notice->drawSelf();auto actual=capture();
+            const auto cached=notice->textImage;notice->onUpdate();notice->drawSelf();
+            verify(cached&&cached==notice->textImage,"unchanged update/draw reuses the actual cached texture");
+            int textWidth=0,textHeight=0;verify(engine->getImageSize(cached,textWidth,textHeight),"configured text is actually rasterized");
+            const auto expectedColor=custom?0xFF339966u:0xFFF4F4F4u;
+            if(script)
+            {
+                const int lineHeight=font+(custom?6:3),visible=notice->rect.h/lineHeight;
+                verify(textHeight==visible*lineHeight,"long script keeps only its visible bottom-line budget");
+                auto last=engine->createTextWithFontData(notice->fontData.get(),notice->fontLength,"END",font,expectedColor,0);
+                int lastWidth=0,lastHeight=0;verify(engine->getImageSize(last,lastWidth,lastHeight),"independent final-marker glyph rasterizes");
+                // Script glyphs are first composed into a transparent text texture, then blended over the scene.
+                if(engine->beginDrawTalk(lastWidth,lineHeight)) {engine->drawImage(last,0,0);last=engine->endDrawTalk();}
+                engine->renderClear(9,17,25,255);engine->drawImage(last,notice->rect.x,notice->rect.y+notice->rect.h-lineHeight);
+                verify(equal(actual,capture(),{notice->rect.x,notice->rect.y+notice->rect.h-lineHeight,lastWidth,lineHeight}),"actual final line is END at left/bottom, with default color restored after an unclosed red message");
+            }
+            else if(!colored)
+            {
+                auto text=engine->createTextWithFontData(notice->fontData.get(),notice->fontLength,notice->currentMessage,font,expectedColor,std::max(1,notice->rect.w-2*(custom?23:14)));
+                // The plain-notice path must keep the existing engine font measurement and centering.
+                engine->renderClear(9,17,25,255);
+                const auto rectangle=notice->rect;
+                engine->fillRect(rectangle.x,rectangle.y,rectangle.w,rectangle.h,custom?20:24,custom?60:27,custom?100:32,custom?128:232);
+                engine->fillRect(rectangle.x,rectangle.y,rectangle.w,1,custom?255:154,custom?0:162,custom?0:174,custom?64:255);
+                engine->fillRect(rectangle.x,rectangle.y+rectangle.h-1,rectangle.w,1,custom?0:82,custom?0:88,custom?255:98,custom?200:255);
+                engine->drawImage(text,rectangle.x+(rectangle.w-textWidth)/2,rectangle.y+(rectangle.h-textHeight)/2);
+                verify(equal(actual,capture(),{0,0,width,height}),"plain authored notice equals the original measured-and-centered engine text path");
+            }
+            if(!artifact.empty()&&actual)
+            {
+                const auto path=std::filesystem::u8path(artifact);
+                verify(IMG_SavePNG(actual.get(),(path.parent_path()/(path.stem().u8string()+(colored?"-color.png":"-plain.png"))).u8string().c_str()),"save authored notice software frame");
+            }
+        }
+        auto root=std::make_shared<Element>();root->rect={0,0,width,height};
+        auto button=std::make_shared<Button>();button->rect={std::max(0,notice->rect.x),std::max(0,notice->rect.y),40,20};button->visible=button->activated=true;
+        auto* previousParent=notice->parent;root->addChild(button);root->addChild(notice);
+        for(const bool touch:{false,true}) {button->result=erNone;verify(clickControl(*root,button,touch)&&(button->getResult()&erClick),"software mouse and touch pass through the authored notice to a real button");}
+        for(const auto action:{UIAction::Confirm,UIAction::Cancel,UIAction::NavigateDown}) verify(!notice->handleUIAction(action),"authored notice leaves controller actions unhandled");
+        root->removeAllChild();if(previousParent) previousParent->addChild(notice);
+        metrics<<script<<'\t'<<width<<'\t'<<height<<'\t'<<font<<'\t'<<layout.padding<<'\t'<<layout.lineGap<<'\t'<<notice->rect.x<<'\t'<<notice->rect.y<<'\t'<<notice->rect.w<<'\t'<<notice->rect.h<<'\n';
+        return ok;
+    }
+    static bool noticeLifetimes(SystemNotice& notice,bool script)
+    {
+        notice.dismiss();notice.setTime(100);
+        if(script)
+        {
+            notice.showMessage("A",100);notice.showMessage("B",200);notice.setTime(201);notice.onUpdate();
+            if(notice.messages.size()!=1||notice.currentMessage!="B") return false;
+            notice.setTime(50);notice.onUpdate();if(notice.messages.front().beginTime!=50) return false;
+            notice.setTime(251);notice.onUpdate();if(notice.visible||!notice.messages.empty()) return false;
+            for(int index=0;index<16;++index) notice.showMessage(std::to_string(index),60000);
+            if(notice.messages.size()!=15||notice.messages.front().text!="1") return false;
+        }
+        else
+        {
+            notice.showMessage("old");notice.showMessage("replacement");notice.setTime(7100);notice.onUpdate();
+            if(!notice.visible||notice.currentMessage!="replacement") return false;
+            notice.setTime(7101);notice.onUpdate();if(notice.visible) return false;
+        }
+        notice.dismiss();return !notice.visible&&notice.currentMessage.empty()&&notice.messages.empty()&&!notice.textImage;
+    }
+	static bool conversationTemplateStyles(ChooseMenu& menu)
+	{
+		bool ok=true;
+		const auto verify=[&](bool value,const char* message) { if(!value) {std::cerr<<"FAIL U3-B1: "<<message<<std::endl;ok=false;} };
+		std::vector<std::string> options(7,u8"继续旅行");std::vector<bool> visible(options.size(),true);visible[1]=false;
+		verify(prepareOrdinaryChoice(menu,u8"请选择",options,visible),"prepare real choice list");
+		const int font=menu.selectA?menu.selectA->getFontSize():-1;
+		verify(menu.choiceButtons.size()>=3,"choice fixture reaches third displayed item");
+		for(size_t i=0;i<menu.choiceButtons.size();++i)
+		{
+			verify(menu.choiceButtons[i]->getFontSize()==(i==1?menu.selectB->getFontSize():font),"third and subsequent buttons use actual selectA definition");
+			verify(menu.choiceButtons[i]->index!=1,"hidden original index is absent");
+		}
+		options.assign(50,u8"中文长选项，需要自动换行并且保留脚本原始下标，以便核对跨页的模板引用。");visible.assign(options.size(),true);
+		verify(prepareOrdinaryChoice(menu,u8"分页说明",options,visible)&&menu.currentPageCount>1,"real long choices create pages");
+		verify(menu.nextPageButton&&menu.nextPageButton->getFontSize()==font,"page navigation uses actual selectA definition");
+		menu.changePage(1);
+		for(size_t i=2;i<menu.choiceButtons.size();++i) verify(menu.choiceButtons[i]->getFontSize()==font,"cross-page buttons retain actual template");
+		verify(prepareMultipleChoice(menu,u8"多选",options,visible,2,2),"multiple selection keeps its existing preparation path");
+		verify(menu.multipleConfirmButton&&menu.multipleClearButton&&menu.multipleConfirmButton->getFontSize()==font&&menu.multipleClearButton->getFontSize()==font,
+			"multiple confirm and clear use actual selectA definition");
+		return ok;
+	}
+	static bool clickAuthoredMusicTrack(Option& option)
+	{
+		auto slider = option.music;
+		if (!slider || !slider->slideBtn || slider->lineSize <= 0 || slider->slideEnd <= slider->slideBegin) return false;
+		slider->setPosition(slider->min);
+		option.onUpdate();
+		const int coordinate = slider->slideBegin + (slider->slideEnd - slider->slideBegin) * 3 / 4;
+		// Legacy handles can extend beyond the track; inject inside their shared hit area.
+		const int x = slider->style == ssHorizontal ? coordinate : std::max(slider->rect.x, slider->slideBtn->rect.x) + std::min(slider->rect.w, slider->slideBtn->rect.w) / 2;
+		const int y = slider->style == ssVertical ? coordinate : std::max(slider->rect.y, slider->slideBtn->rect.y) + std::min(slider->rect.h, slider->slideBtn->rect.h) / 2;
+		auto engine = Engine::getInstance();
+		engine->pushEvent(AEvent(ET_MOUSEMOTION, TOUCH_MOUSEID, x, y, false));
+		engine->pushEvent(AEvent(ET_MOUSEDOWN, MBC_MOUSE_LEFT, x, y, false));
+		option.allHandleEvents(); option.onUpdate();
+		engine->pushEvent(AEvent(ET_MOUSEUP, MBC_MOUSE_LEFT, x, y, false));
+		option.allHandleEvents(); option.onUpdate();
+		const int expected = std::min(slider->max, slider->min + slider->pageSize / slider->lineSize);
+		return engine->getEventCount() == 0 && slider->position == expected && expected > slider->min
+			&& std::abs(Config::getMusicVolume() - float(expected - slider->min) / (slider->max - slider->min)) < 0.001f;
+	}
+	static bool authoredConversationState(ConfigDrivenPanel& owner,bool choice,int width,int height,const std::string& artifact,const std::string& directPortrait)
+	{
+		bool ok=true;
+		const auto verify=[&](bool value,const char* message) {if(!value) {std::cerr<<"FAIL U3-B1 authored "<<width<<"x"<<height<<": "<<message<<std::endl;ok=false;}};
+		const bool activeDialogue=!choice&&owner.isRunLoopActive();const int oldIndex=owner.index;
+		setLogicalSize(width,height);resizeElementTree(owner,width,height);owner.visible=true;
+		if(activeDialogue) verify(owner.index==oldIndex,"window-size change preserves the active dialogue page index");
+		auto* engine=Engine::getInstance();
+		const auto click=[&](ChooseMenu& menu,const Rect& rectangle)
+		{
+			const int x=rectangle.x+rectangle.w/2,y=rectangle.y+rectangle.h/2;
+			engine->pushEvent(AEvent(ET_MOUSEMOTION,TOUCH_MOUSEID,x,y,false));engine->pushEvent(AEvent(ET_MOUSEDOWN,MBC_MOUSE_LEFT,x,y,false));
+			menu.allHandleEvents();menu.onEvent();engine->pushEvent(AEvent(ET_MOUSEUP,MBC_MOUSE_LEFT,x,y,false));menu.allHandleEvents();menu.onEvent();
+			verify(engine->getEventCount()==0,"software pointer press/release traverses the event queue");
+		};
+		Rect ink{};
+		if(choice)
+		{
+			auto& menu=static_cast<ChooseMenu&>(owner);
+			verify(conversationTemplateStyles(menu),"actual authored template governs all dynamic button kinds after resize");
+			ChooseMenu::SelectionConfiguration ordinary;ordinary.message=u8"普通选择";ordinary.options={u8"继续",u8"返回"};ordinary.alignToDialog=true;
+			verify(menu.prepareSelection(ordinary)&&menu.choiceButtons.size()==2,"ordinary two-choice presentation uses its production preparation");
+			if(!menu.choiceButtons.empty()) {click(menu,menu.choiceButtons.front()->rect);verify(menu.getSelection()==0,"ordinary two-choice actual pointer hit");}
+			std::vector<std::string> options(7,u8"继续旅程");std::vector<bool> visible(options.size(),true);visible[1]=false;
+			verify(prepareOrdinaryChoice(menu,u8"请选择",options,visible),"prepare authored ordinary list");
+			verify(menu.selectA&&menu.selectA->getFontSize()==27,"production editor font reaches real selectA");
+			if(menu.choiceButtons.size()>2) ink=menu.choiceButtons[2]->rect;
+			engine->renderClear(0,0,0,255);menu.drawAll();
+			auto pixels=make_shared_surface(SDL_RenderReadPixels(Engine::renderer.load(),nullptr));int green=0;
+			if(pixels) for(int y=std::max(0,ink.y);y<std::min(pixels->h,ink.y+ink.h);++y) for(int x=std::max(0,ink.x);x<std::min(pixels->w,ink.x+ink.w);++x)
+			{Uint8 r=0,g=0,b=0,a=0;if(SDL_ReadSurfacePixel(pixels.get(),x,y,&r,&g,&b,&a)&&g>r+20&&g>b+20) ++green;}
+			verify(green>10,"third option actually draws the authored normal color instead of legacy red");
+			if(!artifact.empty()&&pixels) verify(IMG_SavePNG(pixels.get(),artifact.c_str()),"authored choice software frame saved");
+			if(!menu.choiceButtons.empty()) {click(menu,menu.choiceButtons.front()->rect);verify(menu.getSelection()==0&&!menu.isInSelecting,"real list pointer hit returns the original visible index");}
+			verify(prepareOrdinaryChoice(menu,u8"控制器",options,visible),"restore list for software controller actions");
+			menu.handleUIAction(UIAction::NavigateDown);menu.handleUIAction(UIAction::Confirm);
+			verify(menu.getSelection()==2,"software controller skips the hidden original index");
+			std::vector<std::string> longOptions(50,u8"长中文选项，用于分页、末页边界以及翻页后过期命中的软件回归。");visible.assign(longOptions.size(),true);
+			verify(prepareOrdinaryChoice(menu,u8"长选项分页",longOptions,visible)&&menu.currentPageCount>1,"long authored list paginates");
+			if(menu.nextPageButton) {click(menu,menu.nextPageButton->rect);verify(menu.currentPageIndex==1,"real pointer opens the next computed page");}
+			if(!menu.choiceButtons.empty())
+			{
+				const Rect old=menu.choiceButtons.front()->rect;const int x=old.x+old.w/2,y=old.y+old.h/2;
+				engine->pushEvent(AEvent(ET_MOUSEMOTION,TOUCH_MOUSEID,x,y,false));engine->pushEvent(AEvent(ET_MOUSEDOWN,MBC_MOUSE_LEFT,x,y,false));menu.allHandleEvents();
+				menu.changePage(1);engine->pushEvent(AEvent(ET_MOUSEUP,MBC_MOUSE_LEFT,x,y,false));menu.allHandleEvents();menu.onEvent();
+				verify(menu.getSelection()==-1&&menu.isInSelecting,"page change cancels the old pointer transaction");
+			}
+			menu.changePage(100000);verify(menu.currentPageIndex==menu.currentPageCount-1&&menu.nextPageButton&&!menu.nextPageButton->activated,"final page disables its next control");
+			visible.assign(options.size(),true);visible[1]=false;
+			verify(prepareMultipleChoice(menu,u8"多选",options,visible,2,2),"authored multiple choice prepares");
+			if(menu.choiceButtons.size()>=2&&menu.multipleClearButton&&menu.multipleConfirmButton)
+			{
+				if(!artifact.empty()) {engine->renderClear(0,0,0,255);menu.drawAll();auto pixels=make_shared_surface(SDL_RenderReadPixels(Engine::renderer.load(),nullptr));const auto path=std::filesystem::u8path(artifact);verify(pixels&&IMG_SavePNG(pixels.get(),(path.parent_path()/(path.stem().u8string()+"-multiple.png")).u8string().c_str()),"multiple footer software frame");}
+				click(menu,menu.choiceButtons[0]->rect);click(menu,menu.multipleClearButton->rect);verify(menu.getMultipleSelection().empty(),"real clear control clears the existing multiple selection");
+				click(menu,menu.choiceButtons[0]->rect);click(menu,menu.choiceButtons[1]->rect);click(menu,menu.multipleConfirmButton->rect);
+				verify(menu.getMultipleSelection()==std::vector<int>({0,2}),"real multiple confirm retains original script indices");
+			}
+			for(int side:{0,1})
+			{
+				ChooseMenu::SelectionConfiguration configuration;configuration.message=u8"包含姓名与头像的选择";configuration.options=options;configuration.visibleOptions=visible;configuration.choosePlus=true;configuration.speakerName=u8"示例人物";configuration.dialogPosition=side;
+				configuration.portraitFileName=directPortrait;
+				INIReader heads("ini/ui/dialog/headfile.ini");for(int i=0;i<32&&configuration.portraitFileName.empty();++i) configuration.portraitFileName=heads.Get("PORTRAIT",std::to_string(i),"");
+				verify(menu.prepareSelection(configuration)&&menu.speakerLabel&&menu.speakerLabel->visible,"ChoosePlus speaker state uses the existing layout");
+				verify(!menu.portraitImage||configuration.portraitFileName.empty()||menu.portraitImage->impImage!=nullptr,"ChoosePlus uses actual mapped portrait media");
+				if(!artifact.empty()) {engine->renderClear(0,0,0,255);menu.drawAll();auto pixels=make_shared_surface(SDL_RenderReadPixels(Engine::renderer.load(),nullptr));const auto path=std::filesystem::u8path(artifact);verify(pixels&&IMG_SavePNG(pixels.get(),(path.parent_path()/(path.stem().u8string()+"-plus-"+std::to_string(side)+".png")).u8string().c_str()),"ChoosePlus left/right software frame");}
+			}
+		}
+		else
+		{
+			auto& dialog=static_cast<Dialog&>(owner);auto label=dialog.getComponentByName<TalkLabel>("label");
+			if(!label) return false;
+			verify(label->fontSize==22&&label->color==0xFF334466,"production editor dialog font and default color reach TalkLabel");
+			std::string text;for(int i=0;i<200;++i) text+=u8"江湖";
+			const auto pages=label->splitTalkString(text);verify(pages.size()>1&&pages.front().talkChar.size()==51,"authored line and character counts control pagination");
+			std::string portrait=directPortrait;for(int i=0;i<32&&portrait.empty();++i) portrait=dialog.getHeadName(i);
+			verify(!portrait.empty(),"dialog fixture has an actual script portrait");
+			for(int side:{0,1,2})
+			{
+				dialog.setHead1(side==1?portrait:"");if(side==2) dialog.setHead2(portrait);
+				dialog.setRunning(true);dialog.setTalkStr(text);verify(!label->isPageComplete(),"new page starts typing");
+				if(side>0) {const auto head=dialog.getComponentByName<ImageContainer>(side==1?"head1":"head2");verify(head&&head->impImage!=nullptr,"left/right dialog state loads actual mapped portrait media");}
+				const int index=dialog.index;verify(dialog.handleUIAction(UIAction::Cancel)&&dialog.index==index,"controller cancellation does not skip story state");
+				dialog.handleUIAction(UIAction::Confirm);verify(label->isPageComplete()&&dialog.index==index,"first confirmation only completes typing");
+				verify(label->rect.y+2*26+22<=label->rect.y+label->rect.h,"authored last row fits the actual dialog body");
+				engine->renderClear(0,0,0,255);dialog.drawAll();auto pixels=make_shared_surface(SDL_RenderReadPixels(Engine::renderer.load(),nullptr));
+				int blue=0;const int last=label->rect.y+2*26;
+				if(pixels) for(int y=std::max(0,last);y<std::min(pixels->h,last+22);++y) for(int x=std::max(0,label->rect.x);x<std::min(pixels->w,label->rect.x+label->rect.w);++x)
+				{Uint8 r=0,g=0,b=0,a=0;if(SDL_ReadSurfacePixel(pixels.get(),x,y,&r,&g,&b,&a)&&b>g+10&&g>r+5) ++blue;}
+				verify(blue>10,"real authored dialog draws its last row with the configured color");
+				if(!artifact.empty()&&pixels) {const auto path=std::filesystem::u8path(artifact);verify(IMG_SavePNG(pixels.get(),(path.parent_path()/std::filesystem::u8path(path.stem().u8string()+"-"+std::to_string(side)+".png")).u8string().c_str()),"dialog portrait state software frame saved");}
+				dialog.handleUIAction(UIAction::Confirm);verify(dialog.index==index+1&&!label->isPageComplete(),"next confirmation advances exactly one page");
+			}
+			dialog.setRunning(true);dialog.setTalkStr(u8"结束");dialog.handleUIAction(UIAction::Confirm);dialog.handleUIAction(UIAction::Confirm);
+			verify(!dialog.isRunLoopActive(),"completed last dialog page exits through the existing confirmation path");
+			dialog.setRunning(true);dialog.setTalkStr(text);dialog.handleUIAction(UIAction::Confirm);dialog.handleUIAction(UIAction::Confirm);
+			const int before=dialog.index;resizeElementTree(dialog,width,height);
+			const auto restored=dialog.getComponentByName<TalkLabel>("label");
+			const auto restoredHead=dialog.getComponentByName<ImageContainer>("head2");
+			verify(dialog.index==before&&restored&&!restored->isPageComplete()&&restoredHead&&restoredHead->impImage!=nullptr,"resize restores active dialog page and portrait through production reload");
+		}
+		return ok;
+	}
+
+
+    static bool authoredPassiveState(GameManager& game,const std::shared_ptr<ConfigDrivenPanel>& owner,bool message,
+        int width,int height,const std::string& artifact,std::ostream* metrics,const std::string& pack)
+    {
+        bool ok=true;
+        const auto verify=[&](bool value,const char* note) {if(!value) {std::cerr<<"FAIL U3-B2: "<<note<<" "<<pack<<" "<<width<<"x"<<height<<std::endl;ok=false;}};
+        auto* engine=Engine::getInstance();setLogicalSize(width,height);
+        std::string savedMessage;UTime savedBegin=0;
+        if(message) {const auto box=std::static_pointer_cast<MsgBox>(owner);savedMessage=box->currentMessage;savedBegin=box->beginTime;}
+        resizeElementTree(*game.menu->bottomMenu,width,height);resizeElementTree(*game.menu->timerMenu,width,height);resizeElementTree(*owner,width,height);
+        if(message&&!savedMessage.empty()) {const auto box=std::static_pointer_cast<MsgBox>(owner);verify(box->currentMessage==savedMessage&&box->beginTime==savedBegin,"resize preserves message contents and start time");}
+        const Rect base=owner->rect;
+        auto label=owner->getComponentByName<Label>(message?"label":"timeLabel");
+        verify(label&&label->fontSize==22&&label->color==0xFF229944&&label->minimumFontSize==8,"authored font/color/minimum reaches the actual label");
+        if(!label) return false;
+        verify(!owner->coverMouse&&!owner->needEvents&&!label->coverMouse,"passive surfaces retain production input policy");
+        if(owner->impImage)
+        {
+            engine->renderClear(0,0,0,255);owner->onDraw();
+            auto pixels=make_shared_surface(SDL_RenderReadPixels(Engine::renderer.load(),nullptr));int backgroundInk=0;
+            if(pixels) for(int y=std::max(0,owner->rect.y);y<std::min(pixels->h,owner->rect.y+owner->rect.h);++y)
+                for(int x=std::max(0,owner->rect.x);x<std::min(pixels->w,owner->rect.x+owner->rect.w);++x)
+                {Uint8 r=0,g=0,b=0,a=0;if(SDL_ReadSurfacePixel(pixels.get(),x,y,&r,&g,&b,&a)&&(r||g||b)) ++backgroundInk;}
+            verify(backgroundInk>4,"actual authored window image paints software pixels");
+            if(pixels&&!artifact.empty()) {const auto file=std::filesystem::u8path(artifact);verify(IMG_SavePNG(pixels.get(),(file.parent_path()/(file.stem().u8string()+"-window.png")).u8string().c_str()),"passive window PNG saved");}
+        }
+        const auto update=[](Element& element) {element.onUpdate();};
+        const auto capture=[&](const std::string& suffix,bool red)
+        {
+            engine->renderClear(0,0,0,255);owner->drawAll();
+            auto pixels=make_shared_surface(SDL_RenderReadPixels(Engine::renderer.load(),nullptr));int ink=0;
+            if(pixels) for(int y=std::max(0,label->rect.y);y<std::min(pixels->h,label->rect.y+label->rect.h);++y)
+                for(int x=std::max(0,label->rect.x);x<std::min(pixels->w,label->rect.x+label->rect.w);++x)
+                {Uint8 r=0,g=0,b=0,a=0;if(SDL_ReadSurfacePixel(pixels.get(),x,y,&r,&g,&b,&a)&&(red?r>220&&g<40&&b<40:g>r+20&&g>b+20)) ++ink;}
+            verify(ink>4,red?"color tags draw actual red glyphs":"actual text glyphs use authored color");
+            if(pixels&&!artifact.empty()) {const auto file=std::filesystem::u8path(artifact);verify(IMG_SavePNG(pixels.get(),(file.parent_path()/(file.stem().u8string()+suffix+".png")).u8string().c_str()),"passive software PNG saved");}
+        };
+        if(message)
+        {
+            const auto box=std::static_pointer_cast<MsgBox>(owner);
+            verify(label->autoNextLine&&label->autoShrink,"MsgBox forces wrapping/shrink regardless of saved flags");
+            for(int state=0;state<3;++state)
+            {
+                game.timerStarted=state>0;game.timerHidden=state==2;game.timerSeconds=61;update(*game.menu->timerMenu);
+                box->showMessage(u8"获得物品，已放入包裹。",60000);update(*box);
+                const auto timer=game.menu->timerMenu;const auto bottom=game.menu->bottomMenu;
+                const bool intersects=base.x<timer->rect.x+timer->rect.w&&timer->rect.x<base.x+base.w
+                    &&base.y<timer->rect.y+timer->rect.h&&timer->rect.y<base.y+base.h;
+                const int expected=game.global.feature.qingyuUi&&state==1&&intersects?bottom->rect.y-base.h-12:base.y;
+                verify(box->rect.y==expected,"actual Qingyu overlap/hidden/nonoverlap position follows bottom and timer");
+                if(metrics) *metrics<<pack<<'\t'<<"message"<<'\t'<<width<<'\t'<<height<<'\t'<<state<<'\t'<<base.x<<'\t'<<base.y<<'\t'<<box->rect.x<<'\t'<<box->rect.y<<'\t'<<intersects<<'\n';
+                if(state==1) capture("-visible-timer",false);
+            }
+            std::string longText;for(int i=0;i<48;++i) longText+=u8"江";
+            box->showMessage(longText,60000);verify(label->getRenderedTextHeight()<=label->rect.h,"long message wraps and shrinks into its real text area");capture("-long",false);
+            box->showMessage(u8"普通消息<color=Red>红色文字<color=Default>",60000);capture("-color",true);
+            const auto before=box->beginTime;resizeElementTree(*box,width,height);
+            label=box->getComponentByName<Label>("label");verify(box->beginTime==before&&box->currentMessage==u8"普通消息<color=Red>红色文字<color=Default>"&&label->getStr()==box->currentMessage,"same-instance reload restores tagged message");
+            update(*box);
+        }
+        else
+        {
+            const auto timer=std::static_pointer_cast<TimerMenu>(owner);
+            for(const auto& value:std::vector<std::pair<int,std::string>>{{61,u8"01分01秒"},{60,u8"01分00秒"},{0,u8"00分00秒"},{6001,u8"100分01秒"}})
+            {
+                game.timerStarted=true;game.timerHidden=false;game.timerSeconds=value.first;update(*timer);
+                verify(timer->visible&&label->getStr()==value.second,"real timer preserves minute/second formatting without hours");
+                if(value.first==61||value.first==6001) capture("-"+std::to_string(value.first),false);
+            }
+            game.timerHidden=true;update(*timer);verify(!timer->visible,"hidden timer does not render");
+            game.timerStarted=false;game.timerHidden=false;update(*timer);verify(!timer->visible,"stopped timer does not render");
+            game.timerStarted=true;game.timerSeconds=61;resizeElementTree(*timer,width,height);update(*timer);
+            label=timer->getComponentByName<Label>("timeLabel");verify(timer->visible&&label&&label->getStr()==u8"01分01秒","resize refresh uses the existing timer state");
+        }
+        for(const auto action:{UIAction::Confirm,UIAction::Cancel,UIAction::NavigateDown}) verify(!owner->handleUIAction(action),"passive surface does not consume software controller actions");
+        auto root=std::make_shared<Element>();root->rect={0,0,width,height};
+        auto button=std::make_shared<Button>();button->rect=owner->rect;button->visible=button->activated=true;
+        root->addChild(button);root->addChild(owner);
+        for(const bool touch:{false,true})
+        {
+            button->result=erNone;verify(clickControl(*root,button,touch)&&(button->getResult()&erClick),"mouse/touch pass through the actual overlay to a real underlay button");
+        }
+        root->removeAllChild();
+        return ok;
+    }
+	static bool pressAuthoredTitleButton(Title& title, const PElement& control)
+	{
+		if (!control) return false;
+		auto engine = Engine::getInstance(); title.result = erNone; title.setRunning(true);
+		const int x = control->rect.x + control->rect.w / 2, y = control->rect.y + control->rect.h / 2;
+		engine->pushEvent(AEvent(ET_MOUSEMOTION, TOUCH_MOUSEID, x, y, false));
+		engine->pushEvent(AEvent(ET_MOUSEDOWN, MBC_MOUSE_LEFT, x, y, false));
+		title.allHandleEvents();
+		const bool pressed = control->touchingDownID == TOUCH_MOUSEID && engine->getEventCount() == 0;
+		engine->pushEvent(AEvent(ET_MOUSEUP, MBC_MOUSE_LEFT, -1, -1, false));
+		title.allHandleEvents();
+		return pressed && title.result == erNone;
+	}
+
+	static bool clickControl(Element& owner, const PElement& control, bool touch, int mouseButton = MBC_MOUSE_LEFT)
 	{
 		Engine* engine = Engine::getInstance();
 		if (!control || !control->visible || !control->activated) return false;
@@ -64,16 +673,30 @@ public:
 			engine->pushEvent(AEvent(ET_MOUSEMOTION, TOUCH_MOUSEID, x, y, false));
 		}
 		engine->pushEvent(AEvent(touch ? ET_FINGERDOWN : ET_MOUSEDOWN,
-			touch ? 86 : MBC_MOUSE_LEFT, x, y, false));
+			touch ? 86 : mouseButton, x, y, false));
 		owner.allHandleEvents();
 		owner.onEvent();
 		engine->pushEvent(AEvent(touch ? ET_FINGERUP : ET_MOUSEUP,
-			touch ? 86 : MBC_MOUSE_LEFT, x, y, false));
+			touch ? 86 : mouseButton, x, y, false));
 		owner.allHandleEvents();
 		owner.onEvent();
 		return engine->getEventCount() == 0;
 	}
 	static void selectSaveSlot(SaveLoad& menu, int index) { menu.selectSlot(index); }
+	static bool dragStorageControl(Element& owner, const PElement& source, const PElement& target)
+	{
+		if (!source || !target) return false;
+		auto* engine=Engine::getInstance(); owner.visible=true; owner.setRunning(true);
+		const int x=source->rect.x+source->rect.w/2, y=source->rect.y+source->rect.h/2;
+		const int tx=target->rect.x+target->rect.w/2, ty=target->rect.y+target->rect.h/2;
+		for (auto event:std::vector<AEvent>{AEvent(ET_MOUSEMOTION,TOUCH_MOUSEID,x,y,false),AEvent(ET_MOUSEDOWN,MBC_MOUSE_LEFT,x,y,false),
+			AEvent(ET_MOUSEMOTION,TOUCH_MOUSEID,tx,ty,false),AEvent(ET_MOUSEUP,MBC_MOUSE_LEFT,tx,ty,false)})
+		{
+			engine->pushEvent(event); owner.allHandleEvents(); owner.onEvent();
+		}
+		return engine->getEventCount()==0 && owner.currentDragItem==nullptr;
+	}
+	static bool storageRunning(const Element& owner) { return owner.logicRunning; }
 
 	class CapturedResourceScene : public ResourceSelectScene
 	{
@@ -104,6 +727,27 @@ public:
 	{
 		return {panel.lifeBarWidth, panel.lifeBarHeight,
 			panel.lifeBarLeftAdjust, panel.lifeBarTopAdjust};
+	}
+
+	static void drawNpcInfo(NpcInfoPanel& panel) { panel.onDraw(); }
+	static bool npcInfoPointerPassThrough(const std::shared_ptr<NpcInfoPanel>& panel, const Rect& bar)
+	{
+		class PointerProbe : public Element
+		{
+		public:
+			int clicks = 0;
+			void onClick() override { ++clicks; }
+		};
+		auto probe = std::make_shared<PointerProbe>(); probe->rect = bar;
+		Element* parent = panel->parent;
+		Element root; root.coverMouse = false; root.setRunning(true);
+		root.addChild(probe); root.addChild(panel);
+		const bool flags = !panel->coverMouse && !panel->needEvents && !isUIFocusElementAvailable(panel);
+		for (const bool touch : {false, true}) clickControl(root, probe, touch);
+		const bool result = flags && probe->clicks == 2 && !panel->hasPointerDownInTree(TOUCH_MOUSEID)
+			&& Engine::getInstance()->getEventCount() == 0;
+		root.removeChild(panel); if (parent) parent->addChild(panel);
+		return result;
 	}
 
 	static bool dispatchOptionReturnClick(Option& option, bool useTouch)
@@ -156,6 +800,18 @@ public:
 	static void drawResourceSelection(ResourceSelectScene& scene)
 	{
 		scene.drawSelf();
+	}
+
+	static std::shared_ptr<FlatTextButton> entryUpdateBackButton(const ResourceSelectScene& scene)
+	{
+		for (const auto& child : scene.children)
+		{
+			if (child && child->name == "resource-select-install-back")
+			{
+				return std::dynamic_pointer_cast<FlatTextButton>(child);
+			}
+		}
+		return nullptr;
 	}
 
 	static Rect resourcePanelRect(const ResourceSelectScene& scene)
@@ -349,7 +1005,77 @@ public:
 				"whole card fits the list viewport");
 		}
 		capture("main", cards);
-		presentProgramUpdateAction(scene);
+		const int previousSelection = scene.resourceList->getSelectedIndex();
+		const int revisionIndex = resourceEntryIndexByGameId(scene, "YYCS_PLAYER_REVISION");
+		const int sampleIndex = revisionIndex >= 0 ? revisionIndex : previousSelection;
+		if (sampleIndex >= 0)
+		{
+			// Supply a catalog match locally so all button states are reproducible offline.
+			const auto previousCatalogState = scene.catalogCheckState;
+			auto& entry = scene.resourceEntries[sampleIndex];
+			const auto previousEntry = entry;
+			entry.onlineAvailable = true;
+			entry.onlineVersion = entry.localVersion;
+			scene.catalogCheckState = ResourceSelectScene::CatalogCheckState::Ready;
+			selectResourceEntry(scene, sampleIndex);
+			for (bool hasDownload : {false, true})
+			{
+				for (bool hasRemove : {false, true})
+				{
+					scene.onlineActionButton->visible = hasDownload;
+					scene.resourceRemoveButton->visible = hasRemove;
+					scene.updateLayout(scene.rect.w, scene.rect.h);
+					const Rect title = scene.detailTitleArea;
+					const Rect download = scene.onlineActionButton->rect;
+					const Rect remove = scene.resourceRemoveButton->rect;
+					verify(title.h > 0 && title.w == scene.detailBodyArea.w &&
+						title.y + title.h <= scene.coverArea.y &&
+						(!hasDownload || title.y + title.h <= download.y) &&
+						(!hasRemove || title.y + title.h <= remove.y) &&
+						(!hasDownload || !hasRemove || remove.x + remove.w <= download.x),
+						"the full-width title clears the cover and each visible action");
+				}
+			}
+			capture("detail-title-actions", {scene.detailTitleArea, scene.resourceRemoveButton->rect,
+				scene.onlineActionButton->rect});
+			const auto& card = scene.resourceList->cards[sampleIndex];
+			if (card->descriptionButton->visible)
+			{
+				const Rect title = card->titleLabel->rect;
+				const Rect button = card->descriptionButton->rect;
+				verify(title.y + title.h <= button.y || title.x + title.w <= button.x,
+					"the card title clears its description button");
+				if (revisionIndex >= 0 && scene.rect.w == 1000 && scene.rect.h == 500)
+				{
+					int width = 0, height = 0;
+					verify(scene.engine->measureText(card->content.title, card->titleLabel->minimumFontSize,
+						width, height) && (width <= title.w || (card->titleLabel->autoNextLine
+							&& card->titleLabel->getRenderedTextHeight() <= title.h)),
+						"the complete revision name fits on the card in the rendered font");
+				}
+			}
+			scene.selectedDetails.name.clear();
+			for (int repeat = 0; repeat < 10; ++repeat)
+			{
+				scene.selectedDetails.name += u8"月影传说（玩家修订版）";
+			}
+			scene.selectedDetails.titleWidth = 0;
+			scene.updateLayout(scene.rect.w, scene.rect.h);
+			std::string renderedName;
+			for (const auto& line : scene.selectedDetails.titleLines)
+			{
+				int width = 0, height = 0;
+				verify(scene.engine->measureText(line, scene.selectedDetails.titleFontSize, width, height)
+					&& width <= scene.detailTitleArea.w, "each title line fits at its actual font size");
+				renderedName += line;
+			}
+			verify(renderedName == scene.selectedDetails.name && scene.selectedDetails.titleLines.size() > 2,
+				"the wrapped title retains every character, including the last page");
+			entry = previousEntry;
+			scene.catalogCheckState = previousCatalogState;
+			selectResourceEntry(scene, previousSelection);
+		}
+		const bool programUpdateAvailable = presentProgramUpdateAction(scene);
 		scene.drawSelf();
 		const std::vector<std::shared_ptr<FlatTextButton>> header = { scene.cheatHelpButton,
 			scene.saveManagementButton, scene.displaySettingsButton, scene.programActionButton,
@@ -370,11 +1096,16 @@ public:
 		{
 			scene.focusManager.focusNode("check-updates");
 			scene.onHandleUIAction(UIAction::NavigateLeft);
-			verify(scene.focusManager.getFocusedElement() == scene.programActionButton,
-				"header left follows the visible program button");
+			const PElement settings = scene.displaySettingsButton
+				? scene.displaySettingsButton : scene.saveManagementButton;
+			verify(scene.focusManager.getFocusedElement() == (programUpdateAvailable
+				? scene.programActionButton : settings),
+				"header left follows the visible action order");
 			scene.onHandleUIAction(UIAction::NavigateLeft);
-			verify(scene.focusManager.getFocusedElement() == (scene.displaySettingsButton
-				? scene.displaySettingsButton : scene.saveManagementButton), "program back follows header order");
+			verify(scene.focusManager.getFocusedElement() == (programUpdateAvailable
+				? settings : scene.displaySettingsButton
+					? scene.saveManagementButton : scene.cheatHelpButton),
+				"the next header action follows the visible action order");
 			scene.focusManager.focusNode("check-updates");
 			scene.onHandleUIAction(UIAction::NavigateDown);
 			verify(scene.focusManager.getFocusedElement() == scene.resourceList,
@@ -384,6 +1115,50 @@ public:
 		scene.drawSelf();
 		capture("program-confirm", { scene.resourceInstallPrimaryButton->rect, scene.resourceInstallSecondaryButton->rect });
 		scene.dismissResourceInstallDialog();
+		scene.resourceInstallOperation = ResourceSelectScene::ResourceInstallOperation::OnlineDownload;
+		scene.resourceInstallDialogState = ResourceSelectScene::ResourceInstallDialogState::Confirming;
+		scene.resourceUpdatePromptedByEntry = true;
+		scene.pendingResourceInstall.requestedResourceInstalled = true;
+		scene.pendingResourceInstall.requestedGameId = "ENTRY_UPDATE";
+		scene.setMainControlsAvailable(false);
+		const auto entryBack = entryUpdateBackButton(scene);
+		for (const int itemCount : { 1, 5 })
+		{
+			scene.pendingResourceInstall.items.clear();
+			for (int index = 0; index < itemCount; ++index)
+			{
+				ResourceSelectScene::ResourceInstallConfirmationItem item;
+				item.title = u8"待更新游戏 " + std::to_string(index + 1);
+				item.version = "1.0.1";
+				item.targetDirectoryName = "entry-update-" + std::to_string(index + 1);
+				item.releaseNotes = u8"更新游戏资源，返回后可以重新选择其他游戏。";
+				item.replacing = true;
+				scene.pendingResourceInstall.items.push_back(item);
+			}
+			scene.refreshResourceInstallDialogControls();
+			scene.semanticFocusVisible = scene.focusManager.focusNode("install-secondary");
+			verify(entryBack && entryBack->visible && entryBack->activated,
+				"entry update has an explicit touch Back action");
+			if (entryBack)
+			{
+				std::vector<Rect> controls = { scene.resourceInstallPrimaryButton->rect,
+					scene.resourceInstallSecondaryButton->rect, entryBack->rect };
+				if (itemCount > 1)
+				{
+					controls.push_back(scene.resourceInstallPreviousPageButton->rect);
+					controls.push_back(scene.resourceInstallNextPageButton->rect);
+				}
+				capture(itemCount == 1 ? "entry-update" : "entry-update-pages", controls);
+			}
+		}
+		scene.pendingDownloadUsesMeteredNetwork = true;
+		scene.pendingMeteredDownloadConfirmed = true;
+		scene.refreshResourceInstallDialogControls();
+		verify(!entryBack || (!entryBack->visible && !entryBack->activated),
+			"metered confirmation keeps its existing Back action without a duplicate");
+		scene.dismissResourceInstallDialog();
+		verify(!entryBack || (!entryBack->visible && !entryBack->activated),
+			"entry Back is unavailable after the prompt closes");
 		scene.resourceInstallOperation = ResourceSelectScene::ResourceInstallOperation::ResourceRemoval;
 		scene.resourceInstallDialogState = ResourceSelectScene::ResourceInstallDialogState::Confirming;
 		scene.pendingResourceRemoval.entries.clear();
@@ -417,7 +1192,8 @@ public:
 		scene.setDisplaySettingsControlsVisible(true);
 		scene.semanticFocusVisible = scene.focusManager.focusNode("display-settings-next-1");
 		scene.drawSelf();
-		std::vector<Rect> settings{ scene.displaySettingsApplyButton->rect, scene.displaySettingsBackButton->rect };
+		std::vector<Rect> settings{ scene.displaySettingsApplyButton->rect,
+			scene.displaySettingsClearCacheButton->rect, scene.displaySettingsBackButton->rect };
 		for (const auto& button : scene.displaySettingsNextButtons) settings.push_back(button->rect);
 		capture("settings", settings);
 		verify(settings.back().y + settings.back().h + 24 <= settings.front().y,
@@ -622,6 +1398,223 @@ public:
 		return ok;
 	}
 
+	static bool resourceDescriptionPaging(CapturedResourceScene& scene,
+		HeadlessPhysicalInputTest::FrameDriver& driver, VirtualGamepadTest::VirtualGamepad& gamepad)
+	{
+		const auto previousDetails = scene.selectedDetails;
+		const int selected = scene.resourceList->getSelectedIndex();
+		const int firstVisible = scene.resourceList->getFirstVisibleIndex();
+#ifdef __MOBILE__
+		const auto& entry = scene.resourceList->cards.at(selected)->descriptionButton;
+		if (entry == nullptr || !entry->visible || !entry->activated)
+		{
+			return false;
+		}
+#endif
+		scene.selectedDetails.name = u8"资源简介翻页测试";
+		scene.selectedDetails.description = u8"正文第一行。\n\n";
+		scene.selectedDetails.descriptionWidth = 0;
+		for (int line = 0; line < 10; ++line)
+		{
+			scene.selectedDetails.description +=
+				u8"这段文字用于检查狭窄窗口中的自动换行，以及浏览简介时的资源列表位置。\n";
+		}
+		scene.selectedDetails.description += u8"这是正文最后一行。";
+
+		const auto capture = [&](const char* label)
+		{
+			drawResourceSelection(scene);
+			if (const char* output = std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY"))
+			{
+				const auto file = std::filesystem::u8path(output) /
+					(std::string("resource-description-") + std::to_string(scene.rect.w) + "x" +
+						std::to_string(scene.rect.h) + "-" + label + ".png");
+				return scene.afterPrompt && IMG_SavePNG(scene.afterPrompt.get(), file.string().c_str());
+			}
+			return true;
+		};
+		const auto listUnchanged = [&]()
+		{
+			return scene.resourceList->getSelectedIndex() == selected &&
+				scene.resourceList->getFirstVisibleIndex() == firstVisible;
+		};
+		Engine* engine = Engine::getInstance();
+		const auto swipe = [&](const Rect& area, int deltaY, EventType endEvent = ET_FINGERUP)
+		{
+			const int x = area.x + area.w / 2;
+			const int y = area.y + area.h / 2;
+			const EventTouchID touchId = 58;
+			engine->pushEvent(AEvent(ET_FINGERDOWN, touchId, x, y, false));
+			engine->pushEvent(AEvent(ET_FINGERMOTION, touchId, x, y + deltaY, false));
+			engine->pushEvent(AEvent(endEvent, touchId, x, y + deltaY, false));
+			scene.allHandleEvents();
+		};
+		const auto dragDescriptionThumb = [&](bool toEnd)
+		{
+			const Rect track = scene.descriptionScrollbar->rect;
+			const Rect thumb = scene.descriptionScrollbar->getThumbRect();
+			const int targetY = toEnd ? track.y + track.h - 1 : track.y;
+			swipe(thumb, targetY - (thumb.y + thumb.h / 2));
+		};
+		const auto verify = [&](bool passed, const char* message)
+		{
+			if (!passed)
+			{
+				std::cerr << "FAIL description " << scene.rect.w << 'x' << scene.rect.h
+					<< ": " << message << std::endl;
+			}
+			return passed;
+		};
+		bool ok = capture("inline-first");
+		const Rect inlineArea = scene.inlineDescriptionArea;
+		const int inlinePageCount = scene.selectedDetails.descriptionPageCount;
+		ok = inlineArea.w > 0 && inlineArea.h > 0 && inlinePageCount > 1 &&
+			scene.selectedDetails.descriptionPage == 0 && scene.descriptionScrollbar->visible && ok;
+		dragDescriptionThumb(true);
+		ok = verify(scene.selectedDetails.descriptionPage == inlinePageCount - 1 && listUnchanged(),
+			"dragging the inline thumb reaches the last description page") && ok;
+		ok = capture("inline-scrollbar-end") && ok;
+		dragDescriptionThumb(false);
+		ok = scene.selectedDetails.descriptionPage == 0 && listUnchanged() && ok;
+#ifndef __MOBILE__
+		const Rect thumb = scene.descriptionScrollbar->getThumbRect();
+		const int thumbX = thumb.x + thumb.w / 2;
+		const int thumbY = thumb.y + thumb.h / 2;
+		const int listX = scene.resourceListArea.x + scene.resourceListArea.w / 2;
+		const int listY = scene.resourceList->cards.at(firstVisible)->rect.y + 15;
+		engine->pushEvent(AEvent(ET_MOUSEDOWN, MBC_MOUSE_LEFT, thumbX, thumbY, false));
+		engine->pushEvent(AEvent(ET_MOUSEMOTION, TOUCH_MOUSEID, listX, listY, false));
+		engine->pushEvent(AEvent(ET_MOUSEUP, MBC_MOUSE_LEFT, listX, listY, false));
+		scene.allHandleEvents();
+		ok = verify(listUnchanged(), "a description thumb held across the resource list keeps its input") && ok;
+		ok = capture("inline-mouse-drag") && ok;
+		dragDescriptionThumb(false);
+		ok = scene.selectedDetails.descriptionPage == 0 && ok;
+#endif
+		swipe(inlineArea, -8);
+		swipe(inlineArea, -48, ET_FINGERCANCEL);
+		ok = scene.selectedDetails.descriptionPage == 0 && listUnchanged() && ok;
+		swipe(inlineArea, -48);
+		ok = scene.selectedDetails.descriptionPage == 1 && listUnchanged() && ok;
+		ok = capture("inline-swiped") && ok;
+		swipe(inlineArea, 48);
+		ok = scene.selectedDetails.descriptionPage == 0 && listUnchanged() && ok;
+#ifdef __MOBILE__
+		for (int page = 0; page <= inlinePageCount; ++page)
+		{
+			swipe(inlineArea, -48);
+		}
+#else
+		for (int page = 0; page <= inlinePageCount; ++page)
+		{
+			AEvent wheel(ET_MOUSEWHEEL, 1, inlineArea.x + inlineArea.w / 2,
+				inlineArea.y + inlineArea.h / 2, false);
+			ok = scene.handleEvent(wheel) && ok;
+		}
+#endif
+		ok = scene.selectedDetails.descriptionPage == inlinePageCount - 1 &&
+			!scene.selectedDetails.descriptionLines.empty() &&
+			scene.selectedDetails.descriptionLines.back() == u8"这是正文最后一行。" &&
+			listUnchanged() && ok;
+		ok = capture("inline-last") && ok;
+#ifdef __MOBILE__
+		const auto tap = [&](const Rect& area)
+		{
+			const int x = area.x + area.w / 2;
+			const int y = area.y + area.h / 2;
+			const EventTouchID touchId = 57;
+			engine->pushEvent(AEvent(ET_FINGERDOWN, touchId, x, y, false));
+			engine->pushEvent(AEvent(ET_FINGERUP, touchId, x, y, false));
+			scene.allHandleEvents();
+		};
+		const bool wasRunning = scene.logicRunning;
+		tap(entry->rect);
+		ok = verify(scene.resourceList->visible && scene.resourceList->activated && scene.logicRunning == wasRunning &&
+			scene.selectedDetails.descriptionPage == inlinePageCount - 1 && listUnchanged(),
+			"tapping the selected card's description keeps the inline page and list visible") && ok;
+#endif
+		dragDescriptionThumb(false);
+		ok = driver.tapButton(gamepad, SDL_GAMEPAD_BUTTON_NORTH) &&
+			scene.focusManager.getFocusedNodeId() == "resource-description" &&
+			scene.resourceList->visible && scene.resourceList->activated &&
+			scene.selectedDetails.descriptionPage == 0 && listUnchanged() && ok;
+		ok = capture("first") && ok;
+		const auto prompt = scene.controllerPromptOptions();
+		ok = scene.shouldShowControllerPrompts() &&
+			scene.descriptionScrollbar->visible &&
+			scene.descriptionScrollbar->rect.y + scene.descriptionScrollbar->rect.h <= prompt.y && ok;
+		const Rect inlineTrack = scene.descriptionScrollbar->rect;
+		const int inlineTextWidth = scene.selectedDetails.descriptionWidth;
+		dragDescriptionThumb(true);
+		ok = verify(scene.selectedDetails.descriptionPage == inlinePageCount - 1 &&
+			scene.descriptionScrollbar->rect.y == inlineTrack.y &&
+			scene.descriptionScrollbar->rect.h == inlineTrack.h && listUnchanged(),
+			"the thumb reaches the last page and keeps its track when controller prompts hide") && ok;
+		dragDescriptionThumb(false);
+		ok = scene.selectedDetails.descriptionPage == 0 && ok;
+		driver.tapButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+		ok = verify(scene.selectedDetails.descriptionPage == 1 && scene.descriptionScrollbar->getPosition() == 1 &&
+			listUnchanged(), "D-pad takes over from the thumb and moves the description scrollbar") && ok;
+		driver.pulseAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_JOYSTICK_AXIS_MAX, SDL_JOYSTICK_AXIS_MIN);
+		ok = verify(scene.selectedDetails.descriptionPage == 0 && scene.descriptionScrollbar->getPosition() == 0 &&
+			listUnchanged(), "left trigger takes the description back to the start") && ok;
+		driver.tapButton(gamepad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+		ok = scene.selectedDetails.descriptionPage == 1 && listUnchanged() && ok;
+		for (int page = 0; page < inlinePageCount; ++page)
+		{
+			ok = scene.handleUIAction(UIAction::PageNext) && ok;
+		}
+		ok = scene.selectedDetails.descriptionPage == inlinePageCount - 1 && listUnchanged() && ok;
+		driver.pulseAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, SDL_JOYSTICK_AXIS_MAX, SDL_JOYSTICK_AXIS_MIN);
+		ok = scene.selectedDetails.descriptionPage == inlinePageCount - 1 &&
+			scene.descriptionScrollbar->getPosition() == inlinePageCount - 1 && listUnchanged() && ok;
+		ok = capture("last") && ok;
+		ok = driver.tapButton(gamepad, SDL_GAMEPAD_BUTTON_EAST) &&
+			scene.focusManager.getFocusedNodeId() == "resource-list" &&
+			scene.selectedDetails.descriptionPage == inlinePageCount - 1 && listUnchanged() && ok;
+		const int descriptionX = inlineArea.x + inlineArea.w / 2;
+		const int descriptionY = inlineArea.y + inlineArea.h / 2;
+		engine->pushEvent(AEvent(ET_FINGERDOWN, 58, descriptionX, descriptionY, false));
+		scene.allHandleEvents();
+		ok = verify(scene.descriptionTouchId == 58, "the description owns a swipe that starts in its text") && ok;
+		scene.setMainControlsAvailable(false);
+		scene.setMainControlsAvailable(true);
+		engine->pushEvent(AEvent(ET_FINGERUP, 58, descriptionX, descriptionY + 48, false));
+		scene.allHandleEvents();
+		ok = verify(scene.selectedDetails.descriptionPage == inlinePageCount - 1,
+			"a dialog transition cancels a pending description swipe") && ok;
+		scene.selectedDetails.description = u8"只有一页。";
+		scene.selectedDetails.descriptionWidth = 0;
+		drawResourceSelection(scene);
+		ok = verify(scene.selectedDetails.descriptionPageCount == 1 &&
+			!scene.descriptionScrollbar->visible &&
+			scene.selectedDetails.descriptionWidth == inlineTextWidth &&
+			scene.inlineDescriptionArea.x + inlineTextWidth < inlineTrack.x &&
+			scene.descriptionScrollbar->rect.x == inlineTrack.x,
+			"a one-page description keeps the same text width and leaves the scrollbar column empty") && ok;
+		scene.selectedDetails = previousDetails;
+		ok = capture("returned") && ok;
+		const int listScroll = firstVisible < scene.resourceList->getMaximumFirstVisibleIndex() ? 1 : -1;
+#ifdef __MOBILE__
+		swipe(scene.resourceListArea, -listScroll * scene.resourceList->itemHeight);
+		ok = scene.resourceList->getFirstVisibleIndex() == firstVisible + listScroll && ok;
+#else
+		AEvent listWheel(ET_MOUSEWHEEL, listScroll,
+			scene.resourceListArea.x + 1, scene.resourceListArea.y + 1, false);
+		ok = scene.handleEvent(listWheel) &&
+			scene.resourceList->getFirstVisibleIndex() == firstVisible + listScroll && ok;
+#endif
+		scene.resourceList->scrollToFirstIndex(firstVisible);
+		scene.resourceList->setSelectedIndex(selected);
+		const int expected = (selected + scene.resourceList->getVisibleItemCount()) %
+			static_cast<int>(scene.resourceEntries.size());
+		driver.pulseAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, SDL_JOYSTICK_AXIS_MAX, SDL_JOYSTICK_AXIS_MIN);
+		ok = scene.resourceList->getSelectedIndex() == expected && ok;
+		scene.resourceList->setSelectedIndex(selected);
+		scene.resourceList->ensureSelectedVisible();
+		return ok;
+	}
+
 	static ControllerPromptDrawOptions resourcePromptOptions(const ResourceSelectScene& scene)
 	{
 		return scene.controllerPromptOptions();
@@ -774,6 +1767,101 @@ public:
 	{
 		return title.weather;
 	}
+
+    static bool titleTeamFrame(TitleTeam& page, int width, int height, const std::string& artifact, bool defaults)
+    {
+        bool ok = true;
+        const auto verify = [&](bool value, const char* message)
+        { if (!value) { std::cerr << "FAIL U3-A4 runtime " << width << "x" << height << ": " << message << std::endl; ok = false; } };
+        setLogicalSize(width,height); page.updateTextLayout(); page.setTime(1000);
+        if (defaults)
+        {
+            const Rect expected = width == 640 ? Rect{45,34,574,378} : width == 1280 ? Rect{91,51,1147,567} : Rect{68,38,860,425};
+            verify(page.textRect.x == expected.x && page.textRect.y == expected.y && page.textRect.w == expected.w && page.textRect.h == expected.h,
+                "missing or invalid optional fields retain the legacy responsive rectangles");
+            verify(page.displayLayout.panelColor == 0xF5080A0E && page.textFontSize == (height < 540 ? 22 : 26), "legacy background/font");
+        }
+        const int maximum = std::max(0,static_cast<int>(page.wrappedTeamInfoLines.size())-page.visibleLineCount);
+        AEvent wheel(ET_MOUSEWHEEL,100000,0,0,false); verify(page.onHandleEvent(wheel) && page.firstVisibleLine == maximum,"wheel clamps to final line");
+        if (maximum > 0 && page.teamInfoText.find("END-MARKER") != std::string::npos)
+            verify(page.wrappedTeamInfoLines.back().find("END-MARKER") != std::string::npos,"long UTF-8 final marker belongs to last page");
+        page.onHandleUIAction(UIAction::NavigateUp); verify(page.firstVisibleLine == std::max(0,maximum-1),"existing controller line step");
+        AEvent top(ET_MOUSEWHEEL,-100000,0,0,false); page.onHandleEvent(top); verify(page.firstVisibleLine == 0,"scroll clamps at start after resize");
+        AEvent down(ET_FINGERDOWN,123,page.textRect.x+2,page.textRect.y+20,false);
+        AEvent motion(ET_FINGERMOTION,123,page.textRect.x+2,page.textRect.y-100,false);
+        verify(page.onHandleEvent(down) && page.onHandleEvent(motion),"software touch drag uses the production event path");
+        page.onPointerInteractionCanceled(123); verify(page.activePointer == TOUCH_UNTOUCHEDID,"pointer cancellation keeps lifecycle contract");
+        page.firstVisibleLine = 0;
+        auto* engine = Engine::getInstance(); engine->renderClear(0,0,0,255); page.onDrawEnd();
+        auto pixels = make_shared_surface(SDL_RenderReadPixels(Engine::renderer.load(),nullptr));
+        const Rect panel = page.displayLayout.panel;
+        Uint8 r=0,g=0,b=0,a=0;
+        verify(pixels && SDL_ReadSurfacePixel(pixels.get(),panel.x+3,panel.y+3,&r,&g,&b,&a),"actual TitleTeam frame can be read");
+        const unsigned int color = page.displayLayout.panelColor;
+        const int alpha = static_cast<int>(color>>24);
+        verify(std::abs(static_cast<int>(r)-static_cast<int>((color>>16)&255)*alpha/255)<=2
+            && std::abs(static_cast<int>(g)-static_cast<int>((color>>8)&255)*alpha/255)<=2
+            && std::abs(static_cast<int>(b)-static_cast<int>(color&255)*alpha/255)<=2,"configured background reaches actual composited pixels");
+        int glyphPixels=0;
+        if (pixels) for (int y=std::max(0,page.textRect.y); y<std::min(pixels->h,page.textRect.y+page.textFontSize*2);++y)
+            for (int x=std::max(0,page.textRect.x);x<std::min(pixels->w,page.textRect.x+page.textRect.w);++x)
+            { Uint8 rr=0,gg=0,bb=0,aa=0; if(SDL_ReadSurfacePixel(pixels.get(),x,y,&rr,&gg,&bb,&aa) && (std::abs(rr-r)>12 || std::abs(gg-g)>12 || std::abs(bb-b)>12)) ++glyphPixels; }
+        verify(glyphPixels>10,"real cached UTF-8 glyphs are visible inside the authored body");
+        if (!artifact.empty() && pixels) verify(IMG_SavePNG(pixels.get(),artifact.c_str()),"representative actual frame saved");
+        if (maximum > 0 && page.teamInfoText.find("END-MARKER") != std::string::npos)
+        {
+            page.firstVisibleLine=maximum;engine->renderClear(0,0,0,255);page.onDrawEnd();
+            auto last=make_shared_surface(SDL_RenderReadPixels(Engine::renderer.load(),nullptr));
+            const int y=page.textRect.y+(static_cast<int>(page.wrappedTeamInfoLines.size())-maximum-1)*(page.textFontSize+page.textLineGap);
+            int ink=0;
+            if(last) for(int yy=y;yy<std::min(last->h,y+page.textFontSize);++yy)
+                for(int xx=page.textRect.x;xx<std::min(last->w,page.textRect.x+page.textRect.w);++xx)
+                { Uint8 rr=0,gg=0,bb=0,aa=0;if(SDL_ReadSurfacePixel(last.get(),xx,yy,&rr,&gg,&bb,&aa)&&(std::abs(rr-r)>12||std::abs(gg-g)>12||std::abs(bb-b)>12)) ++ink; }
+            verify(y+page.textFontSize<=page.textRect.y+page.textRect.h && ink>8,"last-page marker is actually drawn within the body height");
+            if(!artifact.empty()&&last)
+            {
+                auto path=std::filesystem::u8path(artifact);path.replace_filename(std::filesystem::u8path(path.stem().u8string()+"-last.png"));
+                verify(IMG_SavePNG(last.get(),path.u8string().c_str()),"last-page software frame saved");
+            }
+        }
+        return ok;
+    }
+    static bool titleTeamCloseHit(TitleTeam& page)
+    {
+        page.logicRunning = true;
+        AEvent event(ET_MOUSEDOWN,MBC_MOUSE_LEFT,page.closeRect.x+page.closeRect.w/2,page.closeRect.y+page.closeRect.h/2,false);
+        return page.onHandleEvent(event) && !page.logicRunning;
+    }
+    static bool titleTeamAuthoredStyles(const TitleTeam& page)
+    {
+        return page.displayLayout.panelColor == 0xAA145078 && page.textFontSize == 28 && page.textLineGap == 8
+            && page.displayLayout.body.w == 450 && page.closeRect.w == 124 && page.displayLayout.hintFont == 16
+            && page.displayLayout.closeBackground == 0xDC235A37;
+    }
+    static bool titleTeamMatchesEditorPreview(const TitleTeam& page, int width, int height, const std::filesystem::path& expectedFile)
+    {
+        std::ifstream input(expectedFile);
+        int viewportWidth=0,viewportHeight=0;
+        Rect panel{},body{},close{};Point hint{};
+        const auto same=[](const Rect& first,const Rect& second)
+        { return first.x==second.x&&first.y==second.y&&first.w==second.w&&first.h==second.h; };
+        while(input>>viewportWidth>>viewportHeight>>panel.x>>panel.y>>panel.w>>panel.h
+            >>body.x>>body.y>>body.w>>body.h>>close.x>>close.y>>close.w>>close.h>>hint.x>>hint.y)
+        {
+            if(viewportWidth!=width||viewportHeight!=height) continue;
+            return same(page.displayLayout.panel,panel)&&same(page.displayLayout.body,body)
+                &&same(page.displayLayout.close,close)&&page.displayLayout.hint.x==hint.x&&page.displayLayout.hint.y==hint.y;
+        }
+        return false;
+    }
+    static bool titleTeamVideoDrawsNoText(TitleTeam& page)
+    {
+        if (!page.onInitial() || !isVideoOnlyTitleTeam(page)) return false;
+        Engine::getInstance()->renderClear(70,80,90,255);page.onDrawEnd();
+        auto pixels=make_shared_surface(SDL_RenderReadPixels(Engine::renderer.load(),nullptr));
+        Uint8 r=0,g=0,b=0,a=0;
+        return pixels && SDL_ReadSurfacePixel(pixels.get(),3,3,&r,&g,&b,&a) && r==70 && g==80 && b==90;
+    }
 
 	static bool prepareVideoTitleTeam(TitleTeam& titleTeam)
 	{
@@ -1027,6 +2115,13 @@ public:
 	{
 		return scene.resourceList != nullptr
 			? scene.resourceList->getSelectedIndex() : -1;
+	}
+
+	static std::string selectedResourceGameId(const ResourceSelectScene& scene)
+	{
+		const int selected = selectedResourceIndex(scene);
+		return selected >= 0 && selected < static_cast<int>(scene.resourceEntries.size())
+			? scene.resourceEntries[selected].gameId : std::string();
 	}
 
 	static int selectedResourceDetailIndex(
@@ -1394,10 +2489,85 @@ public:
 		return focusedResourceControl(scene) == "check-updates";
 	}
 
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+	static bool settingsCacheCleanupIsUsable(ResourceSelectScene& scene)
+	{
+		const auto root = makeUniqueTestDirectory("jxqy-settings-cache-cleanup");
+		const auto assets = root / "assets";
+		const auto update = assets / ".jxqy-update";
+		const auto programCache = root / "bin" / ".jxqy-program-update";
+		const auto write = [](const std::filesystem::path& path)
+		{
+			std::filesystem::create_directories(path.parent_path());
+			std::ofstream(path, std::ios::binary) << "keep";
+		};
+		const std::vector<std::filesystem::path> protectedFiles = {
+			assets / "game" / "resource.bin", root / "save" / "game.ini",
+			root / "bin" / "live-program.bin", root / "other-download.zip"
+		};
+		std::filesystem::create_directories(assets);
+		const auto previousRoot = ResourceManagerPolicyTestAccess::exchangeWritableResourceCollectionRoot(
+			assets.generic_u8string());
+		scene.showDisplaySettings(false);
+		bool ok = scene.displaySettingsClearCacheButton && scene.displaySettingsClearCacheButton->visible;
+		scene.clearDownloadCache();
+		ok = scene.displaySettingsStatusText.find(u8"缓存已清理") != std::string::npos && ok;
+		for (const auto& path : protectedFiles) write(path);
+		write(update / "downloads" / "active-resource.part");
+		scene.resourceInstallDialogState = ResourceSelectScene::ResourceInstallDialogState::Downloading;
+		scene.clearDownloadCache();
+		ok = std::filesystem::exists(update / "downloads" / "active-resource.part") &&
+			scene.displaySettingsStatusText.find(u8"请先结束") != std::string::npos && ok;
+		scene.resourceInstallDialogState = ResourceSelectScene::ResourceInstallDialogState::Hidden;
+		for (int input = 0; input < 3; input++)
+		{
+			write(update / "downloads" / "unfinished-resource.part");
+			write(update / "current" / "archives" / "resource.zip");
+			write(update / "current" / "prepared" / "uninstalled.bin");
+			write(programCache / "download" / "old-version.zip");
+			if (input < 2)
+			{
+				ok = clickControl(scene, scene.displaySettingsClearCacheButton, input == 1) && ok;
+			}
+			else
+			{
+				ok = scene.focusManager.focusNode("display-settings-clear-cache") &&
+					scene.handleUIAction(UIAction::Confirm) && ok;
+			}
+			ok = !std::filesystem::exists(update) && !std::filesystem::exists(programCache) &&
+				scene.displaySettingsStatusText.find(u8"缓存已清理") != std::string::npos && ok;
+		}
+		write(update / "downloads" / "resource.part");
+		write(update / "current" / "install.ini");
+		write(update / "current" / "previous" / "recovery.bin");
+		scene.clearDownloadCache();
+		ok = std::filesystem::exists(update / "current" / "install.ini") &&
+			std::filesystem::exists(update / "current" / "previous" / "recovery.bin") &&
+			!std::filesystem::exists(update / "downloads") &&
+			scene.displaySettingsStatusText.find(u8"失败") != std::string::npos && ok;
+		for (const auto& path : protectedFiles)
+		{
+			std::ifstream stream(path, std::ios::binary);
+			ok = std::string(std::istreambuf_iterator<char>(stream), {}) == "keep" && ok;
+		}
+		ok = scene.handleUIAction(UIAction::Cancel) && !scene.displaySettingsClearCacheButton->visible && ok;
+		ResourceManagerPolicyTestAccess::exchangeWritableResourceCollectionRoot(previousRoot);
+		std::filesystem::remove_all(root);
+		return ok;
+	}
+#endif
+
 	static bool displaySettingsPageIsUsable(ResourceSelectScene& scene)
 	{
 #if defined(__MOBILE__)
-		return scene.displaySettingsButton == nullptr;
+		if (scene.displaySettingsButton == nullptr)
+		{
+			return false;
+		}
+		scene.showDisplaySettings(true);
+		return scene.displaySettingsVisible && scene.displaySettingsNextButtons[4] != nullptr &&
+			scene.displaySettingsNextButtons[4]->visible && scene.displaySettingsNextButtons[0] == nullptr &&
+			scene.handleUIAction(UIAction::Cancel) && !scene.displaySettingsVisible;
 #else
 		if (scene.displaySettingsButton == nullptr)
 		{
@@ -1434,6 +2604,7 @@ public:
 			scene.setMainControlsAvailable(false);
 			scene.refreshDisplaySettingsOptions();
 			scene.setDisplaySettingsControlsVisible(true);
+			scene.updateDisplaySettingsControlLayout();
 			scene.focusManager.focusNode("display-settings-next-1");
 		}
 		if (!scene.displaySettingsVisible || scene.resourceList == nullptr ||
@@ -1486,6 +2657,50 @@ public:
 			focusedResourceControl(scene) == "display-settings";
 #endif
 	}
+
+#if !defined(__MOBILE__)
+	static bool displaySettingsUseSelectedDisplayModes(ResourceSelectScene& scene)
+	{
+		const DesktopDisplayResolution custom{ 1100, 550 };
+		const DesktopDisplayResolution preset{ 1280, 720 };
+		const DesktopDisplayResolution firstNative{ 1920, 1080 };
+		const DesktopDisplayResolution secondNative{ 2560, 1600 };
+		scene.desktopDisplays =
+		{
+			{ 0, "First Display", 1920, 1080, 1920, 1040,
+				{ { 640, 480 }, { 1366, 768 }, firstNative } },
+			{ 1, "Second Display", 2560, 1600, 2560, 1560,
+				{ { 640, 480 }, preset, { 1920, 1200 }, secondNative } }
+		};
+		scene.pendingDisplaySettings = {};
+		scene.pendingDisplaySettings.width = custom.width;
+		scene.pendingDisplaySettings.height = custom.height;
+		scene.rebuildDisplayResolutionOptions();
+		const auto& options = scene.displayResolutionOptions;
+		if (std::count(options.begin(), options.end(), DesktopDisplayResolution{ 1366, 768 }) != 1 ||
+			std::count(options.begin(), options.end(), firstNative) != 1 ||
+			std::count(options.begin(), options.end(), preset) != 1 ||
+			std::count(options.begin(), options.end(), custom) != 1 ||
+			std::count(options.begin(), options.end(), secondNative) != 0)
+		{
+			return false;
+		}
+
+		scene.pendingDisplaySettings.displayIndex = 1;
+		scene.pendingDisplaySettings.fullScreenMode = FullScreenMode::windowFullScreen;
+		scene.rebuildDisplayResolutionOptions();
+		if (std::count(options.begin(), options.end(), secondNative) != 1 ||
+			std::count(options.begin(), options.end(), preset) != 1 ||
+			std::count(options.begin(), options.end(), DesktopDisplayResolution{ 1366, 768 }) != 0)
+		{
+			return false;
+		}
+
+		scene.pendingDisplaySettings.fullScreenMode = FullScreenMode::fullScreen;
+		scene.rebuildDisplayResolutionOptions();
+		return options == scene.desktopDisplays[1].fullscreenResolutions;
+	}
+#endif
 
 	static bool applyOnlineCatalog(
 		ResourceSelectScene& scene,
@@ -1567,12 +2782,13 @@ public:
 			resourceEntry("A_MOD", 0),
 			resourceEntry("XJXQY", 1),
 			resourceEntry("YYCS", 2),
+			resourceEntry("yycs_player_revision", 6),
 			resourceEntry("RECENT_MOD", 3, true),
 			resourceEntry("jxqy2", 4),
 			resourceEntry("Z_MOD", 5)
 		};
 
-		scene.sortLocalResourceEntries(scene.resourceEntries.size());
+		scene.sortResourceEntriesByDisplayOrder(0);
 		return resourceEntryOrderMatches(
 			scene,
 			{
@@ -1580,12 +2796,13 @@ public:
 				"jxqy2",
 				"YYCS",
 				"XJXQY",
+				"yycs_player_revision",
 				"A_MOD",
 				"Z_MOD"
 			});
 	}
 
-	static bool onlineOnlyResourcesUsePreferredDisplayOrder()
+	static bool mergedResourcesUsePreferredDisplayOrder()
 	{
 		ResourceSelectScene scene;
 		scene.resourceEntries =
@@ -1598,8 +2815,8 @@ public:
 			resourceEntry("YYCS")
 		};
 
-		scene.sortOnlineOnlyResourceEntries(1);
-		return resourceEntryOrderMatches(
+		scene.sortResourceEntriesAfterCatalogMerge(1);
+		const bool installedFirst = resourceEntryOrderMatches(
 			scene,
 			{
 				"INSTALLED_MOD",
@@ -1609,6 +2826,12 @@ public:
 				"Z_MOD",
 				"A_MOD"
 			});
+		scene.resourceEntries.insert(scene.resourceEntries.begin(), resourceEntry("RECENT_MOD", 1, true));
+		scene.resourceEntries.push_back(resourceEntry("YYCS_PLAYER_REVISION"));
+		scene.sortResourceEntriesAfterCatalogMerge(2);
+		return installedFirst && resourceEntryOrderMatches(scene,
+			{ "RECENT_MOD", "jxqy2", "YYCS", "XJXQY", "YYCS_PLAYER_REVISION",
+				"INSTALLED_MOD", "Z_MOD", "A_MOD" });
 	}
 
 	static bool presentResourceConfigurationError(
@@ -1929,6 +3152,47 @@ public:
 			scene.resourceInstallDialogState ==
 				ResourceSelectScene::ResourceInstallDialogState::Hidden &&
 			scene.logicRunning;
+	}
+
+	static bool cancelLocalEntryUpdatePromptWithPointerAcrossFrames(
+		ResourceSelectScene& scene, bool useTouch, int width, int height)
+	{
+		scene.onWindowResize(width, height);
+		const auto control = entryUpdateBackButton(scene);
+		if (control == nullptr || !control->visible || !control->activated)
+		{
+			return false;
+		}
+		const Rect dialog = scene.getResourceInstallDialogRect();
+		const std::vector<Rect> actions = { scene.resourceInstallPrimaryButton->rect,
+			scene.resourceInstallSecondaryButton->rect, control->rect };
+		for (std::size_t index = 0; index < actions.size(); ++index)
+		{
+			const Rect& area = actions[index];
+			if (area.w <= 0 || area.h <= 0 || area.x < dialog.x || area.y < dialog.y ||
+				area.x + area.w > dialog.x + dialog.w || area.y + area.h > dialog.y + dialog.h ||
+				(index > 0 && actions[index - 1].x + actions[index - 1].w >= area.x))
+			{
+				return false;
+			}
+		}
+		const int selected = scene.resourceList->getSelectedIndex();
+		const std::string activeRoot = File::getActiveResourceRoot();
+		return dispatchResourceControlClickAcrossLayout(scene, control, useTouch) &&
+			scene.resourceInstallDialogState == ResourceSelectScene::ResourceInstallDialogState::Hidden &&
+			scene.logicRunning && !scene.resourceUpdatePromptedByEntry && scene.resourceInstallRunner == nullptr &&
+			scene.resourceList->visible && scene.resourceList->activated &&
+			scene.resourceList->getSelectedIndex() == selected && File::getActiveResourceRoot() == activeRoot &&
+			!control->visible && !control->activated;
+	}
+
+	static bool cancelLocalEntryUpdatePromptThroughFocusedBack(ResourceSelectScene& scene)
+	{
+		return dispatchResourceKeyboardFrame(scene, KEY_RIGHT) &&
+			focusedResourceControl(scene) == "install-back" &&
+			dispatchResourceKeyboardFrame(scene, KEY_RETURN) &&
+			scene.resourceInstallDialogState == ResourceSelectScene::ResourceInstallDialogState::Hidden &&
+			scene.logicRunning && focusedResourceControl(scene) == "resource-list";
 	}
 
 	static bool activateLocalEntryUpdateWithKeyboardAcrossFrames(
@@ -2616,7 +3880,7 @@ public:
 			&& card->descriptionButton->visible
 			&& card->descriptionButton->activated
 			&& buttonRect.w >= 72
-			&& buttonRect.h >= 44
+			&& buttonRect.h == 29
 			&& buttonRect.x >= card->rect.x
 			&& buttonRect.y >= card->rect.y
 			&& buttonRect.x + buttonRect.w
@@ -2626,7 +3890,7 @@ public:
 	}
 
 	static bool dispatchResourceDescriptionAction(
-		ResourceSelectScene& scene, int cardIndex)
+		ResourceSelectScene& scene, int cardIndex, bool useTouch)
 	{
 		if (scene.resourceList == nullptr
 			|| cardIndex < 0
@@ -2661,18 +3925,22 @@ public:
 			buttonRect.x + std::max(1, buttonRect.w / 2);
 		const int pointerY =
 			buttonRect.y + std::max(1, buttonRect.h / 2);
-		const EventTouchID touchId = 57;
+		const EventTouchID touchId = useTouch ? 57 : TOUCH_MOUSEID;
+		const EventTouchID eventData = useTouch ? touchId : MBC_MOUSE_LEFT;
+		scene.resourceList->setSelectedIndex(cardIndex == 0 ? 1 : 0);
 		engine->pushEvent(AEvent(
-			ET_FINGERDOWN, touchId, pointerX, pointerY, false));
+			useTouch ? ET_FINGERDOWN : ET_MOUSEDOWN, eventData, pointerX, pointerY, false));
 		engine->pushEvent(AEvent(
-			ET_FINGERUP, touchId, pointerX, pointerY, false));
+			useTouch ? ET_FINGERUP : ET_MOUSEUP, eventData, pointerX, pointerY, false));
 		scene.allHandleEvents();
 		return engine->getEventCount() == 0
 			&& scene.logicRunning
+			&& scene.resourceList->visible && scene.resourceList->activated
 			&& resourceManager.getActiveResourceRoot()
 				== activeRootBefore
 			&& scene.resourceList->getSelectedIndex() == cardIndex
 			&& scene.selectedDetails.packIndex == cardIndex
+			&& scene.selectedDetails.descriptionPage == 0
 			&& !scene.resourceList->listPointerDown
 			&& !card->ownsPointerInteraction(touchId);
 	}
@@ -3573,7 +4841,8 @@ bool testControllerPromptContracts()
 			"[X] 攻击",
 			"[RT] 武功一",
 			"[RB+LT] 支援目标",
-			"[Start] 系统"
+			"[Start] 系统",
+			"[Back+Start] 长按切换触控"
 		}),
 		"world prompts expose the primary interaction, attack, skill, support target, and"
 		" system actions through catalog-derived Xbox fallback labels") && ok;
@@ -3661,6 +4930,10 @@ float expectedSpeedAtPosition(const Scrollbar& scrollbar)
 	{
 		return SPEED_TIME_MAX;
 	}
+	if (scrollbar.position == expectedDefaultSpeedPosition(scrollbar))
+	{
+		return SPEED_TIME_DEFAULT;
+	}
 	return static_cast<float>(scrollbar.position - scrollbar.min)
 		/ static_cast<float>(scrollbar.max - scrollbar.min)
 		* (SPEED_TIME_MAX - SPEED_TIME_MIN) + SPEED_TIME_MIN;
@@ -3670,6 +4943,10 @@ bool testResourceSelectionController(
 	ResourceManager& resourceManager)
 {
 	bool ok = true;
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+	ok = check(ResourceManagerPolicyTestAccess::programUpdateCacheCleanupPreservesData(),
+		"startup removes current and historical program caches while preserving live data and pending recovery") && ok;
+#endif
 	const std::string previousAssetsCollectionRoot =
 		File::getAssetsCollectionRoot();
 	const auto& packs = resourceManager.getDiscoveredPacks();
@@ -3746,9 +5023,9 @@ bool testResourceSelectionController(
 	ok = check(
 		GamepadEssentialUITestAccess::localResourcesUsePreferredDisplayOrder()
 			&& GamepadEssentialUITestAccess::
-			onlineOnlyResourcesUsePreferredDisplayOrder(),
-		"resource lists keep the recent local selection first, then order local"
-		" and online-only entries as JXQY2, YYCS, XJXQY, and other mods")
+			mergedResourcesUsePreferredDisplayOrder(),
+		"the last selection stays first and the player revision follows the trilogy"
+		" ahead of installed and online mods")
 		&& ok;
 
 	ResourceSelectScene navigationScene;
@@ -3766,8 +5043,17 @@ bool testResourceSelectionController(
 		GamepadEssentialUITestAccess::displaySettingsPageIsUsable(
 			displaySettingsScene),
 		"desktop resource selection opens a dedicated display-settings page"
-		" with bounded resolutions and restores the resource list on return")
+		" and restores the resource list on return")
 		&& ok;
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+	ok = check(GamepadEssentialUITestAccess::settingsCacheCleanupIsUsable(displaySettingsScene),
+		"settings cache cleanup supports mouse, touch and semantic input while protecting active work, resources and saves") && ok;
+#endif
+#if !defined(__MOBILE__)
+	ok = check(GamepadEssentialUITestAccess::displaySettingsUseSelectedDisplayModes(displaySettingsScene),
+		"resolution choices use each display's supported modes, deduplicate"
+		" presets, and preserve a custom window size") && ok;
+#endif
 	ResourceSelectScene removalScene;
 	GamepadEssentialUITestAccess::prepareResourceSelection(
 		removalScene, 800, 480);
@@ -4020,12 +5306,15 @@ bool testResourceSelectionController(
 				descriptionActionScene, 1, true)
 			&& GamepadEssentialUITestAccess::
 				dispatchResourceDescriptionAction(
-					descriptionActionScene, 1)
+					descriptionActionScene, 1, true)
+			&& GamepadEssentialUITestAccess::
+				dispatchResourceDescriptionAction(
+					descriptionActionScene, 1, false)
 			&& GamepadEssentialUITestAccess::
 				dispatchCanceledResourceDescriptionGestures(
 					descriptionActionScene, 1),
-		"mobile description action keeps a 72x44 in-card hit target, previews"
-		" only on a completed tap, and ignores release-outside, cancel, and"
+		"mobile description action keeps a 72x29 in-card hit target, selects the inline"
+		" description on a completed tap, and ignores release-outside, cancel, and"
 		" drag or a second pointer without activating a MOD") && ok;
 #else
 	ok = check(
@@ -4372,11 +5661,9 @@ bool testResourceSelectionController(
 			== GamepadEssentialUITestAccess::selectedResourceIndex(
 				controlsScene)
 		&& controlsScene.handleUIAction(UIAction::NavigateLeft)
-#if !defined(__MOBILE__)
 		&& GamepadEssentialUITestAccess::focusedResourceControl(controlsScene)
 			== "display-settings"
 		&& controlsScene.handleUIAction(UIAction::NavigateLeft)
-#endif
 		&& GamepadEssentialUITestAccess::focusedResourceControl(controlsScene)
 			== "save-management"
 		&& controlsScene.handleUIAction(UIAction::NavigateLeft)
@@ -4387,11 +5674,9 @@ bool testResourceSelectionController(
 		&& GamepadEssentialUITestAccess::focusedResourceControl(controlsScene)
 			== "save-management"
 		&& controlsScene.handleUIAction(UIAction::NavigateRight)
-#if !defined(__MOBILE__)
 		&& GamepadEssentialUITestAccess::focusedResourceControl(controlsScene)
 			== "display-settings"
 		&& controlsScene.handleUIAction(UIAction::NavigateRight)
-#endif
 		&& GamepadEssentialUITestAccess::focusedResourceControl(controlsScene)
 			== "check-updates"
 		&& controlsScene.handleUIAction(UIAction::NavigateRight)
@@ -4598,6 +5883,24 @@ bool testResourceSelectionController(
 		"entering an installed resource detects an incomplete incremental chain"
 		" even when its display version is unchanged, and Back dismisses the"
 		" prompt without entering") && ok;
+	for (const Point size : { Point{1280, 720}, Point{800, 480}, Point{640, 480}, Point{400, 360} })
+	{
+		for (const bool useTouch : { false, true })
+		{
+			sameVersionScene.setRunning(true);
+			GamepadEssentialUITestAccess::confirmSelectedResource(sameVersionScene);
+			ok = check(GamepadEssentialUITestAccess::localEntryUpdatePromptIsVisible(sameVersionScene) &&
+				GamepadEssentialUITestAccess::cancelLocalEntryUpdatePromptWithPointerAcrossFrames(
+					sameVersionScene, useTouch, size.x, size.y),
+				"the visible entry-update Back button closes the prompt without entering or downloading"
+				" across pointer down, layout and release frames") && ok;
+			GamepadEssentialUITestAccess::cancelResourceInstallConfirmation(sameVersionScene);
+		}
+	}
+	GamepadEssentialUITestAccess::confirmSelectedResource(sameVersionScene);
+	ok = check(GamepadEssentialUITestAccess::cancelLocalEntryUpdatePromptThroughFocusedBack(sameVersionScene),
+		"keyboard focus reaches the visible entry-update Back action and returns to the game list") && ok;
+	GamepadEssentialUITestAccess::cancelResourceInstallConfirmation(sameVersionScene);
 	GamepadEssentialUITestAccess::confirmSelectedResource(sameVersionScene);
 	ok = check(
 		GamepadEssentialUITestAccess::localEntryUpdatePromptIsVisible(
@@ -4840,8 +6143,14 @@ bool testResourceSelectionController(
 	{
 		expectedLocalTarget = expectedLocalTarget.parent_path();
 	}
-	const std::string expectedLocalTargetName =
-		expectedLocalTarget.filename().generic_u8string();
+	const auto writableRoot = std::filesystem::weakly_canonical(
+		std::filesystem::u8path(resourceManager.getWritableResourceCollectionRoot()));
+	const bool localTargetIsWritable = std::filesystem::weakly_canonical(
+		expectedLocalTarget).parent_path() == writableRoot;
+	const std::string expectedLocalTargetName = localTargetIsWritable
+		? expectedLocalTarget.filename().generic_u8string()
+		: localOnlinePackage.installDirectory;
+	const bool commonTargetExists = std::filesystem::exists(writableRoot / "common");
 	const bool onlineCatalogApplied =
 		GamepadEssentialUITestAccess::applyOnlineCatalog(
 			onlineCatalogScene, std::move(testCatalog));
@@ -4883,9 +6192,9 @@ bool testResourceSelectionController(
 			onlineCatalogScene,
 			localOnlinePackage.gameId,
 			expectedLocalTargetName,
-			true)
+			localTargetIsWritable)
 		&& GamepadEssentialUITestAccess::resourceInstallConfirmationContains(
-			onlineCatalogScene, "common", "common", true)
+			onlineCatalogScene, "common", "common", commonTargetExists)
 		&& GamepadEssentialUITestAccess::
 			resourceInstallConfirmationContainsReleaseNotes(
 				onlineCatalogScene,
@@ -4897,7 +6206,7 @@ bool testResourceSelectionController(
 		&& GamepadEssentialUITestAccess::
 			resourceInstallConfirmationUsesOnePagePerItem(onlineCatalogScene);
 	ok = check(localDownloadConfirmationReady,
-		"a local replacement records its exact target and required common package") && ok;
+		"a resource download records its writable target and required common package") && ok;
 	const bool localDownloadCancelled = localDownloadConfirmationReady
 		&& GamepadEssentialUITestAccess::
 			cancelResourceInstallWithTouchAcrossLayout(onlineCatalogScene);
@@ -4931,7 +6240,7 @@ bool testResourceSelectionController(
 				onlineCatalogScene,
 				localOnlinePackage.gameId,
 				expectedLocalTargetName,
-				true)
+				localTargetIsWritable)
 			&& GamepadEssentialUITestAccess::resourceInstallConfirmationContains(
 				onlineCatalogScene,
 				resourceOnlyPackage.gameId,
@@ -4943,7 +6252,7 @@ bool testResourceSelectionController(
 				"online-test-only",
 				false)
 			&& GamepadEssentialUITestAccess::resourceInstallConfirmationContains(
-				onlineCatalogScene, "common", "common", true)
+				onlineCatalogScene, "common", "common", commonTargetExists)
 			&& GamepadEssentialUITestAccess::
 				resourceInstallConfirmationContainsReleaseNotes(
 					onlineCatalogScene,
@@ -5156,7 +6465,11 @@ bool testResourceSelectionFooterRendering(const std::filesystem::path& assetsRoo
 	const auto previousStateParent = File::getUserDataRoot();
 	File::setPlatformStateParentForTests(fixture.u8string());
 	bool ok = true;
-	for (const Point size : { Point{1280, 720}, Point{800, 600}, Point{800, 480}, Point{640, 480}, Point{400, 480}, Point{800, 360}, Point{400, 360} })
+	for (const Point size : {
+		Point{DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT},
+		Point{MOBILE_DEFAULT_WINDOW_WIDTH, MOBILE_DEFAULT_WINDOW_HEIGHT},
+		Point{1000, 500}, Point{800, 600}, Point{800, 480}, Point{640, 480},
+		Point{400, 480}, Point{800, 360}, Point{400, 360} })
 	{
 		auto surface = make_shared_surface(SDL_CreateSurface(size.x, size.y, SDL_PIXELFORMAT_ARGB8888));
 		SDL_Renderer* renderer = surface ? SDL_CreateSoftwareRenderer(surface.get()) : nullptr;
@@ -5232,6 +6545,14 @@ bool testResourceSelectionFooterRendering(const std::filesystem::path& assetsRoo
 			GamepadEssentialUITestAccess::drawResourceSelection(*scene);
 			ok = check(GamepadEssentialUITestAccess::resourcePanelRect(*scene).h == fullPanel.h,
 				"pointer takeover retains the full resource panel height") && ok;
+			const bool desktopDefault = size.x == DEFAULT_WINDOW_WIDTH && size.y == DEFAULT_WINDOW_HEIGHT;
+			const bool mobileDefault = size.x == MOBILE_DEFAULT_WINDOW_WIDTH && size.y == MOBILE_DEFAULT_WINDOW_HEIGHT;
+			if (desktopDefault || mobileDefault || (size.x == 640 && size.y == 480))
+			{
+				ok = check(GamepadEssentialUITestAccess::resourceDescriptionPaging(*scene, driver, gamepad),
+					"description entry, last page and isolated paging at " +
+					std::to_string(size.x) + "x" + std::to_string(size.y)) && ok;
+			}
 			driver.tapButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_UP);
 			ok = check(GamepadEssentialUITestAccess::auditResourceSurfaces(*scene),
 				"resource selection rendered surfaces and return paths") && ok;
@@ -5438,6 +6759,9 @@ bool testTitleAspectFitLayout()
 			const float scale = std::min(size.x / 320.0f, size.y / 240.0f);
 			const int left = (size.x - static_cast<int>(std::round(320 * scale))) / 2;
 			const int top = (size.y - static_cast<int>(std::round(240 * scale))) / 2;
+			// This fixture verifies the authored title layer beneath the separate
+			// viewport overlay, including deliberately tiny overlapping layouts.
+			title.getComponentByName<Button>("resourceListButton")->visible = false;
 			engine->renderClear(0, 0, 0, 255);
 			title.drawAll();
 			auto pixels = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
@@ -5500,12 +6824,13 @@ bool testTitleController(const ResourcePackExpectation& resourcePack)
 	const auto loadGame = title.getComponentByName<Button>("loadBtn");
 	const auto team = title.getComponentByName<Button>("teamBtn");
 	const auto exit = title.getComponentByName<Button>("exitBtn");
+	const auto resourceList = title.getComponentByName<Button>("resourceListButton");
 	const auto systemNotice =
 		GamepadEssentialUITestAccess::titleSystemNotice(title);
 	const bool complete = newGame != nullptr && loadGame != nullptr
-		&& team != nullptr && exit != nullptr && systemNotice != nullptr;
+		&& team != nullptr && exit != nullptr && resourceList != nullptr && systemNotice != nullptr;
 	if (!checkPack(complete, resourcePack,
-		"title loads all four production actions"))
+		"title loads the four authored actions and universal resource-list action"))
 	{
 		engine->setWindowSize(800, 600);
 		return false;
@@ -5579,7 +6904,7 @@ bool testTitleController(const ResourcePackExpectation& resourcePack)
 		"title removes pointer ripples after their bounded lifetime") && ok;
 
 	const std::vector<std::shared_ptr<Button>> order =
-		{ newGame, loadGame, team, exit };
+		{ newGame, loadGame, team, exit, resourceList };
 	ok = checkPack(
 		GamepadEssentialUITestAccess::focusedTitleControl(title) == newGame,
 		resourcePack,
@@ -5593,11 +6918,11 @@ bool testTitleController(const ResourcePackExpectation& resourcePack)
 			"title follows and wraps its visible vertical action order") && ok;
 	}
 	ok = checkPack(title.handleUIAction(UIAction::NavigateUp)
-		&& GamepadEssentialUITestAccess::focusedTitleControl(title) == exit,
+		&& GamepadEssentialUITestAccess::focusedTitleControl(title) == resourceList,
 		resourcePack,
-		"title wraps upward from new game to exit") && ok;
+		"title wraps upward from new game to the resource-list action") && ok;
 	ok = checkPack(!title.handleUIAction(UIAction::Cancel)
-		&& GamepadEssentialUITestAccess::focusedTitleControl(title) == exit,
+		&& GamepadEssentialUITestAccess::focusedTitleControl(title) == resourceList,
 		resourcePack,
 		"title leaves cancel unhandled") && ok;
 
@@ -5643,12 +6968,145 @@ bool testTitleController(const ResourcePackExpectation& resourcePack)
 		resourcePack,
 		"title failure notices can be dismissed before the next loading transition") && ok;
 
+	ok = checkPack(title.handleUIAction(UIAction::NavigateUp)
+		&& GamepadEssentialUITestAccess::focusedTitleControl(title) == exit,
+		resourcePack, "title can still focus the separate application-exit action") && ok;
 	title.setRunning(true);
 	ok = checkPack(title.handleUIAction(UIAction::Confirm)
 		&& (title.result & erExit) != 0,
 		resourcePack,
 		"title confirms exit without entering a scene run loop") && ok;
 	engine->setWindowSize(800, 600);
+	return ok;
+}
+
+bool testTitleResourceListEntry(const ResourcePackExpectation& resourcePack)
+{
+	bool ok = true;
+	auto* engine = Engine::getInstance();
+	auto surface = make_shared_surface(SDL_CreateSurface(1280, 800, SDL_PIXELFORMAT_ARGB8888));
+	auto* renderer = surface ? SDL_CreateSoftwareRenderer(surface.get()) : nullptr;
+	if (!checkPack(renderer != nullptr, resourcePack, "create title return renderer")) return false;
+	auto* previousRenderer = GamepadEssentialUITestAccess::exchangeRenderer(renderer);
+	{
+		auto title = std::make_shared<Title>(true);
+		title->init();
+		for (const Point viewport : { Point{1280,720}, Point{800,600}, Point{640,480}, Point{1100,500}, Point{400,800} })
+		{
+			GamepadEssentialUITestAccess::setLogicalSize(viewport.x, viewport.y);
+			GamepadEssentialUITestAccess::resizeElementTree(*title, viewport.x, viewport.y);
+			const auto button = title->getComponentByName<Button>("resourceListButton");
+			if (!checkPack(button != nullptr, resourcePack, "all title layouts have the resource-list action"))
+			{
+				ok = false;
+				continue;
+			}
+			Rect rectangle = button->rect;
+			ok = checkPack(rectangle.x == viewport.x - 152 && rectangle.y == 16
+				&& rectangle.w == 136 && rectangle.h == 44
+				&& GamepadEssentialUITestAccess::titleDrawsChildAfterComposition(*title, button)
+				&& button->getPriority() > GamepadEssentialUITestAccess::titleLoadingFadeMask(*title)->getPriority(),
+				resourcePack, "return entry stays in viewport coordinates after same-instance resize and below modal overlays") && ok;
+
+			title->setTime(1000);
+			engine->renderClear(0, 0, 0, 255);
+			title->drawAll();
+			auto composed = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
+			button->visible = false;
+			engine->renderClear(0, 0, 0, 255);
+			title->drawAll();
+			auto baseline = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
+			button->visible = true;
+			std::size_t changedInside = 0, changedOutside = 0;
+			if (composed && baseline)
+			{
+				for (int y = 0; y < viewport.y; ++y)
+				{
+					const auto* actual = static_cast<const Uint8*>(composed->pixels) + y * composed->pitch;
+					const auto* original = static_cast<const Uint8*>(baseline->pixels) + y * baseline->pitch;
+					for (int x = 0; x < viewport.x; ++x)
+					{
+						if (std::memcmp(actual + x * 4, original + x * 4, 4) == 0) continue;
+						if (rectangle.PointInRect(x, y)) ++changedInside;
+						else ++changedOutside;
+					}
+				}
+			}
+			ok = checkPack(composed && baseline && changedOutside == 0 && changedInside > 0
+				&& changedInside < static_cast<std::size_t>(rectangle.w * rectangle.h / 2),
+				resourcePack, "the idle return caption is visible over the title artwork and only inside its hit rectangle") && ok;
+			if (viewport.x == 1280)
+			{
+				const auto backgroundMatches = [&](int alpha)
+				{
+					engine->renderClear(0, 0, 0, 255);
+					title->drawAll();
+					const SDL_Rect area = { rectangle.x, rectangle.y, rectangle.w, rectangle.h };
+					auto pixels = make_shared_surface(SDL_RenderReadPixels(renderer, &area));
+					const auto expected = [alpha](int channel) { return (channel * (255 - alpha) + 236 * alpha) / 255; };
+					for (const Point point : { Point{0, 0}, Point{5, 5}, Point{rectangle.w - 1, rectangle.h - 1} })
+					{
+						Uint8 r, g, b, a, baseR, baseG, baseB, baseA;
+						if (!baseline || !SDL_ReadSurfacePixel(baseline.get(), rectangle.x + point.x, rectangle.y + point.y,
+								&baseR, &baseG, &baseB, &baseA)
+							|| !pixels || !SDL_ReadSurfacePixel(pixels.get(), point.x, point.y, &r, &g, &b, &a)
+							|| std::abs(r - expected(baseR)) > 2 || std::abs(g - expected(baseG)) > 2 || std::abs(b - expected(baseB)) > 2)
+						{
+							return false;
+						}
+					}
+					return true;
+				};
+				ok = checkPack(backgroundMatches(0), resourcePack, "the idle return button has a transparent fill and border") && ok;
+				button->touchingID = TOUCH_MOUSEID;
+				ok = checkPack(backgroundMatches(41), resourcePack, "hover blends neutral gray-white over the artwork") && ok;
+				button->touchingDownID = TOUCH_MOUSEID;
+				ok = checkPack(backgroundMatches(61), resourcePack, "press increases the same neutral highlight") && ok;
+				button->touchingDownID = button->touchingID = TOUCH_UNTOUCHEDID;
+				button->setFocused(true);
+				ok = checkPack(backgroundMatches(41), resourcePack, "navigation focus uses the hover highlight") && ok;
+				button->setFocused(false);
+			}
+			if (const char* artifacts = std::getenv("JXQY_TEST_TITLE_RETURN_ARTIFACT_DIRECTORY"))
+			{
+				const auto output = std::filesystem::u8path(artifacts);
+				std::filesystem::create_directories(output);
+				auto clipped = composed ? make_shared_surface(SDL_CreateSurfaceFrom(viewport.x, viewport.y,
+					composed->format, composed->pixels, composed->pitch)) : nullptr;
+				const auto path = output / (std::string(resourcePack.id) + (Config::useQingyuUi ? "-qingyu-" : "-original-")
+					+ std::to_string(viewport.x) + "x" + std::to_string(viewport.y) + ".png");
+				ok = checkPack(clipped && IMG_SavePNG(clipped.get(), path.u8string().c_str()),
+					resourcePack, "save actual composed title return frame") && ok;
+			}
+			for (bool touch : {false, true})
+			{
+				(void)GamepadEssentialUITestAccess::clickTitleAt(*title,
+					{rectangle.x - 1, rectangle.y + rectangle.h / 2}, touch);
+				ok = checkPack((title->getResult() & erReturnToResourceSelect) == 0,
+					resourcePack, "outside pointer does not return to the list") && ok;
+				(void)GamepadEssentialUITestAccess::clickTitleAt(*title,
+					{rectangle.x + rectangle.w / 2, rectangle.y + rectangle.h / 2}, touch);
+				ok = checkPack(title->getResult() == erReturnToResourceSelect && !title->isRunLoopActive(),
+					resourcePack, "mouse and touch return to the list without requesting application exit") && ok;
+			}
+		}
+		title->init();
+		title->setRunning(true);
+		ok = checkPack(dispatchKeyboardUIAction(AEvent(ET_KEYDOWN, KEY_UP, 0, 0, false), *title)
+			&& GamepadEssentialUITestAccess::focusedTitleControl(*title) == title->getComponentByName<Button>("resourceListButton")
+			&& dispatchKeyboardUIAction(AEvent(ET_KEYDOWN, KEY_RETURN, 0, 0, false), *title)
+			&& title->getResult() == erReturnToResourceSelect,
+			resourcePack, "keyboard can select and confirm the universal return action") && ok;
+	}
+	{
+		ResourceSelectScene selection(resourcePack.id);
+		GamepadEssentialUITestAccess::prepareResourceSelection(selection, 800, 600);
+		ok = checkPack(GamepadEssentialUITestAccess::selectedResourceGameId(selection) == resourcePack.id,
+			resourcePack, "returning resource list selects the current game or MOD") && ok;
+	}
+	GamepadEssentialUITestAccess::exchangeRenderer(previousRenderer);
+	SDL_DestroyRenderer(renderer);
+	GamepadEssentialUITestAccess::setLogicalSize(800, 600);
 	return ok;
 }
 
@@ -5872,6 +7330,16 @@ bool testTitlePhysicalExitLink()
 		&& (title->getResult() & erExit) != 0
 		&& confirmConsumed,
 		"physical A did not consume Confirm on the focused safe exit action") && ok;
+
+	title->init();
+	title->setRunning(true);
+	ok = check(frameDriver.tapButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_UP)
+		&& GamepadEssentialUITestAccess::focusedTitleControl(*title) ==
+			title->getComponentByName<Button>("resourceListButton")
+		&& frameDriver.tapButton(gamepad, SDL_GAMEPAD_BUTTON_SOUTH)
+		&& title->getResult() == erReturnToResourceSelect
+		&& !title->isRunLoopActive(),
+		"physical D-pad and A return to the list through the production semantic input path") && ok;
 	ok = check((SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) == 0,
 		"title physical-link test initialized SDL video") && ok;
 	return ok;
@@ -5955,6 +7423,179 @@ bool testActionOnlyModalSurfaces()
 		videoPage.handleUIAction(UIAction::Cancel)
 			&& (videoPage.getResult() & erVideoStopped) != 0,
 		"video playback handles controller cancel as a skip action") && ok;
+	return ok;
+}
+
+bool testGoodsCooldownRendering(const ResourcePackExpectation& resourcePack,
+	GameManager& gameManager, SDL_Renderer& renderer)
+{
+	auto& bottom = *gameManager.menu->bottomMenu;
+	auto& bag = *gameManager.menu->goodsMenu;
+	if (!checkPack(bottom.goodsItem[0] && !bag.item.empty() && bag.item[0], resourcePack,
+		"real bottom and bag goods slots are available")) return false;
+
+	const int quickIndex = gameManager.goodsManager.bottomIndex(0);
+	const int bagIndex = gameManager.goodsManager.storeBegin();
+	auto& quick = gameManager.goodsManager.goodsList[quickIndex];
+	auto& stored = gameManager.goodsManager.goodsList[bagIndex];
+	const auto previousQuick = quick;
+	const auto previousStored = stored;
+	const bool previousBagVisibility = bag.visible;
+	const bool previousTouchVisibility = gameManager.controller->areTouchControlsVisible();
+	gameManager.controller->setTouchControlsVisible(false);
+	bag.visible = true;
+
+	GoodsInfo fixture;
+	fixture.iniFile = "test-cooling-medicine.ini";
+	fixture.number = 3;
+	fixture.goods = std::make_shared<Goods>();
+	fixture.goods->kind = gkDrug;
+	fixture.goods->icon = "asf/ui/qingyu/panel.png";
+	fixture.goods->coldMilliSeconds = 10000;
+	quick = stored = fixture;
+	bottom.updateGoodsItem(0);
+	bag.updateGoods();
+	const std::array<std::shared_ptr<Item>, 2> slots{ bottom.goodsItem[0], bag.item[0] };
+	const auto capture = [&]()
+	{
+		std::array<_shared_surface, 2> frames;
+		for (std::size_t i = 0; i < slots.size(); ++i)
+		{
+			Engine::getInstance()->renderClear(83, 99, 125, 255);
+			slots[i]->onDraw();
+			const auto& rect = slots[i]->rect;
+			const SDL_Rect region{ rect.x, rect.y, rect.w, rect.h };
+			frames[i] = make_shared_surface(SDL_RenderReadPixels(&renderer, &region));
+		}
+		return frames;
+	};
+	const auto samePixels = [](const _shared_surface& first, const _shared_surface& second)
+	{
+		if (!first || !second || first->format != second->format || first->w != second->w || first->h != second->h)
+		{
+			return false;
+		}
+		const int rowBytes = first->w * SDL_BYTESPERPIXEL(first->format);
+		for (int y = 0; y < first->h; ++y)
+		{
+			if (std::memcmp(static_cast<const char*>(first->pixels) + y * first->pitch,
+				static_cast<const char*>(second->pixels) + y * second->pitch, rowBytes) != 0) return false;
+		}
+		return true;
+	};
+
+	const auto idle = capture();
+	quick.remainColdMilliseconds = stored.remainColdMilliseconds = 5000;
+	GamepadEssentialUITestAccess::updateGoodsCooldownSurfaces(bottom, bag);
+	const auto active = capture();
+	bool ok = true;
+	for (std::size_t i = 0; i < slots.size(); ++i)
+	{
+		ok = checkPack(slots[i]->impImage && slots[i]->getStr() == "3" && slots[i]->cooldownFraction == 0.5f
+			&& idle[i] && active[i] && !samePixels(idle[i], active[i]), resourcePack,
+			"medicine cooldown changes the real slot pixels and preserves quantity with virtual controls hidden") && ok;
+	}
+	gameManager.goodsManager.updateColdTimes(5000);
+	GamepadEssentialUITestAccess::updateGoodsCooldownSurfaces(bottom, bag);
+	const auto expired = capture();
+	for (std::size_t i = 0; i < slots.size(); ++i)
+	{
+		ok = checkPack(slots[i]->getStr() == "3" && slots[i]->cooldownFraction == 0.0f
+			&& samePixels(idle[i], expired[i]), resourcePack,
+			"expired medicine cooldown restores the unmasked slot pixels and quantity") && ok;
+	}
+
+	quick = previousQuick;
+	stored = previousStored;
+	bag.visible = previousBagVisibility;
+	gameManager.controller->setTouchControlsVisible(previousTouchVisibility);
+	return ok;
+}
+
+bool testTimerRendering(const ResourcePackExpectation& resourcePack,
+	GameManager& gameManager, const std::filesystem::path& assetsRoot)
+{
+	const bool initializeTtf = TTF_WasInit() == 0;
+	if (!checkPack(!initializeTtf || TTF_Init(), resourcePack, "initialize countdown font rendering")) return false;
+	auto* engine = Engine::getInstance();
+	int previousWidth = 0, previousHeight = 0;
+	engine->getWindowSize(previousWidth, previousHeight);
+	engine->setFontName((assetsRoot / "engine/font/font.ttf").u8string());
+	const auto previousMenu = gameManager.menu;
+	previousMenu->freeResource();
+	BaseComponent().tryCleanRes();
+	bool ok = true;
+	for (const Point size : { Point{640, 480}, Point{1280, 720}, Point{400, 360} })
+	{
+		auto surface = make_shared_surface(SDL_CreateSurface(size.x, size.y, SDL_PIXELFORMAT_ARGB8888));
+		auto* renderer = surface ? SDL_CreateSoftwareRenderer(surface.get()) : nullptr;
+		if (!checkPack(renderer != nullptr, resourcePack, "create countdown software renderer"))
+		{
+			ok = false;
+			continue;
+		}
+		auto* previousRenderer = GamepadEssentialUITestAccess::exchangeRenderer(renderer);
+		GamepadEssentialUITestAccess::setLogicalSize(size.x, size.y);
+		gameManager.menu = std::make_shared<MenuController>();
+		gameManager.menu->init();
+		gameManager.scriptAPI.openTimeLimit(61);
+		auto label = gameManager.menu->timerMenu->getComponentByName<Label>("timeLabel");
+		if (checkPack(label != nullptr, resourcePack, "rendered countdown has its text component"))
+		{
+			label->visible = false;
+			engine->renderClear(0, 0, 0, 255);
+			gameManager.menu->drawAll();
+			auto withoutText = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
+			label->visible = true;
+			engine->renderClear(0, 0, 0, 255);
+			gameManager.menu->drawAll();
+			auto withText = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
+			int changedPixels = 0;
+			if (withoutText && withText)
+			{
+				for (int y = std::max(0, label->rect.y); y < std::min(size.y, label->rect.y + label->rect.h); ++y)
+				{
+					for (int x = std::max(0, label->rect.x); x < std::min(size.x, label->rect.x + label->rect.w); ++x)
+					{
+						Uint8 before[4]{}, after[4]{};
+						SDL_ReadSurfacePixel(withoutText.get(), x, y, &before[0], &before[1], &before[2], &before[3]);
+						SDL_ReadSurfacePixel(withText.get(), x, y, &after[0], &after[1], &after[2], &after[3]);
+						if (!std::equal(std::begin(before), std::end(before), std::begin(after))) ++changedPixels;
+					}
+				}
+			}
+			ok = checkPack(changedPixels > 10, resourcePack,
+				"countdown text remains visible in the composed HUD frame") && ok;
+			gameManager.menu->timerMenu->updateTime(60);
+			ok = checkPack(label->getStr() == u8"01分00秒", resourcePack,
+				"countdown text refreshes as the remaining seconds change") && ok;
+			if (const char* artifacts = std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY"))
+			{
+				const auto directory = std::filesystem::u8path(artifacts);
+				std::filesystem::create_directories(directory);
+				const std::string fileName = std::string("timer-") + resourcePack.id
+					+ (Config::useQingyuUi ? "-qingyu-" : "-original-")
+					+ std::to_string(size.x) + "x" + std::to_string(size.y) + ".png";
+				ok = checkPack(withText && IMG_SavePNG(withText.get(), (directory / fileName).u8string().c_str()),
+					resourcePack, "save composed countdown frame") && ok;
+			}
+		}
+		else ok = false;
+		gameManager.scriptAPI.closeTimeLimit();
+		const std::string_view packId(resourcePack.id);
+		if (size.x == 640 && (packId == "JXQY2" || packId == "YYCS" || packId == "XJXQY"))
+		{
+			ok = testGoodsCooldownRendering(resourcePack, gameManager, *renderer) && ok;
+		}
+		label = nullptr;
+		gameManager.menu = previousMenu;
+		BaseComponent().tryCleanRes();
+		GamepadEssentialUITestAccess::exchangeRenderer(previousRenderer);
+		SDL_DestroyRenderer(renderer);
+	}
+	GamepadEssentialUITestAccess::setLogicalSize(previousWidth, previousHeight);
+	engine->setFontName("");
+	if (initializeTtf) TTF_Quit();
 	return ok;
 }
 
@@ -6150,6 +7791,30 @@ bool testDisplayOnlyAndPassiveSurfaceContracts(
 	menu.messageBox->showMessage("controller passive overlay", 1000);
 	menu.showSystemNotice("controller system overlay", 1000);
 	menu.timerMenu->startTimer(61);
+	int previousWidth = 0, previousHeight = 0;
+	Engine::getInstance()->getWindowSize(previousWidth, previousHeight);
+	for (const Point size : { Point{640, 480}, Point{1280, 720}, Point{400, 360} })
+	{
+		GamepadEssentialUITestAccess::setLogicalSize(size.x, size.y);
+		GamepadEssentialUITestAccess::resizeElementTree(*menu.timerMenu, size.x, size.y);
+		gameManager.scriptAPI.openTimeLimit(61);
+		auto label = menu.timerMenu->getComponentByName<Label>("timeLabel");
+		ok = checkPack(label != nullptr && label->getStr() == u8"01分01秒"
+				&& label->rect.w > 0 && label->rect.h > 0
+				&& label->rect.x >= 0 && label->rect.y >= 0
+				&& label->rect.x + label->rect.w <= size.x
+				&& label->rect.y + label->rect.h <= size.y,
+			resourcePack, "countdown has a configured text component inside each viewport") && ok;
+		gameManager.scriptAPI.hideTimerWnd();
+		ok = checkPack(!menu.timerMenu->visible && gameManager.timerStarted,
+			resourcePack, "hiding the countdown preserves the running timer") && ok;
+		gameManager.scriptAPI.closeTimeLimit();
+		ok = checkPack(!menu.timerMenu->visible && !gameManager.timerStarted,
+			resourcePack, "closing the countdown stops the timer") && ok;
+	}
+	GamepadEssentialUITestAccess::setLogicalSize(previousWidth, previousHeight);
+	GamepadEssentialUITestAccess::resizeElementTree(*menu.timerMenu, previousWidth, previousHeight);
+	gameManager.scriptAPI.openTimeLimit(61);
 	menu.toolTip->visible = true;
 	menu.npcInfoPanel->visible = true;
 	const std::array<PElement, 4> passiveOverlays =
@@ -6204,6 +7869,19 @@ bool testDisplayOnlyAndPassiveSurfaceContracts(
 			"top HUD keeps real focus candidates while its column overlay is"
 			" non-interactive") && ok;
 		menu.topMenu->deactivateControllerFocus();
+		float scaleX, scaleY;
+		menu.topMenu->getChildScaleFactor(scaleX, scaleY);
+		for (const auto& definition : menu.topMenu->getComponentDefinitions())
+		{
+			if (const auto button = menu.topMenu->getComponentByName<CheckBox>(definition.name))
+			{
+				INIReader ini(definition.file);
+				const bool stretchByDefault = !ini.HasKey("Init", "Stretch")
+					&& (scaleX != 1.0f || scaleY != 1.0f);
+				ok = checkPack(button->stretch == ini.GetBoolean("Init", "Stretch", stretchByDefault),
+					resourcePack, "top button bitmap uses the scaled rect unless its INI sets Stretch") && ok;
+			}
+		}
 	}
 	else
 	{
@@ -6346,6 +8024,31 @@ bool testOptionController(
 	const std::string previousAssetsCollectionRoot =
 		File::getAssetsCollectionRoot();
 	Option option;
+	if (option.isMoreSettings() || option.moreSettingsButton)
+	{
+		bool routeOk = checkPack(option.isMoreSettings() == gameManager.global.feature.qingyuUi,
+			resourcePack, "Qingyu opens full settings; original settings expose the additional entry");
+
+
+		routeOk = checkPack(GamepadEssentialUITestAccess::dispatchOptionReturnClick(option, false)
+			&& GamepadEssentialUITestAccess::dispatchOptionReturnClick(option, true)
+			&& GamepadEssentialUITestAccess::dispatchOptionEscape(option), resourcePack,
+			"managed settings retain mouse, touch and keyboard return") && routeOk;
+		auto full = std::make_shared<Option>(true);
+		const auto previousMode = Config::touchMoveMode;
+		routeOk = checkPack(GamepadEssentialUITestAccess::clickControl(*full,
+			full->getComponentByName<Button>("controlPageButton"), false) && full->getSettingsPage() == 1,
+			resourcePack, "mouse switches the full settings category") && routeOk;
+		routeOk = checkPack(GamepadEssentialUITestAccess::clickControl(*full,
+			full->getComponentByName<Button>("walkChoice"), false) && Config::touchMoveMode == Config::TouchMoveMode::Walk,
+			resourcePack, "mouse configures the finger-tap walk preference") && routeOk;
+		routeOk = checkPack(GamepadEssentialUITestAccess::clickControl(*full,
+			full->getComponentByName<Button>("runChoice"), true) && Config::touchMoveMode == Config::TouchMoveMode::Run,
+			resourcePack, "touch configures the finger-tap run preference") && routeOk;
+		Config::touchMoveMode = previousMode;
+		return checkMoreSettingsController(*full) && routeOk && ok;
+	}
+
 	const bool complete = option.rtnBtn != nullptr
 		&& option.music != nullptr && option.music->slideBtn != nullptr
 		&& option.sound != nullptr && option.sound->slideBtn != nullptr
@@ -6555,6 +8258,44 @@ bool testOptionController(
 		&& option.focusManager.getFocusedNodeId() == "cheat-mode"
 		&& !option.music->visible
 		&& !option.focusManager.focusNode("music");
+	if (cheatPanelOpened)
+	{
+		gameManager.setCheatModeEnabled(false);
+		ok = checkPack(option.focusManager.focusNode("run-without-thew-cost")
+			&& option.handleUIAction(UIAction::Confirm)
+			&& !gameManager.isCheatRunWithoutThewCostEnabled(), resourcePack,
+			"run-only option requires cheat mode") && ok;
+		ok = checkPack(option.focusManager.focusNode("cheat-mode") && option.handleUIAction(UIAction::Confirm)
+			&& option.focusManager.focusNode("run-without-thew-cost") && option.handleUIAction(UIAction::Confirm)
+			&& gameManager.isCheatRunWithoutThewCostEnabled() && !gameManager.isCheatInvincibilityEnabled(), resourcePack,
+			"controller confirmation enables independent run stamina exemption") && ok;
+		auto runButton = option.focusManager.getFocusedElement();
+		for (const bool touch : { false, true })
+		{
+			ok = checkPack(GamepadEssentialUITestAccess::clickControl(option, runButton, touch)
+				&& !gameManager.isCheatRunWithoutThewCostEnabled()
+				&& GamepadEssentialUITestAccess::clickControl(option, runButton, touch)
+				&& gameManager.isCheatRunWithoutThewCostEnabled(), resourcePack,
+				"mouse and touch toggle the same run-only option exactly once on release") && ok;
+		}
+		int previousBottom = option.rect.y;
+		for (const char* id : { "cheat-mode", "invincibility", "run-without-thew-cost", "restore-resources",
+			"increase-magic-level", "increase-player-level", "add-money", "cheat-back" })
+		{
+			ok = checkPack(option.focusManager.focusNode(id), resourcePack, "every cheat action remains reachable") && ok;
+			const auto control = option.focusManager.getFocusedElement();
+			if (!control) continue;
+			const Rect bounds = control->rect;
+			ok = checkPack(bounds.y >= previousBottom && bounds.h > 0 && bounds.x >= option.rect.x
+				&& bounds.x + bounds.w <= option.rect.x + option.rect.w
+				&& bounds.y + bounds.h <= option.rect.y + option.rect.h, resourcePack,
+				"expanded cheat actions fit their production panel without covering each other or the return button") && ok;
+			previousBottom = bounds.y + bounds.h;
+		}
+		ok = checkPack(option.focusManager.focusNode("cheat-mode") && option.handleUIAction(UIAction::Confirm)
+			&& !gameManager.isCheatRunWithoutThewCostEnabled(), resourcePack,
+			"turning off cheat mode clears the independent run option") && ok;
+	}
 	const bool cheatPanelClosed = cheatPanelOpened
 		&& option.handleUIAction(UIAction::Cancel)
 		&& option.focusManager.getFocusedNodeId() == "cheat-settings"
@@ -6770,9 +8511,8 @@ bool testSaveLoadController(
 	File::setCommonResourceRoot("");
 	File::setResourceFallbackRoots({});
 	File::setUiResourceFallbackRoots({});
-	File::setActiveSaveNamespace(
-		temporaryRoot.filename().string() + "-" + resourcePack.id
-			+ (Config::useQingyuUi ? "-qingyu" : "-original"));
+	// The unique directory already separates every pack/theme invocation.
+	File::setActiveSaveNamespace(temporaryRoot.filename().string());
 
 	if (GamepadEssentialUITestAccess::focusedSaveLoadControl(combined)
 		!= combined.loadBtn)
@@ -6856,7 +8596,23 @@ bool testSaveLoadController(
 		loadOnly.result = erNone;
 		loadOnly.index = 8;
 		loadOnly.listBox->setSelectedIndex(8);
-		File::writeFile("save/rpg_auto/game.ini", "[State]\nMap=auto.map\n", 21);
+		const std::string automaticMarker = "[State]\nMap=auto.map\n";
+		const bool automaticMarkerWritten = File::writeFileChecked(
+			"save/rpg_auto/game.ini", automaticMarker.data(),
+			static_cast<int>(automaticMarker.size()));
+		std::unique_ptr<char[]> automaticMarkerData;
+		int automaticMarkerLength = 0;
+		const bool automaticMarkerRead = File::readFile("save/rpg_auto/game.ini",
+			automaticMarkerData, automaticMarkerLength);
+		std::cerr << "automatic marker: " << resourcePack.id
+			<< " path=" << File::getAssetsName("save/rpg_auto/game.ini")
+			<< " written=" << automaticMarkerWritten
+			<< " exists=" << File::fileExist("save/rpg_auto/game.ini")
+			<< " bytes=" << automaticMarkerLength << std::endl;
+		ok = checkPack(automaticMarkerWritten && automaticMarkerRead
+			&& automaticMarkerData != nullptr
+			&& std::string(automaticMarkerData.get(), automaticMarkerLength) == automaticMarker,
+			resourcePack, "automatic directory fixture is written and readable before navigation") && ok;
 		ok = checkPack(loadOnly.handleUIAction(UIAction::NavigateDown) && loadOnly.index == 9
 			&& loadOnly.handleUIAction(UIAction::Confirm) && loadOnly.result == erLoad,
 			resourcePack, "title-style load-only UI can read the existing automatic directory") && ok;
@@ -6929,95 +8685,14 @@ bool testSaveOptionsRendering(const ResourcePackExpectation& pack, const std::fi
 					ok = check(pixels && IMG_SavePNG(pixels.get(), path.string().c_str()), "capture save/options layout") && ok;
 				}
 			};
-			auto option = std::make_shared<Option>();
-			std::vector<PElement> controls = { option->touchControlsButton, option->cheatSettingsButton,
-				option->experienceMultiplierButton, option->themeButton, option->automaticSaveButton, option->rtnBtn };
-			if (Config::useQingyuUi)
+			auto option = std::make_shared<Option>(true);
+			ok = checkMoreSettingsController(*option) && ok;
+			for (int page = 0; page < 3; ++page)
 			{
-				controls.insert(controls.end(), { option->music, option->sound, option->speed,
-					option->musicCB, option->soundCB, option->speedCB, option->playerAlpha, option->dyLoad });
-				ok = checkPack(option->themeButton->rect.y + option->themeButton->rect.h < option->rtnBtn->rect.y,
-					pack, "Qingyu return button follows all option rows") && ok;
+				option->selectSettingsPage(page);
+				capture(option, "full-settings-" + std::to_string(page));
 			}
-			for (std::size_t i = 0; i < controls.size(); ++i)
-			{
-				if (!controls[i]) continue;
-				const auto a = controls[i]->rect;
-				ok = checkPack(a.x >= 0 && a.y >= 0 && a.x + a.w <= size.x && a.y + a.h <= size.y,
-					pack, "save option controls remain within the viewport") && ok;
-				if (option->automaticSaveButton)
-				{
-					const auto panel = option->rect;
-					ok = checkPack(a.x >= panel.x && a.y >= panel.y
-						&& a.x + a.w <= panel.x + panel.w && a.y + a.h <= panel.y + panel.h,
-						pack, "automatic-save footer controls remain inside the panel") && ok;
-				}
-				for (std::size_t j = i + 1; j < controls.size(); ++j)
-				{
-					if (!controls[j]) continue;
-					const auto b = controls[j]->rect;
-					ok = checkPack(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y,
-						pack, "save option controls do not cover each other") && ok;
-				}
-			}
-			capture(option, "options");
-			const int previousExperienceMultiplier = Config::experienceMultiplier;
-			for (bool touch : {false, true})
-			{
-				for (int step = 0; step < 3; ++step)
-				{
-					const int expected = Config::experienceMultiplier % 3 + 1;
-					ok = checkPack(GamepadEssentialUITestAccess::clickControl(
-						*option, option->experienceMultiplierButton, touch)
-						&& Config::experienceMultiplier == expected,
-						pack, "mouse and touch cycle every experience multiplier") && ok;
-				}
-			}
-			Config::experienceMultiplier = previousExperienceMultiplier;
-			Config::save();
-			{
-				HeadlessPhysicalInputTest::ScopedRunningOwner owner(option);
-				std::uint64_t now = SDL_GetTicks();
-				HeadlessPhysicalInputTest::FrameDriver driver(input, now,
-					[]() { return dispatchPhysicalUIActions(Engine::getInstance()); }, {});
-				driver.runFrame();
-				ok = checkPack(driver.tapButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_DOWN)
-					&& option->focusManager.focusNode("experience-multiplier")
-					&& option->focusManager.isFocusPresented(),
-					pack, "physical controller presents the experience option focus") && ok;
-				_shared_surface withoutPrompt;
-				{
-					HeadlessPhysicalInputTest::ScopedRunningOwner noOwner(nullptr);
-					engine->renderClear(24, 32, 38, 255);
-					option->drawAll();
-					withoutPrompt = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
-				}
-				capture(option, "options-gamepad");
-				auto withPrompt = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
-				bool experienceUncovered = withoutPrompt && withPrompt;
-				const Rect experienceRect = option->experienceMultiplierButton->rect;
-				for (int y = experienceRect.y; experienceUncovered && y < experienceRect.y + experienceRect.h; ++y)
-				{
-					for (int x = experienceRect.x; experienceUncovered && x < experienceRect.x + experienceRect.w; ++x)
-					{
-						Uint8 r, g, b, a, pr, pg, pb, pa;
-						experienceUncovered = SDL_ReadSurfacePixel(withoutPrompt.get(), x, y, &r, &g, &b, &a)
-							&& SDL_ReadSurfacePixel(withPrompt.get(), x, y, &pr, &pg, &pb, &pa)
-							&& r == pr && g == pg && b == pb && a == pa;
-					}
-				}
-				ok = checkPack(experienceUncovered, pack,
-					"the final controller prompt leaves every experience-button pixel intact") && ok;
-				for (int step = 0; step < 3; ++step)
-				{
-					const int expected = Config::experienceMultiplier % 3 + 1;
-					ok = checkPack(driver.tapButton(gamepad, SDL_GAMEPAD_BUTTON_SOUTH)
-						&& Config::experienceMultiplier == expected,
-						pack, "physical controller confirms each experience multiplier") && ok;
-				}
-				Config::experienceMultiplier = previousExperienceMultiplier;
-				Config::save();
-			}
+
 			auto saves = std::make_shared<SaveLoad>(true, true);
 			GamepadEssentialUITestAccess::selectSaveSlot(*saves, 0);
 			capture(saves, "save-first");
@@ -7401,6 +9076,21 @@ bool testChooseController(const ResourcePackExpectation& resourcePack)
 		resourcePack,
 		"choose keyboard confirms the focused concrete option") && ok;
 
+	ChooseMenu immediateConfirm;
+	ok = checkPack(GamepadEssentialUITestAccess::prepareOrdinaryChoice(
+		immediateConfirm,
+		"Choose one",
+		{ "Hidden", "First visible", "Second visible" },
+		{ false, true, true })
+		&& GamepadEssentialUITestAccess::focusedChoice(immediateConfirm) == "choice-1"
+		&& GamepadEssentialUITestAccess::choiceNavigationIndicatorMatchesFocus(immediateConfirm)
+		&& GamepadEssentialUITestAccess::dispatchChoiceKeyboardFrame(immediateConfirm, KEY_SPACE)
+		&& immediateConfirm.getSelection() == 1
+		&& !GamepadEssentialUITestAccess::choiceSessionActive(immediateConfirm),
+		resourcePack,
+		"choose highlights its first visible option before Space confirms its original index")
+		&& ok;
+
 	ChooseMenu sparse;
 	ok = checkPack(GamepadEssentialUITestAccess::prepareOrdinaryChoice(
 		sparse,
@@ -7553,9 +9243,1523 @@ bool testChooseController(const ResourcePackExpectation& resourcePack)
 }
 }
 
+bool runAuthoredSystemPageTests()
+{
+    const char* input = std::getenv("JXQY_TEST_SYSTEM_AUTHORED_COLLECTION");
+    if (!input) return true;
+    struct Row { std::string name, reference, source; };
+    using Key = std::tuple<std::string, std::string, bool>;
+    std::map<Key, std::vector<Row>> groups;
+    std::ifstream stream(std::filesystem::u8path(input) / "system-runtime.tsv", std::ios::binary);
+    std::stringstream combined;
+    combined << stream.rdbuf();
+    if (const char* fixture=std::getenv("JXQY_TEST_SYSTEM_FIXTURE_COLLECTION"))
+    {
+        std::ifstream cases(std::filesystem::u8path(fixture)/"system-runtime.tsv",std::ios::binary); combined<<cases.rdbuf();
+    }
+    std::string line;
+    while (std::getline(combined, line))
+    {
+        std::istringstream fields(line); std::string pack, page, theme; Row row;
+        if (std::getline(fields,pack,'\t') && std::getline(fields,page,'\t') && std::getline(fields,theme,'\t')
+            && std::getline(fields,row.name,'\t') && std::getline(fields,row.reference,'\t') && std::getline(fields,row.source))
+            groups[{pack,page,theme=="1"}].push_back(row);
+    }
+    if (!check(!groups.empty(), "read production-authored system pages")) return false;
+    const auto state = makeUniqueTestDirectory("jxqy-authored-system-state");
+    std::filesystem::create_directories(state);
+    const auto oldRoot=File::getActiveResourceRoot();
+    File::setSharedApplicationRootForTests(state.u8string());
+    const bool oldTheme=Config::useQingyuUi; const float oldMusic=Config::getMusicVolume(), oldSound=Config::getSoundVolume(), oldSpeed=Config::getGameSpeed();
+    auto* engine=Engine::getInstance(); int oldWidth=0,oldHeight=0; engine->getWindowSize(oldWidth,oldHeight);
+    const auto assets=std::filesystem::path(__FILE__).parent_path().parent_path().parent_path()/"assets";
+    engine->setFontName((assets/"engine/font/font.ttf").u8string());
+    bool ok=true; int scene=0; const char* artifacts=std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY");
+    std::ofstream metrics;
+    if (artifacts) { std::filesystem::create_directories(std::filesystem::u8path(artifacts)); metrics.open(std::filesystem::u8path(artifacts)/"authored-system.tsv"); }
+    for (const auto& group:groups)
+    {
+        const auto pack=std::filesystem::u8path(std::get<0>(group.first)); const auto& page=std::get<1>(group.first); const bool themed=std::get<2>(group.first);
+        std::ifstream profile(pack/"game_profile.ini",std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(profile)),std::istreambuf_iterator<char>());
+        ResourceManifest identity; identity.loadFromBuffer(text.data(),static_cast<int>(text.size()));
+        const auto resolved=RuntimeResource::resolveExactResourceSelection(pack.parent_path(),identity.id);
+        if (!check(resolved.succeeded(),"resolve authored system package")) { ok=false; continue; }
+        const auto& selection=resolved.selection;
+        ResourceManagerPolicyTestAccess manifest(selection.activeManifest);
+        File::setActiveResourceRoot(state.u8string());
+        std::vector<std::string> ui,content;
+        if (selection.preferLocalUi) ui.push_back(selection.activeResourceRoot.u8string());
+        for (const auto& root:selection.orderedUiFallbackRoots) ui.push_back(root.u8string());
+        if (!selection.preferLocalUi) ui.push_back(selection.activeResourceRoot.u8string());
+        for (const auto& root:selection.orderedContentRoots) content.push_back(root.root.u8string());
+        File::setResourceFallbackRoots(content); File::setUiResourceFallbackRoots(ui,true,selection.commonResourceRoot.u8string());
+        Config::useQingyuUi=themed; BaseComponent().tryCleanRes();
+        auto surface=make_shared_surface(SDL_CreateSurface(1280,720,SDL_PIXELFORMAT_ARGB8888));
+        auto* renderer=surface?SDL_CreateSoftwareRenderer(surface.get()):nullptr;
+        if (!check(renderer!=nullptr,"create authored system software renderer")) { ok=false; continue; }
+        auto* previousRenderer=GamepadEssentialUITestAccess::exchangeRenderer(renderer);
+        {
+            std::unique_ptr<GameManager> game;
+            if (page!="title") { game=std::make_unique<GameManager>(); game->global.applyResourceManifestFeatures(selection.activeManifest); game->global.loadUiSettings(); }
+            else ok=check(GameManager::getInstance()==nullptr,"ordinary title has no GameManager and ignores Qingyu replacement") && ok;
+            std::shared_ptr<ConfigDrivenPanel> owner;
+            if (page=="title") { owner=std::make_shared<Title>(true); owner->init(); }
+            else if (page=="system") owner=std::make_shared<System>();
+            else if (page=="option") owner=std::make_shared<Option>();
+            else owner=std::make_shared<YesNo>(u8"编辑产物确认示例");
+            if (identity.id=="SYSTEM_PARTIAL_TEST") ok=check(owner->getComponentByName("unused")==nullptr,"inactive partial aggregate components remain inactive after authoring") && ok;
+            owner->visible=true;
+            for (const Point viewport:{Point{640,480},Point{1280,720},Point{960,540}})
+            {
+                GamepadEssentialUITestAccess::setLogicalSize(viewport.x,viewport.y);
+                GamepadEssentialUITestAccess::resizeElementTree(*owner,viewport.x,viewport.y);
+                std::shared_ptr<BaseComponent> marked;
+                bool flatArtwork=false;
+                bool frameOk=true;
+                for (const auto& row:group.second)
+                {
+                    INIReader ini(row.reference); std::error_code error;
+                    frameOk=check(std::filesystem::equivalent(std::filesystem::u8path(File::getAssetsName(row.reference)),std::filesystem::u8path(row.source),error)
+                        && !error,"runtime selects the exact editor-reported resource source") && frameOk;
+                    if (row.name=="window") continue;
+                    auto component=owner->getComponentByName(row.name);
+                    if (auto confirmation=std::dynamic_pointer_cast<YesNo>(owner))
+                    {
+                        if (row.name=="yes") component=confirmation->yes;
+                        if (row.name=="no") component=confirmation->no;
+                        if (row.name=="label") component=confirmation->label;
+                    }
+                    if (row.name=="music/slideBtn")
+                    {
+                        auto scrollbar=owner->getComponentByName<Scrollbar>("music");
+                        component=scrollbar?scrollbar->slideBtn:nullptr;
+                        const int width=scrollbar && scrollbar->fitTrack && scrollbar->style==ssVertical?scrollbar->rect.w:ini.GetInteger("Init","Width",0);
+                        const int height=scrollbar && scrollbar->fitTrack && scrollbar->style==ssHorizontal?scrollbar->rect.h:ini.GetInteger("Init","Height",0);
+                        frameOk=check(component && component->rect.w==width && component->rect.h==height,"runtime loads the authored fixed slider child size") && frameOk;
+                        flatArtwork=ini.GetBoolean("Init","Flat",false);
+                    }
+                    else if (component)
+                    {
+                        float sx=1,sy=1; int ox=0,oy=0; owner->getChildScaleFactor(sx,sy); owner->getChildLayoutOffset(ox,oy);
+                        const Rect expected{owner->rect.x+ox+static_cast<int>(ini.GetInteger("Init","Left",0)*sx),
+                            owner->rect.y+oy+static_cast<int>(ini.GetInteger("Init","Top",0)*sy),
+                            static_cast<int>(ini.GetInteger("Init","Width",0)*sx),static_cast<int>(ini.GetInteger("Init","Height",0)*sy)};
+                        frameOk=check(component->rect.x==expected.x && component->rect.y==expected.y && component->rect.w==expected.w && component->rect.h==expected.h,
+                            "authored system component rectangle survives viewport resize: "+identity.id+" / "+page+" / "+row.name) && frameOk;
+                    }
+                    frameOk=check(component!=nullptr,"authored fixed function exists at runtime") && frameOk;
+                    if (component)
+                    {
+                        metrics<<identity.id<<'\t'<<page<<'\t'<<themed<<'\t'<<viewport.x<<'x'<<viewport.y<<'\t'<<row.name<<'\t'
+                            <<component->rect.x<<'\t'<<component->rect.y<<'\t'<<component->rect.w<<'\t'<<component->rect.h<<'\n';
+                        if (row.name!="label" && (page!="option" || row.name=="music/slideBtn")) marked=component;
+                    }
+                }
+                engine->renderClear(0,0,0,255); owner->drawAll();
+                auto pixels=make_shared_surface(SDL_RenderReadPixels(renderer,nullptr));
+                bool blue=false;
+                if (pixels && marked)
+                    for (int offset:{3,5})
+                    {
+                        Uint8 red=0,green=0,channelBlue=0,alpha=0;
+                        if (SDL_ReadSurfacePixel(pixels.get(),marked->rect.x+std::min(offset,marked->rect.w/2),marked->rect.y+std::min(offset,marked->rect.h/2),&red,&green,&channelBlue,&alpha))
+                            blue|=std::abs(red-(flatArtwork?44:30))<=2 && std::abs(green-(flatArtwork?84:170))<=2 && std::abs(channelBlue-(flatArtwork?70:220))<=2;
+                    }
+                frameOk=check(blue,"editor-authored button or slider artwork is actually drawn: "+identity.id+" / "+page) && frameOk;
+                if (artifacts && pixels && (viewport.x==640 || !frameOk))
+                    IMG_SavePNG(pixels.get(),(std::filesystem::u8path(artifacts)/("system-runtime-"+std::to_string(scene)+"-"+std::to_string(viewport.x)+".png")).u8string().c_str());
+                if (auto confirmation=std::dynamic_pointer_cast<YesNo>(owner))
+                {
+                    frameOk=check(confirmation->label->getStr()==u8"编辑产物确认示例","confirmation caller text survives resize") && frameOk;
+                    confirmation->result=erNone;
+                    frameOk=check(GamepadEssentialUITestAccess::clickControl(*confirmation,confirmation->no,false) && confirmation->result==erExit,"authored cancel click does not confirm") && frameOk;
+                    confirmation->result=erNone;
+                    frameOk=check(GamepadEssentialUITestAccess::clickControl(*confirmation,confirmation->yes,false) && confirmation->result==erOK,"authored yes click confirms") && frameOk;
+                }
+                if (auto system=std::dynamic_pointer_cast<System>(owner))
+                {
+                    system->result=erNone;
+                    frameOk=check(GamepadEssentialUITestAccess::clickControl(*system,system->returnBtn,false) && system->result==erOK,"authored system return pointer hit") && frameOk;
+                }
+                if (auto option=std::dynamic_pointer_cast<Option>(owner))
+                {
+                    const bool checkboxPresent=option->musicCB && option->musicCB->activated && option->musicCB->rect.w>0 && option->musicCB->rect.h>0;
+                    if (checkboxPresent)
+                    {
+                        const bool before=option->musicCB->checked;
+                        frameOk=check(GamepadEssentialUITestAccess::clickControl(*option,option->musicCB,false) && option->musicCB->checked!=before,"authored mute checkbox pointer hit") && frameOk;
+                    }
+                    metrics<<identity.id<<'\t'<<page<<'\t'<<themed<<'\t'<<viewport.x<<'x'<<viewport.y<<"\tmusic-checkbox-pointer\t"<<(checkboxPresent?"executed":"not-applicable-zero-or-disabled")<<'\n';
+                    option->music->setPosition(option->music->min+(option->music->max-option->music->min)/2);
+                    frameOk=check(GamepadEssentialUITestAccess::clickControl(*option,option->music->slideBtn,false),"authored slider thumb pointer path") && frameOk;
+                    frameOk=check(GamepadEssentialUITestAccess::clickAuthoredMusicTrack(*option),"authored music track pointer preserves page-step and value mapping") && frameOk;
+                }
+                if (auto title=std::dynamic_pointer_cast<Title>(owner))
+                {
+                    frameOk=check(GamepadEssentialUITestAccess::pressAuthoredTitleButton(*title,title->getComponentByName<Button>("initBtn")),"edited title button receives transformed press without starting a game") && frameOk;
+                    const auto exit=title->getComponentByName<Button>("exitBtn");
+                    frameOk=check(exit && GamepadEssentialUITestAccess::clickTitleAt(*title,{exit->rect.x+exit->rect.w/2,exit->rect.y+exit->rect.h/2},false),"authored title aspect-fit exit pointer hit") && frameOk;
+                }
+                if (!frameOk && artifacts)
+                {
+                    engine->renderClear(0,0,0,255); owner->drawAll();
+                    auto failure=make_shared_surface(SDL_RenderReadPixels(renderer,nullptr));
+                    if (failure) IMG_SavePNG(failure.get(),(std::filesystem::u8path(artifacts)/("system-input-failure-"+std::to_string(scene)+"-"+std::to_string(viewport.x)+".png")).u8string().c_str());
+                }
+                ok=frameOk && ok;
+            }
+            if (page=="title")
+            {
+                YesNo global(u8"标题全局确认");
+                INIReader definition("ini/ui/yesno/yesno.menu.ini"); std::string yesReference;
+                for (const auto& section:definition.GetSectionNames()) if (definition.Get(section,"name","")=="yes") yesReference=definition.Get(section,"file","");
+                INIReader original(yesReference); float sx=1,sy=1; int ox=0,oy=0; global.getChildScaleFactor(sx,sy); global.getChildLayoutOffset(ox,oy);
+                ok=check(global.yes && global.yes->rect.x==global.rect.x+ox+static_cast<int>(original.GetInteger("Init","Left",0)*sx),
+                    "title-level confirmation selects the authored original entry even when the requested theme is Qingyu") && ok;
+                ok=check(GamepadEssentialUITestAccess::clickControl(global,global.no,false) && global.result==erExit,"global confirmation defaults and cancels without confirming") && ok;
+            }
+        }
+        GamepadEssentialUITestAccess::exchangeRenderer(previousRenderer); SDL_DestroyRenderer(renderer); ++scene;
+    }
+    Config::useQingyuUi=oldTheme; Config::setMusicVolume(oldMusic); Config::setSoundVolume(oldSound); Config::setGameSpeed(oldSpeed);
+    GamepadEssentialUITestAccess::setLogicalSize(oldWidth,oldHeight);
+    File::setActiveResourceRoot(oldRoot); File::setResourceFallbackRoots({}); File::setUiResourceFallbackRoots({}); File::setSharedApplicationRootForTests("");
+    std::filesystem::remove_all(state);
+    return ok;
+}
+
+bool runAuthoredStoragePageTests()
+{
+    const auto assets = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets";
+    auto* engine = Engine::getInstance();
+    engine->setFontName((assets / "engine/font/font.ttf").u8string());
+    bool ok = true;
+    {
+        auto surface = make_shared_surface(SDL_CreateSurface(400, 300, SDL_PIXELFORMAT_ARGB8888));
+        auto* renderer = surface ? SDL_CreateSoftwareRenderer(surface.get()) : nullptr;
+        if (!check(renderer != nullptr, "ListBox font regression software renderer")) return false;
+        auto* previous = GamepadEssentialUITestAccess::exchangeRenderer(renderer);
+        {
+            ListBox list;
+            for (int font : {0, 17}) for (bool fit : {false, true})
+            {
+                INIReader ini;
+                for (const auto& field : std::vector<std::pair<std::string, int>>{{"Left",20},{"Top",20},{"Width",220},{"Height",180},{"ItemCount",3},{"ItemHeight",31}})
+                    ini.SetInteger("Init", field.first, field.second);
+                ini.SetBoolean("Init", "FitItems", fit);
+                ini.SetColor("Init", "Color", 0xFF1E5082); ini.SetColor("Init", "SelColor", 0xFFC8283C);
+                if (font) ini.SetInteger("Init", "Font", font);
+                for (int i=1; i<=3; ++i) ini.Set("Items", std::to_string(i), u8"记录中文");
+                list.initFromIni(ini); list.setChildRectReferToParent(); list.visible = true; list.setSelectedIndex(1);
+                ok = check(list.itemSize == (font ? font : 20) && list.itemHeight == (fit ? 60 : 31), "ListBox reads optional Font, preserves default 20 and actual FitItems row height") && ok;
+                int width=0,height=0;
+                auto image = IMP::loadImage(list.itemButton[1]->image[0], 0);
+                ok = check(image && engine->getImageSize(image,width,height) && height > 0, "ListBox creates the real selected text texture") && ok;
+                engine->renderClear(0,0,0,255); list.drawAll();
+                auto pixels = make_shared_surface(SDL_RenderReadPixels(renderer,nullptr)); int selected=0, ordinary=0;
+                if (pixels) for (int y=0;y<pixels->h;++y) for(int x=0;x<pixels->w;++x)
+                {
+                    Uint8 r=0,g=0,b=0,a=0;
+                    if (!SDL_ReadSurfacePixel(pixels.get(),x,y,&r,&g,&b,&a)) continue;
+                    selected += r>150 && g<90 && b<100; ordinary += b>80 && r<80 && g>35;
+                }
+                ok = check(pixels && selected>20 && ordinary>20 && selected < 220*list.itemHeight/2, "ListBox draw branch colors selected glyphs without a selected-row background") && ok;
+            }
+        }
+        GamepadEssentialUITestAccess::exchangeRenderer(previous); SDL_DestroyRenderer(renderer);
+    }
+    const char* input = std::getenv("JXQY_TEST_STORAGE_AUTHORED_COLLECTION");
+    if (!input) return ok;
+    struct Row { std::string name, reference, source; };
+    std::map<std::tuple<std::string,std::string,bool>,std::vector<Row>> groups;
+    std::ifstream stream(std::filesystem::u8path(input)/"storage-runtime.tsv",std::ios::binary); std::string line;
+    while (std::getline(stream,line))
+    {
+        std::istringstream fields(line); std::string pack,page,theme; Row row;
+        if (std::getline(fields,pack,'\t') && std::getline(fields,page,'\t') && std::getline(fields,theme,'\t')
+            && std::getline(fields,row.name,'\t') && std::getline(fields,row.reference,'\t') && std::getline(fields,row.source))
+            groups[{pack,page,theme=="1"}].push_back(row);
+    }
+    if (!check(groups.size()==12,"read all twelve production-authored storage page/theme cases")) return false;
+    const auto state=makeUniqueTestDirectory("jxqy-authored-storage-state"); std::filesystem::create_directories(state);
+    const auto oldRoot=File::getActiveResourceRoot(), oldNamespace=File::getActiveSaveNamespace();
+    const bool oldTheme=Config::useQingyuUi; int oldWidth=0,oldHeight=0; engine->getWindowSize(oldWidth,oldHeight);
+    File::setActiveResourceRoot(state.u8string()); File::setSharedApplicationRootForTests(state.u8string());
+    const char* artifacts=std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY"); std::ofstream metrics;
+    if (artifacts) { std::filesystem::create_directories(std::filesystem::u8path(artifacts)); metrics.open(std::filesystem::u8path(artifacts)/"authored-storage.tsv"); }
+    for (const auto& group:groups)
+    {
+        const auto pack=std::filesystem::u8path(std::get<0>(group.first)); const auto page=std::get<1>(group.first); const bool themed=std::get<2>(group.first);
+        std::ifstream profile(pack/"game_profile.ini",std::ios::binary); const std::string text((std::istreambuf_iterator<char>(profile)),{});
+        ResourceManifest identity; identity.loadFromBuffer(text.data(),static_cast<int>(text.size()));
+        const auto resolved=RuntimeResource::resolveExactResourceSelection(pack.parent_path(),identity.id);
+        if (!check(resolved.succeeded(),"resolve production-authored storage package")) { ok=false; continue; }
+        const auto& selection=resolved.selection; ResourceManagerPolicyTestAccess manifest(selection.activeManifest);
+        std::vector<std::string> ui,content;
+        if (selection.preferLocalUi) ui.push_back(selection.activeResourceRoot.u8string());
+        for (const auto& root:selection.orderedUiFallbackRoots) ui.push_back(root.u8string());
+        if (!selection.preferLocalUi) ui.push_back(selection.activeResourceRoot.u8string());
+        for (const auto& root:selection.orderedContentRoots) content.push_back(root.root.u8string());
+        // Only unrelated world-menu prerequisites fall back to the read-only originals.
+        // Every authored page reference below is still checked against the editor's exact source.
+        ui.push_back(selection.commonResourceRoot.u8string());
+        ui.push_back((assets/pack.filename()).u8string()); ui.push_back((assets/"common").u8string());
+        content.push_back((assets/pack.filename()).u8string()); content.push_back((assets/"common").u8string());
+        File::setResourceFallbackRoots(content); File::setUiResourceFallbackRoots(ui,true,"");
+        File::setActiveSaveNamespace("storage-"+identity.id+(themed?"-qingyu":"-original")); Config::useQingyuUi=themed; BaseComponent().tryCleanRes();
+        auto shot=make_shared_surface(SDL_CreateSurface(64,48,SDL_PIXELFORMAT_ARGB8888));
+        if (!shot) return false;
+        SDL_FillSurfaceRect(shot.get(),nullptr,SDL_MapSurfaceRGBA(shot.get(),0,0,0,0));
+        SDL_Rect contentBounds{8,6,48,36}; SDL_FillSurfaceRect(shot.get(),&contentBounds,SDL_MapSurfaceRGBA(shot.get(),40,190,80,255));
+        const auto seed=state/"storage-shot.png";
+        ok=check(IMG_SavePNG(shot.get(),seed.u8string().c_str()),"encode isolated screenshot fixture") && ok;
+        std::ifstream shotInput(seed,std::ios::binary); const std::string shotBytes((std::istreambuf_iterator<char>(shotInput)),{});
+        ok=check(File::writeFileChecked("save/shot/rpg1.png",shotBytes.data(),static_cast<int>(shotBytes.size()))
+            && File::writeFileChecked("asf/goods/u3-a3-test.png",shotBytes.data(),static_cast<int>(shotBytes.size())),"route screenshot and item artwork fixtures only to isolated state") && ok;
+        auto surface=make_shared_surface(SDL_CreateSurface(1280,720,SDL_PIXELFORMAT_ARGB8888)); auto* renderer=surface?SDL_CreateSoftwareRenderer(surface.get()):nullptr;
+        if (!check(renderer!=nullptr,"authored storage renderer")) { ok=false; continue; }
+        auto* previousRenderer=GamepadEssentialUITestAccess::exchangeRenderer(renderer);
+        {
+            GameManager game; game.global.applyResourceManifestFeatures(selection.activeManifest); game.global.loadUiSettings(); game.goodsManager.configureLayout();
+            engine->setFontName((assets/"engine/font/font.ttf").u8string());
+            std::cerr<<"U3-A3 "<<identity.id<<" / "<<page<<" / "<<themed<<std::endl;
+            if (check(game.initMenu() && game.menu->bottomMenu && game.menu->goodsMenu && game.menu->toolTip,
+                "initialize the production world menu context before opening storage pages"))
+            {
+            std::shared_ptr<ConfigDrivenPanel> owner;
+            if (page=="saveload") owner=std::make_shared<SaveLoad>(true,true); else owner=std::make_shared<BuySellMenu>();
+            owner->visible=true;
+            for (const Point viewport:{Point{640,480},Point{1280,720},Point{960,540}})
+            {
+                GamepadEssentialUITestAccess::setLogicalSize(viewport.x,viewport.y); GamepadEssentialUITestAccess::resizeElementTree(*owner,viewport.x,viewport.y);
+                bool frameOk=true;
+                for (const auto& row:group.second)
+                {
+                    std::error_code error;
+                    frameOk=check(std::filesystem::equivalent(std::filesystem::u8path(File::getAssetsName(row.reference)),std::filesystem::u8path(row.source),error) && !error,"runtime reads the exact authored storage source") && frameOk;
+                    if (row.name=="window") continue;
+                    INIReader ini(row.reference); auto component=owner->getComponentByName(row.name);
+                    if (row.name=="scrollbar/slideBtn")
+                    {
+                        auto scroll=owner->getComponentByName<Scrollbar>("scrollbar"); component=scroll?scroll->slideBtn:nullptr;
+                        frameOk=check(component && component->rect.w==(scroll->fitTrack&&scroll->style==ssVertical?scroll->rect.w:ini.GetInteger("Init","Width",0)),"relative authored shop thumb geometry") && frameOk;
+                    }
+                    else if (component)
+                    {
+                        float sx=1,sy=1; int ox=0,oy=0; owner->getChildScaleFactor(sx,sy); owner->getChildLayoutOffset(ox,oy);
+                        frameOk=check(component->rect.x==owner->rect.x+ox+static_cast<int>(ini.GetInteger("Init","Left",0)*sx)
+                            && component->rect.y==owner->rect.y+oy+static_cast<int>(ini.GetInteger("Init","Top",0)*sy)
+                            && component->rect.w==static_cast<int>(ini.GetInteger("Init","Width",0)*sx)
+                            && component->rect.h==static_cast<int>(ini.GetInteger("Init","Height",0)*sy),"authored storage rectangle survives resize: "+identity.id+" / "+page+" / "+row.name) && frameOk;
+                    }
+                    frameOk=check(component!=nullptr,"authored fixed storage component exists") && frameOk;
+                    if (component) metrics<<identity.id<<'\t'<<page<<'\t'<<themed<<'\t'<<viewport.x<<'x'<<viewport.y<<'\t'<<row.name<<'\t'<<component->rect.x<<'\t'<<component->rect.y<<'\t'<<component->rect.w<<'\t'<<component->rect.h<<'\n';
+                }
+                if (auto save=std::dynamic_pointer_cast<SaveLoad>(owner))
+                {
+                    auto list=save->listBox;
+                    if (!check(list && !list->itemButton.empty(),"authored save slot list")) { ok=false; continue; }
+                    int glyphWidth=0,glyphHeight=0;
+                    frameOk=check(engine->getImageSize(IMP::loadImage(list->itemButton[0]->image[0],0),glyphWidth,glyphHeight)
+                        && glyphWidth>0 && glyphHeight>0,"authored slot label has a real text texture") && frameOk;
+                    frameOk=check(list->itemSize==17 && list->color==0xFF1E5082 && list->selColor==0xFFC8283C
+                        && list->fitItems && list->itemHeight==list->rect.h/list->itemCount && list->itemName[0]==u8"旅途一", "editor-authored ListBox font, colors, labels and fitted effective count reach runtime") && frameOk;
+                    frameOk=check(GamepadEssentialUITestAccess::clickControl(*save,list->itemButton[0],false) && save->index==0,"pointer selects the moved authored save row") && frameOk;
+                    frameOk=check(save->snap && save->snap->stretch && save->snap->cropContent && IMP::loadImage(save->snap->impImage,0),"selected screenshot uses runtime crop and stretch") && frameOk;
+                    if (save->snap)
+                    {
+                        engine->renderClear(0,0,0,255); save->snap->drawAll();
+                        auto pixels=make_shared_surface(SDL_RenderReadPixels(renderer,nullptr));
+                        const Rect rect=save->snap->rect; int fittedWidth=rect.w;
+                        if (save->snap->keepAspect) fittedWidth=static_cast<int>(48*std::min(rect.w/48.0,rect.h/36.0));
+                        Uint8 r=0,g=0,b=0,a=0;
+                        frameOk=check(pixels && SDL_ReadSurfacePixel(pixels.get(),rect.x+(rect.w-fittedWidth)/2+3,rect.y+rect.h/2,&r,&g,&b,&a)
+                            && g>150 && r<80 && b<120,"actual screenshot drawing crops its transparent border before stretch/aspect fit") && frameOk;
+                    }
+                    save->result=erNone; game.inEvent=true;
+                    GamepadEssentialUITestAccess::clickControl(*save,save->saveBtn,false); frameOk=check(save->result==erNone,"authored save retains event gate") && frameOk; game.inEvent=false;
+                    game.global.data.saveDisabled=true; GamepadEssentialUITestAccess::clickControl(*save,save->saveBtn,false);
+                    frameOk=check(save->result==erNone,"authored save retains saveDisabled gate") && frameOk; game.global.data.saveDisabled=false;
+                    GamepadEssentialUITestAccess::clickControl(*save,save->saveBtn,false); frameOk=check(save->result==erSave,"pointer returns a save request, not a data write") && frameOk;
+                    save->result=erNone; GamepadEssentialUITestAccess::clickControl(*save,list->itemButton[1],false); GamepadEssentialUITestAccess::clickControl(*save,save->loadBtn,false);
+                    frameOk=check(save->index==1 && save->result==erNone,"empty authored save row cannot load") && frameOk;
+                    frameOk=check(writeSaveMarker(1),"isolated save marker") && frameOk;
+                    GamepadEssentialUITestAccess::clickControl(*save,list->itemButton[0],false); GamepadEssentialUITestAccess::clickControl(*save,save->loadBtn,false);
+                    frameOk=check(save->result==erLoad,"pointer returns a load request for the existing slot") && frameOk;
+                    if (list->itemCount==SaveSlots::Automatic)
+                    {
+                        GamepadEssentialUITestAccess::clickControl(*save,list->itemButton.back(),false);
+                        frameOk=check(save->index==SaveSlots::Automatic-1 && !save->saveBtn->visible && !save->saveBtn->activated,"automatic slot stays unavailable for manual save") && frameOk;
+                    }
+                    save->result=erNone; GamepadEssentialUITestAccess::clickControl(*save,save->exitBtn,false);
+                    frameOk=check(save->result==erOK,"pointer closes authored save page") && frameOk;
+                    if (viewport.x==640)
+                    {
+                        SaveLoad loadOnly(false,true), saveOnly(true,false);
+                        frameOk=check(!loadOnly.saveBtn->visible && !saveOnly.loadBtn->visible,"authored load-only and save-only modes preserve control visibility") && frameOk;
+                        GamepadEssentialUITestAccess::clickControl(loadOnly,loadOnly.listBox->itemButton[0],false);
+                        GamepadEssentialUITestAccess::clickControl(loadOnly,loadOnly.loadBtn,false);
+                        GamepadEssentialUITestAccess::clickControl(saveOnly,saveOnly.listBox->itemButton[0],false);
+                        GamepadEssentialUITestAccess::clickControl(saveOnly,saveOnly.saveBtn,false);
+                        frameOk=check(loadOnly.result==erLoad && saveOnly.result==erSave,"mode-specific authored controls keep their input results") && frameOk;
+                    }
+                }
+                else if (auto shop=std::dynamic_pointer_cast<BuySellMenu>(owner))
+                {
+                    frameOk=check(shop->scrollbar && !shop->item.empty() && shop->scrollbar->pageSize==static_cast<int>(shop->item.size()),"authored shop keeps continuous item count and runtime page size") && frameOk;
+                    frameOk=check(shop->item[0]->fontSize==19 && shop->item[0]->color==0xFF123456,"editor-authored shop quantity style reaches runtime") && frameOk;
+                    const std::string good="[Init]\nName=U3 A3 Goods\nKind="+std::to_string(gkNormal)+"\nCost=100\nSellPrice=50\nImage=u3-a3-test.png\nIcon=u3-a3-test.png\n";
+                    frameOk=check(File::writeFileChecked("ini/goods/u3-a3-test.ini",good.data(),static_cast<int>(good.size())),"isolated shop goods fixture") && frameOk;
+                    shop->addChild(game.menu->goodsMenu);
+                    game.goodsManager.clearItem(); game.player->money=1000; shop->clearGoodsList(); shop->bsKind=bsBuy; shop->numberValid=true;
+                    frameOk=check(shop->addGoodsItem("u3-a3-test.ini",20),"shop loads real goods fixture") && frameOk;
+                    shop->scrollbar->setPosition(shop->scrollbar->min); shop->updateGoods();
+                    for (auto& item:shop->item) if (item) item->dragType=dtBuy;
+                    GamepadEssentialUITestAccess::clickControl(*shop,shop->item[0],false,MBC_MOUSE_RIGHT);
+                    frameOk=check(game.goodsManager.getItemNum("u3-a3-test.ini")==1 && game.player->money==900,"right pointer at moved shop item buys the mapped goods") && frameOk;
+                    if (themed)
+                    {
+                        auto money=shop->getComponentByName<Label>("money"), hint=shop->getComponentByName<Label>("hint");
+                        std::string expectedMoney;
+                        for (const auto& definition:shop->getComponentDefinitions()) if (definition.name=="money")
+                            frameOk=check(definition.bind=="player.money" && convert::formatIntegerValues(definition.format,{game.player->money},expectedMoney),"authored money keeps its production binding and format") && frameOk;
+                        frameOk=check(money && hint && money->fontSize==17 && money->color==0xFF1D9B6F
+                            && hint->fontSize==13 && hint->color==0xFF785A28 && hint->getStr()==u8"选择货品后交易（调整）"
+                            && money->getStr()==expectedMoney,"authored money and hint display styles reach runtime while amount is still dynamic") && frameOk;
+                    }
+                    frameOk=check(game.menu->goodsMenu->item.size()>1 && GamepadEssentialUITestAccess::dragStorageControl(*shop,shop->item[0],game.menu->goodsMenu->item[1])
+                        && game.goodsManager.getItemNum("u3-a3-test.ini")==2 && game.player->money==800,"real pointer drag buys into a legal empty bag slot") && frameOk;
+                    const auto occupiedBagItem = [&]()
+                    {
+                        for (const auto& slot : game.menu->goodsMenu->item)
+                            if (slot && game.goodsManager.isStoreIndex(slot->dragIndex)
+                                && game.goodsManager.goodsListExists(slot->dragIndex)
+                                && game.goodsManager.goodsList[slot->dragIndex].iniFile=="u3-a3-test.ini") return slot;
+                        return std::shared_ptr<Item>();
+                    };
+                    // The production drop exchanges the merged stack into the requested empty slot.
+                    const auto saleSource = occupiedBagItem();
+                    frameOk=check(saleSource==game.menu->goodsMenu->item[1]
+                        && !game.goodsManager.goodsListExists(game.menu->goodsMenu->item[0]->dragIndex),"shop drop moves the merged stack, so the old first slot is empty") && frameOk;
+                    shop->bsKind=bsSell;
+                    if (saleSource) GamepadEssentialUITestAccess::clickControl(*shop,saleSource,false,MBC_MOUSE_RIGHT);
+                    frameOk=check(game.goodsManager.getItemNum("u3-a3-test.ini")==1 && game.player->money==850,"right pointer in the player bag sells through the real shop route") && frameOk;
+                    GamepadEssentialUITestAccess::clickControl(*shop,shop->item[0],false,MBC_MOUSE_RIGHT);
+                    frameOk=check(game.goodsManager.getItemNum("u3-a3-test.ini")==2 && game.player->money==750,"sold goods remain available for buyback") && frameOk;
+                    shop->bsKind=bsBuy; shop->canSellSelfGoods=false;
+                    const auto protectedSaleSource = occupiedBagItem();
+                    frameOk=check(protectedSaleSource!=nullptr,"buy-only rejection uses an occupied player slot") && frameOk;
+                    if (protectedSaleSource) GamepadEssentialUITestAccess::clickControl(*shop,protectedSaleSource,false,MBC_MOUSE_RIGHT);
+                    frameOk=check(game.goodsManager.getItemNum("u3-a3-test.ini")==2 && game.player->money==750,"buy-only mode still rejects player sales") && frameOk;
+                    shop->scrollbar->setPosition(shop->scrollbar->min);
+                    GamepadEssentialUITestAccess::clickControl(*shop,shop->scrollbar,false);
+                    frameOk=check(shop->scrollbar->position>shop->scrollbar->min && shop->scrollbar->position<=shop->scrollbar->max,"pointer hits the moved shop scrollbar track") && frameOk;
+                    const int last=shop->scrollbar->max; shop->scrollbar->setPosition(last); shop->updateGoods();
+                    frameOk=check(shop->item.back()->dragIndex>=0 && shop->item.back()->dragIndex<BUYSELL_GOODS_COUNT,"shop last page mapping remains in range") && frameOk;
+                    GamepadEssentialUITestAccess::clickControl(*shop,shop->closeBtn,false);
+                    frameOk=check(!GamepadEssentialUITestAccess::storageRunning(*shop),"pointer closes the shop session") && frameOk;
+                }
+                engine->renderClear(12,18,16,255); owner->visible=true; owner->drawAll();
+                auto pixels=make_shared_surface(SDL_RenderReadPixels(renderer,nullptr)); frameOk=check(pixels!=nullptr,"authored storage produces a real offscreen frame") && frameOk;
+                if (artifacts && pixels)
+                {
+                    const auto path=std::filesystem::u8path(artifacts)/(identity.id+"-"+page+(themed?"-qingyu-":"-original-")+std::to_string(viewport.x)+"x"+std::to_string(viewport.y)+".png");
+                    frameOk=check(IMG_SavePNG(pixels.get(),path.u8string().c_str()),"write authored storage frame") && frameOk;
+                }
+                ok=frameOk && ok;
+            }
+            }
+            else ok=false;
+        }
+        if (page=="saveload")
+        {
+            ok=check(GameManager::getInstance()==nullptr,"title save-load opens without a GameManager") && ok;
+            auto titleSave=std::make_shared<SaveLoad>(false,true);
+            for (const Point viewport:{Point{640,480},Point{1280,720}})
+            {
+                GamepadEssentialUITestAccess::setLogicalSize(viewport.x,viewport.y);
+                GamepadEssentialUITestAccess::resizeElementTree(*titleSave,viewport.x,viewport.y);
+                bool exact=false;
+                for (const auto& definition:titleSave->getComponentDefinitions()) if (definition.name=="listBox")
+                    for (const auto& row:group.second) if (row.name=="listBox")
+                    {
+                        std::error_code error;
+                        exact=std::filesystem::equivalent(std::filesystem::u8path(File::getAssetsName(definition.file)),std::filesystem::u8path(row.source),error) && !error;
+                    }
+                ok=check(exact && titleSave->listBox && titleSave->listBox->itemSize==17
+                    && !titleSave->saveBtn->visible,"title candidate reads the same authored source with its own load-only mode") && ok;
+                if (titleSave->listBox && !titleSave->listBox->itemButton.empty())
+                {
+                    titleSave->result=erNone;
+                    GamepadEssentialUITestAccess::clickControl(*titleSave,titleSave->listBox->itemButton[0],false);
+                    GamepadEssentialUITestAccess::clickControl(*titleSave,titleSave->loadBtn,false);
+                    ok=check(titleSave->result==erLoad,"title-level pointer input loads the isolated existing slot") && ok;
+                }
+            }
+        }
+        GamepadEssentialUITestAccess::exchangeRenderer(previousRenderer); SDL_DestroyRenderer(renderer);
+    }
+    Config::useQingyuUi=oldTheme; GamepadEssentialUITestAccess::setLogicalSize(oldWidth,oldHeight);
+    File::setActiveResourceRoot(oldRoot); File::setActiveSaveNamespace(oldNamespace); File::setResourceFallbackRoots({}); File::setUiResourceFallbackRoots({}); File::setSharedApplicationRootForTests(oldRoot);
+    std::filesystem::remove_all(state);
+    return ok;
+}
+
+bool runAuthoredConversationTests()
+{
+    auto* engine=Engine::getInstance();
+    const auto assets=std::filesystem::path(__FILE__).parent_path().parent_path().parent_path()/"assets";
+    const auto state=makeUniqueTestDirectory("jxqy-conversation-template");std::filesystem::create_directories(state/"ini/ui/choose");
+    const auto oldRoot=File::getActiveResourceRoot();int oldWidth=0,oldHeight=0;engine->getWindowSize(oldWidth,oldHeight);
+    File::setActiveResourceRoot(state.u8string());File::setResourceFallbackRoots({});File::setUiResourceFallbackRoots({},true,"");
+    engine->setFontName((assets/"engine/font/font.ttf").u8string());
+    const auto write=[&](const std::string& name,const std::string& text) {std::ofstream file(state/"ini/ui/choose"/name,std::ios::binary);file<<text;return bool(file);};
+    bool ok=write("choose.menu.ini","[menu]\nwindow=ini/ui/choose/window.ini\n[component1]\nname=messageLabel\ntype=Label\nfile=ini/ui/choose/message.ini\n[component2]\nname=selectA\ntype=ChooseTextButton\nfile=ini/ui/choose/local-a.ini\n[component3]\nname=selectB\ntype=ChooseTextButton\nfile=ini/ui/choose/local-b.ini\n");
+    ok=write("window.ini","[Init]\nWidth=600\nHeight=330\nAlign=alBottomCenter\nAlignY=-96\n")&&ok;
+    ok=write("message.ini","[Init]\nLeft=24\nTop=16\nWidth=540\nHeight=40\nFont=18\n")&&ok;
+    ok=write("local-a.ini","[Init]\nLeft=24\nTop=64\nWidth=540\nHeight=30\nFont=27\nNormalColor=0xFF229944\n")&&ok;
+    ok=write("local-b.ini","[Init]\nLeft=24\nTop=100\nWidth=540\nHeight=30\nFont=23\nNormalColor=0xFF994422\n")&&ok;
+    ok=write("btnA.ini","[Init]\nFont=11\nNormalColor=0xFFFF0000\n")&&ok;
+    auto surface=make_shared_surface(SDL_CreateSurface(1280,720,SDL_PIXELFORMAT_ARGB8888));
+    auto* renderer=surface?SDL_CreateSoftwareRenderer(surface.get()):nullptr;
+    if(!renderer) return false;
+    auto* previous=GamepadEssentialUITestAccess::exchangeRenderer(renderer);
+    GamepadEssentialUITestAccess::setLogicalSize(1280,720);
+    {ChooseMenu menu;ok=GamepadEssentialUITestAccess::conversationTemplateStyles(menu)&&ok;}
+    if(const char* authored=std::getenv("JXQY_TEST_CONVERSATION_AUTHORED_COLLECTION"))
+    {
+        const auto collection=std::filesystem::u8path(authored);
+        std::ifstream matrix(collection/"conversation-matrix.tsv");std::string row;int groups=0;
+        const bool oldTheme=Config::useQingyuUi;
+        const auto active=state/"authored-state";std::filesystem::create_directories(active);
+        const char* artifacts=std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY");
+        std::ofstream metrics;if(artifacts) {std::filesystem::create_directories(std::filesystem::u8path(artifacts));metrics.open(std::filesystem::u8path(artifacts)/"authored-conversation.tsv");}
+        while(std::getline(matrix,row))
+        {
+            std::istringstream input(row);std::string packName,page,theme,entry,reference;
+            if(!std::getline(input,packName,'\t')||!std::getline(input,page,'\t')||!std::getline(input,theme,'\t')||!std::getline(input,entry,'\t')||!std::getline(input,reference,'\t')) {ok=false;continue;}
+            const auto pack=std::filesystem::u8path(packName);
+            std::ifstream profile(pack/"game_profile.ini",std::ios::binary);const std::string bytes((std::istreambuf_iterator<char>(profile)),{});
+            ResourceManifest identity;identity.loadFromBuffer(bytes.data(),static_cast<int>(bytes.size()));
+            const auto resolved=RuntimeResource::resolveExactResourceSelection(collection,identity.id);
+            if(!check(resolved.succeeded(),"resolve authored conversation package through production catalog")) {ok=false;continue;}
+            const auto& selection=resolved.selection;ResourceManagerPolicyTestAccess manifest(selection.activeManifest);
+            std::vector<std::string> ui,content;
+            if(selection.preferLocalUi) ui.push_back(selection.activeResourceRoot.u8string());
+            for(const auto& root:selection.orderedUiFallbackRoots) ui.push_back(root.u8string());
+            if(!selection.preferLocalUi) ui.push_back(selection.activeResourceRoot.u8string());
+            for(const auto& root:selection.orderedContentRoots) content.push_back(root.root.u8string());
+            File::setActiveResourceRoot(active.u8string());File::setSharedApplicationRootForTests(active.u8string());
+            File::setResourceFallbackRoots(content);File::setUiResourceFallbackRoots(ui,true,selection.commonResourceRoot.u8string());
+            Config::useQingyuUi=theme=="qingyu";BaseComponent().tryCleanRes();
+            {
+                GameManager game;game.global.applyResourceManifestFeatures(selection.activeManifest);game.global.loadUiSettings();
+                std::shared_ptr<ConfigDrivenPanel> owner=page=="choose"?std::static_pointer_cast<ConfigDrivenPanel>(std::make_shared<ChooseMenu>()):std::static_pointer_cast<ConfigDrivenPanel>(std::make_shared<Dialog>());
+                const std::string role=page=="choose"?"selectA":"label";bool found=false;
+                for(const auto& definition:owner->getComponentDefinitions()) if(definition.name==role)
+                {
+                    std::error_code error;found=definition.file==reference&&std::filesystem::equivalent(std::filesystem::u8path(File::getAssetsName(definition.file)),pack/std::filesystem::u8path(reference),error)&&!error;
+                }
+                ok=check(found,"runtime loads the exact production editor local component reference")&&ok;
+                for(const Point viewport:{Point{640,480},Point{1280,720},Point{960,540}})
+                {
+                    const auto name="conversation-"+std::to_string(groups)+"-"+page+"-"+std::to_string(viewport.x)+"x"+std::to_string(viewport.y)+".png";
+                    const auto image=artifacts?(std::filesystem::u8path(artifacts)/name).u8string():"";
+                    // JXQY2 scripts supply portrait filenames, while the other families use headfile indices.
+                    const std::string directPortrait=selection.activeManifest.uiProfile=="JXQY2"?u8"南宫飞云.mpc":"";
+                    const bool frame=GamepadEssentialUITestAccess::authoredConversationState(*owner,page=="choose",viewport.x,viewport.y,image,directPortrait);
+                    ok=frame&&ok;if(metrics) metrics<<packName<<'\t'<<page<<'\t'<<theme<<'\t'<<viewport.x<<'\t'<<viewport.y<<'\t'<<owner->rect.x<<'\t'<<owner->rect.y<<'\t'<<owner->rect.w<<'\t'<<owner->rect.h<<'\t'<<frame<<'\n';
+                }
+            }
+            ++groups;
+        }
+        ok=check(groups==14,"three families and both themes plus multilayer products all reach the real runtime")&&ok;
+        Config::useQingyuUi=oldTheme;File::setSharedApplicationRootForTests("");
+    }
+    GamepadEssentialUITestAccess::exchangeRenderer(previous);SDL_DestroyRenderer(renderer);
+    GamepadEssentialUITestAccess::setLogicalSize(oldWidth,oldHeight);File::setActiveResourceRoot(oldRoot);
+    File::setResourceFallbackRoots({});File::setUiResourceFallbackRoots({});std::filesystem::remove_all(state);
+    return ok;
+}
+
+
+bool runAuthoredNpcInfoTests(const char* suite)
+{
+    const char* input = std::getenv("JXQY_TEST_NPC_INFO_AUTHORED_COLLECTION");
+    if (!input) return true;
+    const bool initializeTtf = TTF_WasInit() == 0;
+    if (!SDL_Init(0) || (initializeTtf && !TTF_Init())) return false;
+    const auto collection = std::filesystem::u8path(input);
+    const auto state = makeUniqueTestDirectory("jxqy-npc-info-authored");
+    std::filesystem::create_directories(state);
+    const auto oldRoot = File::getActiveResourceRoot(), oldCollection = File::getAssetsCollectionRoot();
+    const bool oldTheme = Config::useQingyuUi;
+    auto* engine = Engine::getInstance(); int oldWidth = 0, oldHeight = 0;
+    engine->getWindowSize(oldWidth, oldHeight);
+    engine->setFontName((collection / "engine/font/font.ttf").u8string());
+    auto surface = make_shared_surface(SDL_CreateSurface(1280, 720, SDL_PIXELFORMAT_ARGB8888));
+    auto* renderer = surface ? SDL_CreateSoftwareRenderer(surface.get()) : nullptr;
+    if (!renderer) return false;
+    auto* previous = GamepadEssentialUITestAccess::exchangeRenderer(renderer);
+    const char* output = std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY");
+    const auto artifacts = output ? std::filesystem::u8path(output) / (std::string("npc-info-") + suite) : std::filesystem::path();
+    std::ofstream metrics;
+    if (output) { std::filesystem::create_directories(artifacts); metrics.open(artifacts / "npc-info-runtime.tsv"); }
+    std::ifstream matrix(collection / "npc-info-matrix.tsv"); std::string row;
+    bool ok = true; int groups = 0, frames = 0;
+    const auto verify = [&](bool condition, const std::string& message)
+    { ok = check(condition, "U3-B6 " + message) && ok; };
+    const auto capture = [&]() { return make_shared_surface(SDL_RenderReadPixels(renderer, nullptr)); };
+    const auto equal = [](const _shared_surface& a, const _shared_surface& b)
+    {
+        if (!a || !b || a->format != b->format || a->w != b->w || a->h != b->h) return false;
+        for (int y = 0; y < a->h; ++y)
+            if (std::memcmp(static_cast<const char*>(a->pixels) + y * a->pitch,
+                static_cast<const char*>(b->pixels) + y * b->pitch, a->w * SDL_BYTESPERPIXEL(a->format)) != 0) return false;
+        return true;
+    };
+    while (std::getline(matrix, row))
+    {
+        std::istringstream fields(row); std::vector<std::string> values; std::string value;
+        while (std::getline(fields, value, '\t')) values.push_back(value);
+        if (values.size() != 7) { verify(false, "authored matrix has seven fields"); continue; }
+        const auto pack = std::filesystem::u8path(values[0]);
+        std::ifstream profile(pack / "game_profile.ini", std::ios::binary);
+        const std::string data((std::istreambuf_iterator<char>(profile)), {});
+        ResourceManifest manifest; manifest.loadFromBuffer(data.data(), static_cast<int>(data.size()));
+        const auto resolved = RuntimeResource::resolveExactResourceSelection(collection, manifest.id);
+        if (!resolved.succeeded()) { verify(false, "resolve authored NPC package " + manifest.id); continue; }
+        const auto& selection = resolved.selection; ResourceManagerPolicyTestAccess scope(selection.activeManifest);
+        std::vector<std::string> ui, content;
+        if (selection.preferLocalUi) ui.push_back(selection.activeResourceRoot.u8string());
+        for (const auto& root : selection.orderedUiFallbackRoots) ui.push_back(root.u8string());
+        if (!selection.preferLocalUi) ui.push_back(selection.activeResourceRoot.u8string());
+        for (const auto& root : selection.orderedContentRoots) content.push_back(root.root.u8string());
+        File::setActiveResourceRoot(state.u8string()); File::setSharedApplicationRootForTests(state.u8string());
+        File::setAssetsCollectionRoot(collection.u8string()); File::setResourceFallbackRoots(content);
+        File::setUiResourceFallbackRoots(ui, true, selection.commonResourceRoot.u8string());
+        Config::useQingyuUi = values[3] == "qingyu"; BaseComponent().tryCleanRes();
+        std::error_code error;
+        const auto actualSource = std::filesystem::u8path(File::getAssetsName("ini/ui/npcinfo/window.ini"));
+        verify(std::filesystem::equivalent(actualSource, std::filesystem::u8path(values[5]), error) && !error,
+            "runtime selects the exact editor-saved single file");
+        std::string settingsText = values[4]; std::replace(settingsText.begin(), settingsText.end(), ',', ' ');
+        std::istringstream settingsStream(settingsText); std::array<int, 4> settings{};
+        for (auto& setting : settings) settingsStream >> setting;
+        GamepadEssentialUITestAccess::setLogicalSize(640, 480);
+        {
+            GameManager game; configureGameManager(game, selection.activeManifest); game.menu->init();
+            auto panel = game.menu->npcInfoPanel;
+            verify(panel && GamepadEssentialUITestAccess::targetLifeBarSettings(*panel) == settings,
+                "actual MenuController constructs NpcInfoPanel with the four authored values");
+            if (!panel) continue;
+            // Isolate the passive overlay; auxiliary NPC state is not a player target-selection test.
+            std::function<void(Element&)> hide = [&](Element& owner)
+            { for (const auto& child : owner.children) { child->visible = false; hide(*child); } };
+            hide(*game.menu); panel->visible = true;
+            auto selected = std::make_shared<NPC>(), later = std::make_shared<NPC>();
+            SceneFixtureMembers::replace(*game.npcManager, {selected, later});
+            std::istringstream rectangles(values[6]); int viewportIndex = 0;
+            for (const Point viewport : {Point{640,480}, Point{1280,720}, Point{960,540}, Point{641,481}})
+            {
+                std::string rectangle; std::getline(rectangles, rectangle, ';'); std::replace(rectangle.begin(), rectangle.end(), ',', ' ');
+                std::istringstream numbers(rectangle); Rect bar{}; numbers >> bar.x >> bar.y >> bar.w >> bar.h;
+                GamepadEssentialUITestAccess::setLogicalSize(viewport.x, viewport.y);
+                GamepadEssentialUITestAccess::resizeElementTree(*game.menu, viewport.x, viewport.y);
+                verify(game.menu->npcInfoPanel == panel, "viewport change retains the same loaded instance");
+                for (int sample = 0; sample < 15; ++sample)
+                {
+                    setNpcInfoFriendlyTargetForTests(*game.controller, nullptr);
+                    selected->kind = nkBattle; selected->relation = nrHostile; selected->selecting = true;
+                    selected->npcName = u8"目标名称（样例）"; selected->showName.clear();
+                    selected->lifeMax = 100; selected->equipmentAttributes.lifeMax = 0;
+                    selected->life = 50; selected->displayLifePercent = 0.75f;
+                    later->kind = nkBattle; later->selecting = true; later->npcName = "must not win";
+                    game.player->selecting = false; game.global.data.PartnerCombat = false;
+                    NPC* expected = selected.get(); bool draw = true, cross = false;
+                    if (sample == 1) selected->relation = nrFriendly;
+                    if (sample == 2) { selected->relation = nrNeutral; draw = false; }
+                    if (sample == 3) { selected->life = 100; selected->displayLifePercent = 1; }
+                    if (sample == 4) selected->life = 0;
+                    if (sample == 5) selected->npcName.clear();
+                    if (sample == 6) { selected->lifeMax = 0; draw = false; }
+                    if (sample == 7) { selected->selecting = later->selecting = false; draw = false; }
+                    if (sample == 8) selected->life = -10;
+                    if (sample == 9) { selected->life = 160; selected->displayLifePercent = 1; }
+                    if (sample == 10) { selected->kind = nkNormal; draw = false; }
+                    if (sample == 11) { selected->kind = nkPartner; draw = false; }
+                    if (sample == 12) { selected->kind = nkPartner; game.global.data.PartnerCombat = true; }
+                    if (sample >= 13)
+                    {
+                        expected = game.player.get(); expected->npcName = u8"玩家目标"; expected->showName.clear();
+                        expected->lifeMax = 100; expected->equipmentAttributes.lifeMax = 0; expected->life = 50;
+                        game.player->info.lifeMax = 100;
+                        expected->displayLifePercent = 0.75f; expected->relation = nrFriendly; expected->kind = nkBattle;
+                        if (sample == 13) { selected->selecting = later->selecting = false; expected->selecting = true; }
+                        else { setNpcInfoFriendlyTargetForTests(*game.controller, game.player); cross = true; }
+                    }
+                    if (cross) verify(game.controller->getFriendlyMagicTarget() == game.player,
+                        "friendly support target precedes selecting NPCs");
+                    verify(!draw || expected->getLifeMax() == 100, "auxiliary life fixture uses the actual NPC/Player index domain");
+                    engine->renderClear(9, 17, 25, 255);
+                    GamepadEssentialUITestAccess::drawNpcInfo(*panel); const auto actual = capture();
+                    engine->renderClear(9, 17, 25, 255);
+                    int textX = -1, textY = -1, textWidth = 0, textHeight = 0;
+                    if (draw)
+                    {
+                        const float fraction = std::clamp(float(expected->life) / 100.0f, 0.0f, 1.0f);
+                        const int fillWidth = int(bar.w * fraction);
+                        const int lagWidth = expected->displayLifePercent > fraction ? int(bar.w * expected->displayLifePercent) - fillWidth : 0;
+                        const auto current = expected->relation == nrHostile ? std::array<int,3>{163,18,21}
+                            : expected->relation == nrFriendly ? std::array<int,3>{16,165,28} : std::array<int,3>{40,30,245};
+                        const auto lag = expected->relation == nrHostile ? std::array<int,3>{255,120,140}
+                            : expected->relation == nrFriendly ? std::array<int,3>{140,255,120} : std::array<int,3>{140,140,255};
+                        // Position comes from the editor's exported rectangle, never from the panel's private formula.
+                        engine->fillRect(bar.x, bar.y, bar.w, bar.h, 0, 0, 0, 180);
+                        if (lagWidth > 0) engine->fillRect(bar.x + fillWidth, bar.y, lagWidth, bar.h, lag[0], lag[1], lag[2], 160);
+                        if (fillWidth > 0) engine->fillRect(bar.x, bar.y, fillWidth, bar.h, current[0], current[1], current[2], 230);
+                        if (!expected->getDisplayName().empty())
+                        {
+                            auto name = engine->createText(expected->getDisplayName(), 12, 0xD0FFFFFF);
+                            verify(bool(name), "real runtime font renders the non-ASCII target name");
+                            if (name)
+                            {
+                                engine->getImageSize(name, textWidth, textHeight);
+                                textX = viewport.x / 2 - textWidth / 2; textY = bar.y + (bar.h - textHeight) / 2;
+                                engine->drawImage(name, textX, textY);
+                            }
+                        }
+                    }
+                    if (cross)
+                    {
+                        const auto position = game.player->getScreenPosition(game.camera->position, game.camera->offset);
+                        engine->fillRect(position.x - 10, position.y - 1, 20, 2, 80, 255, 100, 230);
+                        engine->fillRect(position.x - 1, position.y - 6, 2, 12, 80, 255, 100, 230);
+                    }
+                    const bool pixels = equal(actual, capture());
+                    verify(pixels, values[2] + " sample=" + std::to_string(sample) + " viewport=" + std::to_string(viewport.x)
+                        + " real onDraw frame matches authored geometry, fill/lag, name and visibility oracle");
+                    if (metrics) metrics << values[2] << '\t' << values[3] << '\t' << actualSource.u8string() << '\t'
+                        << viewport.x << ',' << viewport.y << '\t' << sample << '\t' << rectangle << '\t'
+                        << textX << ',' << textY << ',' << textWidth << ',' << textHeight << '\t' << pixels << '\n';
+                    if (output && (sample == 0 || sample == 14 || !pixels))
+                        verify(SDL_SavePNG(actual.get(), (artifacts / (values[2] + "-" + std::to_string(viewport.x)
+                            + "-" + std::to_string(sample) + ".png")).u8string().c_str()), "save representative or failed software frame");
+                    ++frames;
+                }
+                verify(GamepadEssentialUITestAccess::npcInfoPointerPassThrough(panel, bar),
+                    "real queued mouse/touch press-release reaches lower probe while NPC overlay stays passive");
+                ++viewportIndex;
+            }
+        }
+        ++groups;
+    }
+    verify(groups == 6 && frames == 360, "six physical editor products cover four viewports and fifteen runtime states");
+    std::cout << "NPC_INFO_AUTHORED suite=" << suite << " groups=" << groups << " frames=" << frames << " result=" << ok << std::endl;
+    GamepadEssentialUITestAccess::exchangeRenderer(previous); SDL_DestroyRenderer(renderer);
+    GamepadEssentialUITestAccess::setLogicalSize(oldWidth, oldHeight);
+    File::setActiveResourceRoot(oldRoot); File::setAssetsCollectionRoot(oldCollection); File::setSharedApplicationRootForTests("");
+    File::setResourceFallbackRoots({}); File::setUiResourceFallbackRoots({}); Config::useQingyuUi = oldTheme;
+    engine->setFontName((collection / "engine/font/font.ttf").u8string());
+    std::filesystem::remove_all(state); if (initializeTtf) TTF_Quit();
+    return ok;
+}
+
+bool runAuthoredHudTests(const char* suite)
+{
+    const char* input=std::getenv("JXQY_TEST_HUD_AUTHORED_COLLECTION");if(!input) return true;
+    const bool initializeTtf=TTF_WasInit()==0;if(!SDL_Init(0)||(initializeTtf&&!TTF_Init())) return false;
+    const auto collection=std::filesystem::u8path(input),state=makeUniqueTestDirectory("jxqy-hud-authored");std::filesystem::create_directories(state);
+    const auto oldRoot=File::getActiveResourceRoot(),oldCollection=File::getAssetsCollectionRoot();const bool oldTheme=Config::useQingyuUi;
+    auto* engine=Engine::getInstance();int oldWidth=0,oldHeight=0;engine->getWindowSize(oldWidth,oldHeight);engine->setFontName((collection/"engine/font/font.ttf").u8string());
+    auto surface=make_shared_surface(SDL_CreateSurface(1280,720,SDL_PIXELFORMAT_ARGB8888));auto* renderer=surface?SDL_CreateSoftwareRenderer(surface.get()):nullptr;
+    if(!renderer) return false;auto* previous=GamepadEssentialUITestAccess::exchangeRenderer(renderer);
+    const char* output=std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY");const auto artifacts=output?std::filesystem::u8path(output)/(std::string("hud-")+suite):std::filesystem::path();
+    std::ofstream metrics;if(output) {std::filesystem::create_directories(artifacts);metrics.open(artifacts/"hud-runtime.tsv");}
+    std::ostringstream unused;std::ostream& log=metrics?static_cast<std::ostream&>(metrics):unused;
+    std::ifstream matrix(collection/"hud-matrix.tsv");std::string row;bool ok=true;int groups=0;
+    while(std::getline(matrix,row))
+    {
+        std::istringstream fields(row);std::vector<std::string> values;std::string value;while(std::getline(fields,value,'\t')) values.push_back(value);
+        if(values.size()!=8) {ok=false;continue;}
+        const auto pack=std::filesystem::u8path(values[0]);const auto page=values[1];
+        std::ifstream profile(pack/"game_profile.ini",std::ios::binary);const std::string data((std::istreambuf_iterator<char>(profile)),{});
+        ResourceManifest manifest;manifest.loadFromBuffer(data.data(),static_cast<int>(data.size()));const auto resolved=RuntimeResource::resolveExactResourceSelection(collection,manifest.id);
+        if(!check(resolved.succeeded(),"resolve production HUD package")) {ok=false;continue;}
+        const auto& selection=resolved.selection;ResourceManagerPolicyTestAccess scope(selection.activeManifest);std::vector<std::string> ui,content;
+        if(selection.preferLocalUi) ui.push_back(selection.activeResourceRoot.u8string());
+        for(const auto& path:selection.orderedUiFallbackRoots) ui.push_back(path.u8string());
+        if(!selection.preferLocalUi) ui.push_back(selection.activeResourceRoot.u8string());
+        for(const auto& path:selection.orderedContentRoots) content.push_back(path.root.u8string());
+        File::setActiveResourceRoot(state.u8string());File::setSharedApplicationRootForTests(state.u8string());File::setAssetsCollectionRoot(collection.u8string());
+        File::setResourceFallbackRoots(content);File::setUiResourceFallbackRoots(ui,true,selection.commonResourceRoot.u8string());Config::useQingyuUi=values[2]=="qingyu";BaseComponent().tryCleanRes();
+        GamepadEssentialUITestAccess::setLogicalSize(640,480);
+        {
+            GameManager game;configureGameManager(game,selection.activeManifest);game.menu->init();
+            ok=check(bool(game.menu->topMenu)==game.global.feature.topButtonsLayout,"actual MenuController top instance uses final feature closure")&&ok;
+            const auto column=game.menu->columnMenu?game.menu->columnMenu:game.menu->bottomMenu->columnMenu;
+            ok=check(column&&(values[7]=="independent"?bool(game.menu->columnMenu):bool(game.menu->bottomMenu->columnMenu)),"actual dynamic ColumnMenu host agrees with production editor context")&&ok;
+            std::shared_ptr<ConfigDrivenPanel> owner=page=="top"?std::static_pointer_cast<ConfigDrivenPanel>(game.menu->topMenu):page=="bottom"?std::static_pointer_cast<ConfigDrivenPanel>(game.menu->bottomMenu):std::static_pointer_cast<ConfigDrivenPanel>(column);
+            if(!owner) {ok=false;continue;}
+            const std::string role=page=="bottom"?"goodsItem1":page=="top"?"goodsBtn":"columnLife";bool exact=false;
+            for(const auto& definition:owner->getComponentDefinitions()) if(definition.name==role)
+            {std::error_code error;exact=definition.file==values[3]&&std::filesystem::equivalent(pack/std::filesystem::u8path(values[3]),std::filesystem::u8path(File::getAssetsName(values[3])),error)&&!error;}
+            ok=check(exact,"actual HUD component resolves the exact editor-generated physical reference")&&ok;
+            std::istringstream rectangles(values[6]);int index=0;
+            for(const Point viewport:{Point{640,480},Point{1280,720},Point{960,540}})
+            {
+                std::string rectangle;std::getline(rectangles,rectangle,';');std::replace(rectangle.begin(),rectangle.end(),',',' ');std::istringstream numbers(rectangle);Rect expected{};numbers>>expected.x>>expected.y>>expected.w>>expected.h;
+                const auto artifact=output?(artifacts/("hud-"+std::to_string(groups)+"-"+page+"-"+std::to_string(index)+".png")).u8string():std::string();
+                log<<pack.filename().u8string()<<'\t'<<values[2]<<'\t'<<values[7]<<'\t';
+                ok=GamepadEssentialUITestAccess::authoredHudState(game,owner,page,viewport.x,viewport.y,std::stoi(values[4]),std::stoi(values[5]),expected,artifact,log)&&ok;++index;
+            }
+        }
+        ++groups;
+    }
+    ok=check(groups==11,"eleven authored family/theme HUD page products reach real MenuController instances")&&ok;
+    GamepadEssentialUITestAccess::exchangeRenderer(previous);SDL_DestroyRenderer(renderer);GamepadEssentialUITestAccess::setLogicalSize(oldWidth,oldHeight);
+    File::setActiveResourceRoot(oldRoot);File::setAssetsCollectionRoot(oldCollection);File::setSharedApplicationRootForTests("");File::setResourceFallbackRoots({});File::setUiResourceFallbackRoots({});Config::useQingyuUi=oldTheme;
+    // Font cache must be closed while SDL_ttf is alive, before a caller quits it.
+    engine->setFontName((collection/"engine/font/font.ttf").u8string());
+    std::filesystem::remove_all(state);if(initializeTtf) TTF_Quit();return ok;
+}
+
+bool runAuthoredSystemNoticeTests(const char* suite)
+{
+    const char* input=std::getenv("JXQY_TEST_NOTICE_AUTHORED_COLLECTION");if(!input) return true;
+    const bool initializeTtf=TTF_WasInit()==0;
+    if(!SDL_Init(0)||(initializeTtf&&!TTF_Init())) return false;
+    const auto collection=std::filesystem::u8path(input);
+    const auto assets=std::filesystem::path(__FILE__).parent_path().parent_path().parent_path()/"assets";
+    const auto state=makeUniqueTestDirectory("jxqy-notice-authored");std::filesystem::create_directories(state);
+    const auto oldRoot=File::getActiveResourceRoot(),oldCollection=File::getAssetsCollectionRoot();
+    auto* engine=Engine::getInstance();int oldWidth=0,oldHeight=0;engine->getWindowSize(oldWidth,oldHeight);
+    auto surface=make_shared_surface(SDL_CreateSurface(1280,720,SDL_PIXELFORMAT_ARGB8888));auto* renderer=surface?SDL_CreateSoftwareRenderer(surface.get()):nullptr;
+    if(!renderer) {std::filesystem::remove_all(state);if(initializeTtf) TTF_Quit();return false;}
+    auto* previous=GamepadEssentialUITestAccess::exchangeRenderer(renderer);
+    const char* artifactRoot=std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY");
+    const auto artifactDirectory=artifactRoot?(std::filesystem::u8path(artifactRoot)/(std::string("notices-")+suite)).u8string():std::string();
+    const char* artifacts=artifactDirectory.empty()?nullptr:artifactDirectory.c_str();std::ofstream metrics;
+    if(artifacts) {std::filesystem::create_directories(std::filesystem::u8path(artifacts));metrics.open(std::filesystem::u8path(artifacts)/"authored-notices.tsv");}
+    std::ostringstream unused;std::ostream& output=metrics?static_cast<std::ostream&>(metrics):unused;
+    bool ok=true;int groups=0;std::ifstream matrix(collection/"notice-matrix.tsv");std::string row;
+    while(std::getline(matrix,row))
+    {
+        std::istringstream fields(row);std::string packName,page,reference,font,customText;
+        if(!std::getline(fields,packName,'\t')||!std::getline(fields,page,'\t')||!std::getline(fields,reference,'\t')||!std::getline(fields,font,'\t')||!std::getline(fields,customText)) {ok=false;continue;}
+        const auto pack=std::filesystem::u8path(packName);std::ifstream profile(pack/"game_profile.ini",std::ios::binary);const std::string bytes((std::istreambuf_iterator<char>(profile)),{});
+        ResourceManifest manifest;manifest.loadFromBuffer(bytes.data(),static_cast<int>(bytes.size()));const auto resolved=RuntimeResource::resolveExactResourceSelection(collection,manifest.id);
+        if(!check(resolved.succeeded(),"resolve production notice author package")) {ok=false;continue;}
+        const auto& selection=resolved.selection;ResourceManagerPolicyTestAccess scope(selection.activeManifest);std::vector<std::string> ui,content;
+        if(selection.preferLocalUi) ui.push_back(selection.activeResourceRoot.u8string());
+        for(const auto& root:selection.orderedUiFallbackRoots) ui.push_back(root.u8string());
+        if(!selection.preferLocalUi) ui.push_back(selection.activeResourceRoot.u8string());
+        for(const auto& root:selection.orderedContentRoots) content.push_back(root.root.u8string());
+        File::setActiveResourceRoot(state.u8string());File::setSharedApplicationRootForTests(state.u8string());File::setResourceFallbackRoots(content);File::setUiResourceFallbackRoots(ui,true,selection.commonResourceRoot.u8string());
+        File::setAssetsCollectionRoot(collection.u8string());BaseComponent().tryCleanRes();
+        const bool script=page=="scriptmessages",custom=customText=="1",client=custom&&script&&pack.filename()=="notice-inherited",positioned=custom&&script&&pack.filename()=="notice-local";
+        INIReader menu(SystemNoticeLayout::menuFile(script));std::error_code error;
+        ok=check(menu.Get("component1","file","")==reference&&std::filesystem::equivalent(std::filesystem::u8path(File::getAssetsName(reference)),pack/std::filesystem::u8path(reference),error)&&!error,"runtime resolves the exact editor-generated notice role and physical file")&&ok;
+        std::unique_ptr<char[]> expectedFont;int fontBytes=0;
+        const bool activeFont=File::readActiveResourceFile("font/font.ttf",expectedFont,fontBytes,32*1024*1024);
+        const bool bundledFont=activeFont||File::readBundledApplicationFile("engine/font/font.ttf",expectedFont,fontBytes,32*1024*1024);
+        {
+            auto notice=std::make_shared<SystemNotice>(script?SystemNotice::Mode::ScriptMessages:SystemNotice::Mode::SingleNotice);
+            ok=check(bundledFont&&GamepadEssentialUITestAccess::noticeFontEquals(*notice,std::string(expectedFont.get(),fontBytes)),"notice font bytes equal the existing active-then-bundled route")&&ok;
+            output<<pack.filename().u8string()<<'\t'<<page<<'\t'<<(activeFont?"active-font":"bundled-font")<<'\t'<<fontBytes<<'\n';
+            for(const Point viewport:{Point{640,480},Point{1280,720},Point{960,540},Point{240,260}})
+            {
+                const auto name="notice-authored-"+std::to_string(groups)+"-"+std::to_string(viewport.x)+"x"+std::to_string(viewport.y)+".png";
+                const auto artifact=artifacts?(std::filesystem::u8path(artifacts)/name).u8string():"";
+                ok=GamepadEssentialUITestAccess::authoredNoticeState(notice,script,std::stoi(font),custom,client,positioned,viewport.x,viewport.y,artifact,output)&&ok;
+            }
+            ok=check(GamepadEssentialUITestAccess::noticeLifetimes(*notice,script),"authored display keeps replacement, independent deadlines, rollback, capacity15 and dismiss semantics")&&ok;
+        }
+        if(custom&&!script&&pack.filename()=="notice-inherited")
+        {
+            ok=check(GameManager::getInstance()==nullptr,"authored Title test has no GameManager")&&ok;
+            GamepadEssentialUITestAccess::setLogicalSize(1280,720);Title title(true);title.init();
+            ok=check(title.getComponentByName<Button>("initBtn")!=nullptr,"Title uses its actual isolated aggregate and controls, not a missing-page shell")&&ok;
+            auto notice=GamepadEssentialUITestAccess::titleSystemNotice(title);
+            ok=check(notice&&GamepadEssentialUITestAccess::titleDrawsChildAfterComposition(title,notice),"Title mounts its actual notice after aspect-fit composition")&&ok;
+            if(notice)
+            {
+                ok=GamepadEssentialUITestAccess::authoredNoticeState(notice,false,std::stoi(font),true,false,false,1280,720,artifacts?(std::filesystem::u8path(artifacts)/"notice-title.png").u8string():"",output)&&ok;
+                notice->showMessage(u8"首页通知",60000);engine->renderClear(0,0,0,255);title.drawAll();
+                auto composed=make_shared_surface(SDL_RenderReadPixels(renderer,nullptr));
+                notice->visible=false;engine->renderClear(0,0,0,255);title.drawAll();notice->visible=true;GamepadEssentialUITestAccess::drawNoticeOnly(*notice);
+                auto direct=make_shared_surface(SDL_RenderReadPixels(renderer,nullptr));
+                ok=check(composed&&direct&&composed->pitch==direct->pitch&&composed->h==direct->h&&
+                    std::memcmp(composed->pixels,direct->pixels,static_cast<std::size_t>(direct->pitch)*direct->h)==0,
+                    "actual Title composition draws the authored notice exactly once in viewport coordinates without GameManager")&&ok;
+                if(artifacts&&composed) ok=check(IMG_SavePNG(composed.get(),(std::filesystem::u8path(artifacts)/"notice-title-composed.png").u8string().c_str()),"save real authored Title composition")&&ok;
+            }
+        }
+        ++groups;
+    }
+    ok=check(groups==6,"six final default, inherited and locally-shared editor products reach actual SystemNotice")&&ok;
+    // Exercise font ownership/fallback without changing any authored INI or the normal routing implementation.
+    File::setActiveResourceRoot(state.u8string());File::setResourceFallbackRoots({});File::setUiResourceFallbackRoots({});File::setAssetsCollectionRoot(state.u8string());
+    std::filesystem::create_directories(state/"engine/font");std::filesystem::copy_file(assets/"engine/font/font.ttf",state/"engine/font/font.ttf");
+    {
+        std::ifstream fontFile(state/"engine/font/font.ttf",std::ios::binary);const std::string bytes((std::istreambuf_iterator<char>(fontFile)),{});fontFile.close();
+        SystemNotice fallback;ok=check(GamepadEssentialUITestAccess::noticeFontEquals(fallback,bytes),"missing active font uses actual bundled bytes")&&ok;
+        std::filesystem::create_directories(state/"font");const auto activeBytes=bytes+"B3-FONT-PREFERENCE";
+        {std::ofstream fontFile(state/"font/font.ttf",std::ios::binary);fontFile.write(activeBytes.data(),activeBytes.size());}
+        SystemNotice active;ok=check(GamepadEssentialUITestAccess::noticeFontEquals(active,activeBytes),"valid active font takes precedence over different bundled bytes")&&ok;
+        std::filesystem::remove(state/"engine/font/font.ttf");std::filesystem::remove(state/"font/font.ttf");
+        active.showMessage(u8"字体所有权",60000);ok=check(active.hasFont()&&GamepadEssentialUITestAccess::noticeHasText(active),"active notice owns and renders its loaded font after source removal")&&ok;
+        SystemNotice missing;missing.showMessage("NO-FONT",60000);ok=check(!missing.hasFont()&&missing.visible&&!GamepadEssentialUITestAccess::noticeHasText(missing),"missing both fonts preserves the passive notice without a text texture")&&ok;
+    }
+    GamepadEssentialUITestAccess::exchangeRenderer(previous);SDL_DestroyRenderer(renderer);GamepadEssentialUITestAccess::setLogicalSize(oldWidth,oldHeight);
+    File::setAssetsCollectionRoot(oldCollection);File::setActiveResourceRoot(oldRoot);File::setSharedApplicationRootForTests("");File::setResourceFallbackRoots({});File::setUiResourceFallbackRoots({});std::filesystem::remove_all(state);
+    if(initializeTtf) TTF_Quit();
+    return ok;
+}
+
+bool runSystemNoticeDisplayTests()
+{
+    const auto assets=std::filesystem::path(__FILE__).parent_path().parent_path().parent_path()/"assets";
+    const auto state=makeUniqueTestDirectory("jxqy-notice-display");std::filesystem::create_directories(state/"font");
+    std::filesystem::copy_file(assets/"engine/font/font.ttf",state/"font/font.ttf");
+    const auto oldRoot=File::getActiveResourceRoot();File::setActiveResourceRoot(state.u8string());File::setResourceFallbackRoots({});File::setUiResourceFallbackRoots({});
+    auto* engine=Engine::getInstance();int oldWidth=0,oldHeight=0;engine->getWindowSize(oldWidth,oldHeight);
+    auto surface=make_shared_surface(SDL_CreateSurface(1280,720,SDL_PIXELFORMAT_ARGB8888));auto* renderer=surface?SDL_CreateSoftwareRenderer(surface.get()):nullptr;
+    if(!renderer) return false;auto* previous=GamepadEssentialUITestAccess::exchangeRenderer(renderer);
+    const char* artifacts=std::getenv("JXQY_TEST_NOTICE_DEFAULT_DIRECTORY");bool ok=true;
+    if(artifacts) std::filesystem::create_directories(std::filesystem::u8path(artifacts));
+    {
+        SystemNotice single;SystemNotice stack(SystemNotice::Mode::ScriptMessages);
+        ok=check(single.hasFont()&&stack.hasFont(),"notice baseline uses the active resource font")&&ok;
+        for(const Point viewport:{Point{640,480},Point{1280,720},Point{960,540},Point{240,260}})
+        {
+            GamepadEssentialUITestAccess::setLogicalSize(viewport.x,viewport.y);GamepadEssentialUITestAccess::resizeElementTree(single,viewport.x,viewport.y);GamepadEssentialUITestAccess::resizeElementTree(stack,viewport.x,viewport.y);
+            const int available=std::max(1,viewport.x-32),width=std::min(720,available),bottom=std::max(1,viewport.y-110),top=std::min(bottom-1,104);
+            ok=check(single.rect.x==std::max(0,(viewport.x-width)/2)&&single.rect.y==20&&single.rect.w==width&&single.rect.h==72,"legacy single notice default rectangle")&&ok;
+            ok=check(stack.rect.x==std::min(16,std::max(0,viewport.x-1))&&stack.rect.w==available&&stack.rect.h==std::min(15*21,bottom-top)&&stack.rect.y+stack.rect.h==bottom,"legacy script message default rectangle")&&ok;
+            for(const bool colored:{false,true})
+            {
+                single.showMessage(colored?u8"系统：<color=Red>红色提示<color=Default>默认文字":u8"系统：这是一条用于核对换行与居中的中文系统通知。",60000);
+                stack.dismiss();stack.showMessage(colored?u8"<color=Red>红色消息未闭合":u8"第一条脚本消息",60000);
+                stack.showMessage(u8"第二条不同期限的脚本消息，正文足够长以核对换行和小视口的可见末行。",120000);stack.showMessage("DEFAULT-LAST",90000);
+                for(const auto& item:std::vector<std::pair<const char*,SystemNotice*>>{{"single",&single},{"script",&stack}})
+                {
+                    engine->renderClear(0,0,0,255);item.second->drawAll();SDL_Rect crop{0,0,viewport.x,viewport.y};
+                    auto pixels=make_shared_surface(SDL_RenderReadPixels(renderer,&crop));ok=check(pixels!=nullptr,"read actual notice software pixels")&&ok;
+                    if(artifacts&&pixels)
+                    {
+                        const auto name=std::string("notice-default-")+item.first+"-"+std::to_string(viewport.x)+"x"+std::to_string(viewport.y)+(colored?"-color.png":"-plain.png");
+                        ok=check(IMG_SavePNG(pixels.get(),(std::filesystem::u8path(artifacts)/name).u8string().c_str()),"save notice baseline pixels")&&ok;
+                    }
+                }
+            }
+        }
+    }
+    GamepadEssentialUITestAccess::exchangeRenderer(previous);SDL_DestroyRenderer(renderer);GamepadEssentialUITestAccess::setLogicalSize(oldWidth,oldHeight);
+    File::setActiveResourceRoot(oldRoot);File::setResourceFallbackRoots({});File::setUiResourceFallbackRoots({});std::filesystem::remove_all(state);
+    return runAuthoredSystemNoticeTests("text")&&ok;
+}
+
+bool runAuthoredPassiveTests()
+{
+    const char* input=std::getenv("JXQY_TEST_PASSIVE_AUTHORED_COLLECTION");if(!input) return true;
+    const auto collection=std::filesystem::u8path(input);
+    const auto assets=std::filesystem::path(__FILE__).parent_path().parent_path().parent_path()/"assets";
+    const auto state=makeUniqueTestDirectory("jxqy-passive-authored");std::filesystem::create_directories(state);
+    auto* engine=Engine::getInstance();const auto oldRoot=File::getActiveResourceRoot();const bool oldTheme=Config::useQingyuUi;
+    int oldWidth=0,oldHeight=0;engine->getWindowSize(oldWidth,oldHeight);
+    engine->setFontName((assets/"engine/font/font.ttf").u8string());
+    auto surface=make_shared_surface(SDL_CreateSurface(1280,720,SDL_PIXELFORMAT_ARGB8888));auto* renderer=surface?SDL_CreateSoftwareRenderer(surface.get()):nullptr;
+    if(!renderer) return false;auto* previous=GamepadEssentialUITestAccess::exchangeRenderer(renderer);
+    const char* artifacts=std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY");std::ofstream metrics;
+    if(artifacts) {std::filesystem::create_directories(std::filesystem::u8path(artifacts));metrics.open(std::filesystem::u8path(artifacts)/"authored-passive.tsv");}
+    std::ifstream matrix(collection/"passive-matrix.tsv");std::string row;int groups=0;bool ok=true;
+    while(std::getline(matrix,row))
+    {
+        std::istringstream fields(row);std::string packName,page,theme,reference;
+        if(!std::getline(fields,packName,'\t')||!std::getline(fields,page,'\t')||!std::getline(fields,theme,'\t')||!std::getline(fields,reference,'\t')) {ok=false;continue;}
+        const auto pack=std::filesystem::u8path(packName);std::ifstream profile(pack/"game_profile.ini",std::ios::binary);const std::string bytes((std::istreambuf_iterator<char>(profile)),{});
+        ResourceManifest manifest;manifest.loadFromBuffer(bytes.data(),static_cast<int>(bytes.size()));const auto resolved=RuntimeResource::resolveExactResourceSelection(collection,manifest.id);
+        if(!check(resolved.succeeded(),"resolve production passive author package")) {ok=false;continue;}
+        const auto& selection=resolved.selection;ResourceManagerPolicyTestAccess scope(selection.activeManifest);std::vector<std::string> ui,content;
+        if(selection.preferLocalUi) ui.push_back(selection.activeResourceRoot.u8string());
+        for(const auto& root:selection.orderedUiFallbackRoots) ui.push_back(root.u8string());
+        if(!selection.preferLocalUi) ui.push_back(selection.activeResourceRoot.u8string());
+        for(const auto& root:selection.orderedContentRoots) content.push_back(root.root.u8string());
+        File::setActiveResourceRoot(state.u8string());File::setSharedApplicationRootForTests(state.u8string());File::setResourceFallbackRoots(content);File::setUiResourceFallbackRoots(ui,true,selection.commonResourceRoot.u8string());
+        Config::useQingyuUi=theme=="qingyu";BaseComponent().tryCleanRes();
+        {
+            GameManager game;game.global.applyResourceManifestFeatures(selection.activeManifest);game.global.loadUiSettings();
+            ok=check(game.global.feature.qingyuUi==(theme=="qingyu"),"authored passive theme is actually enabled, not a mislabeled original fallback")&&ok;
+            game.menu->bottomMenu=std::make_shared<BottomMenu>();game.menu->timerMenu=std::make_shared<TimerMenu>();
+            auto owner=page=="message"?std::static_pointer_cast<ConfigDrivenPanel>(std::make_shared<MsgBox>()):std::static_pointer_cast<ConfigDrivenPanel>(game.menu->timerMenu);
+            bool exact=false;for(const auto& component:owner->getComponentDefinitions()) if(component.name==(page=="message"?"label":"timeLabel"))
+            {std::error_code error;exact=component.file==reference&&std::filesystem::equivalent(std::filesystem::u8path(File::getAssetsName(reference)),pack/std::filesystem::u8path(reference),error)&&!error;}
+            ok=check(exact,"runtime loads exact editor-generated passive role reference")&&ok;
+            for(const Point viewport:{Point{640,480},Point{1280,720},Point{960,540}})
+            {
+                const auto name="passive-"+std::to_string(groups)+"-"+page+"-"+std::to_string(viewport.x)+"x"+std::to_string(viewport.y)+".png";
+                const auto artifact=artifacts?(std::filesystem::u8path(artifacts)/name).u8string():"";
+                ok=GamepadEssentialUITestAccess::authoredPassiveState(game,owner,page=="message",viewport.x,viewport.y,artifact,metrics?&metrics:nullptr,pack.filename().u8string())&&ok;
+            }
+        }
+        ++groups;
+    }
+    ok=check(groups==14,"all available family/theme, layered and nonoverlap authored passive cases")&&ok;
+    GamepadEssentialUITestAccess::exchangeRenderer(previous);SDL_DestroyRenderer(renderer);GamepadEssentialUITestAccess::setLogicalSize(oldWidth,oldHeight);
+    Config::useQingyuUi=oldTheme;File::setActiveResourceRoot(oldRoot);File::setSharedApplicationRootForTests("");File::setResourceFallbackRoots({});File::setUiResourceFallbackRoots({});
+    std::filesystem::remove_all(state);return ok;
+}
+bool runAuthoredTitleTeamTests()
+{
+    auto* engine=Engine::getInstance();
+    const auto assets=std::filesystem::path(__FILE__).parent_path().parent_path().parent_path()/"assets";
+    const auto state=makeUniqueTestDirectory("jxqy-titleteam-state"); std::filesystem::create_directories(state);
+    const auto oldRoot=File::getActiveResourceRoot(); int oldWidth=0,oldHeight=0;engine->getWindowSize(oldWidth,oldHeight);
+    engine->setFontName((assets/"engine/font/font.ttf").u8string());
+    bool ok=true;
+    const char* artifactRoot=std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY");
+    if(artifactRoot) std::filesystem::create_directories(std::filesystem::u8path(artifactRoot));
+    std::string longText=u8"制作名单：布局自动验证\n";
+    for(int i=0;i<80;++i) longText+=u8"感谢每一位制作人员和玩家，保留原有滚动与关闭行为。\n";
+    longText+="END-MARKER";
+    const auto exercise=[&](const std::filesystem::path& pack,const std::string& text,const std::string& name,bool defaults,bool video=false)
+    {
+        File::setActiveResourceRoot(pack.u8string());File::setResourceFallbackRoots({});File::setUiResourceFallbackRoots({},true,"");
+        auto surface=make_shared_surface(SDL_CreateSurface(1280,720,SDL_PIXELFORMAT_ARGB8888));
+        auto* renderer=surface?SDL_CreateSoftwareRenderer(surface.get()):nullptr;
+        if(!check(renderer!=nullptr,"TitleTeam software renderer")) return false;
+        auto* previous=GamepadEssentialUITestAccess::exchangeRenderer(renderer);
+        bool result=true;
+        {
+        TitleTeam page(video?"team.avi":"",text);
+        result=GamepadEssentialUITestAccess::prepareVideoTitleTeam(page);
+        const auto editorPreview=pack/"titleteam-preview.txt";
+        const bool hasEditorPreview=std::filesystem::is_regular_file(editorPreview);
+        if(name!="legacy-text" && name!="invalid-fallback" && name!="partial-combined")
+        {
+            if(!hasEditorPreview)
+                result=check(GamepadEssentialUITestAccess::titleTeamAuthoredStyles(page),"all four production-authored styles reach real TitleTeam fields")&&result;
+            std::error_code error;
+            result=check(std::filesystem::equivalent(std::filesystem::u8path(File::getAssetsName(TitleTeamLayout::MenuFile)),pack/TitleTeamLayout::MenuFile,error)&&!error,
+                "runtime resolves the exact production-authored aggregate")&&result;
+        }
+        for(const Point viewport:{Point{640,480},Point{1280,720},Point{960,540}})
+        {
+            const std::string artifact=artifactRoot?(std::filesystem::u8path(artifactRoot)/std::filesystem::u8path(name+"-"+std::to_string(viewport.x)+"x"+std::to_string(viewport.y)+".png")).u8string():"";
+            result=GamepadEssentialUITestAccess::titleTeamFrame(page,viewport.x,viewport.y,artifact,defaults)&&result;
+            if(hasEditorPreview)
+                result=check(GamepadEssentialUITestAccess::titleTeamMatchesEditorPreview(page,viewport.x,viewport.y,editorPreview),
+                    "real TitleTeam alClient panel/body/return/hint match the production editor preview at this viewport")&&result;
+            result=check(GamepadEssentialUITestAccess::titleTeamCloseHit(page),"pointer hits the currently drawn return rectangle")&&result;
+        }
+        }
+        GamepadEssentialUITestAccess::exchangeRenderer(previous);SDL_DestroyRenderer(renderer);
+        return result;
+    };
+    ok=exercise(state,longText,"legacy-text",true)&&ok;
+    const auto folder=state/"ini/ui/titleteam";std::filesystem::create_directories(folder);
+    const auto write=[&](const std::string& name,const std::string& bytes) { std::ofstream stream(folder/name,std::ios::binary);stream<<bytes;return static_cast<bool>(stream); };
+    ok=write("titleteam.menu.ini","[menu]\nwindow=ini/ui/titleteam/window.ini\n[component1]\ntype=Label\nname=body\nfile=ini/ui/titleteam/body.ini\n")&&ok;
+    ok=write("window.ini","[Init]\nWidth=-2\nHeight=broken\nBackgroundColor=999,-2,7\n")&&ok;
+    ok=write("body.ini","[Init]\nFont=-1\nLineGap=-5\nWidth=0\nHeight=-1\nColor=broken\n")&&ok;
+    ok=exercise(state,longText,"invalid-fallback",true)&&ok;
+    ok=write("window.ini","[Init]\nWidth=420\nHeight=300\nAlign=alRightCenter\nBackgroundColor=20,80,120,170\n")&&ok;
+    ok=write("body.ini","[Init]\nFont=30\nLineGap=9\nColor=240,180,90\n")&&ok;
+    ok=exercise(state,longText,"partial-combined",false,true)&&ok;
+    {
+        auto surface=make_shared_surface(SDL_CreateSurface(64,48,SDL_PIXELFORMAT_ARGB8888));
+        auto* renderer=surface?SDL_CreateSoftwareRenderer(surface.get()):nullptr;
+        if(!check(renderer!=nullptr,"video-only overlay probe renderer")) return false;
+        auto* previous=GamepadEssentialUITestAccess::exchangeRenderer(renderer);
+        { TitleTeam video("team.avi","");ok=check(GamepadEssentialUITestAccess::titleTeamVideoDrawsNoText(video),"even an authored text layout cannot overlay a pure video page")&&ok; }
+        GamepadEssentialUITestAccess::exchangeRenderer(previous);SDL_DestroyRenderer(renderer);
+    }
+    if(const char* authored=std::getenv("JXQY_TEST_TEAM_AUTHORED_COLLECTION"))
+    {
+        int count=0,previewCount=0;
+        for(const auto& directory:std::filesystem::directory_iterator(std::filesystem::u8path(authored)))
+        {
+            if(!directory.is_directory() || !std::filesystem::exists(directory.path()/TitleTeamLayout::MenuFile)) continue;
+            std::ifstream stream(directory.path()/"team.txt",std::ios::binary);const std::string text((std::istreambuf_iterator<char>(stream)),{});
+            if(!check(!text.empty(),"authored team content remains in its active pack")) {ok=false;continue;}
+            ok=exercise(directory.path(),text,directory.path().filename().u8string(),false)&&ok;++count;
+            if(std::filesystem::is_regular_file(directory.path()/"titleteam-preview.txt")) ++previewCount;
+        }
+        ok=check(count>=3,"production editor products cover three layout families")&&ok;
+        ok=check(previewCount==1,"one freshly authored alClient product is compared with its editor preview")&&ok;
+    }
+    GamepadEssentialUITestAccess::setLogicalSize(oldWidth,oldHeight);File::setActiveResourceRoot(oldRoot);
+    File::setResourceFallbackRoots({});File::setUiResourceFallbackRoots({});
+    std::filesystem::remove_all(state);return ok;
+}
+
+bool runAuthoredControllerHelpTests(const char* suite)
+{
+    const char* input=std::getenv("JXQY_TEST_CONTROLLER_HELP_AUTHORED_COLLECTION");if(!input)return true;
+    const bool textSuite=std::string(suite)=="text"||std::string(suite)=="directed";
+    const bool lifecycle=std::string(suite)=="lifecycle";
+    const auto collection=std::filesystem::u8path(input),state=makeUniqueTestDirectory("jxqy-help-authored");
+    std::filesystem::create_directories(state);
+    const bool initializeTtf=TTF_WasInit()==0;if(!SDL_Init(0)||(initializeTtf&&!TTF_Init()))return false;
+    auto* engine=Engine::getInstance();int oldWidth=0,oldHeight=0;engine->getWindowSize(oldWidth,oldHeight);
+    const auto oldRoot=File::getActiveResourceRoot(),oldCollection=File::getAssetsCollectionRoot();const bool oldTheme=Config::useQingyuUi;
+    const auto font=(collection/"engine/font/font.ttf").u8string();engine->setFontName(font);
+    bool ok=true;int groups=0,frames=0;
+    const auto verify=[&](bool value,const std::string& message){ok=check(value,"U3-C3 "+message)&&ok;};
+    const char* output=std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY");std::filesystem::path artifacts;
+    std::ofstream metrics;if(output){artifacts=std::filesystem::u8path(output)/(std::string("controller-help-")+suite);std::filesystem::create_directories(artifacts);metrics.open(artifacts/"frames.tsv");}
+    const auto pixel=[](const _shared_surface& surface,int x,int y,unsigned int color)
+    {
+        Uint8 r=0,g=0,b=0,a=0;return surface&&SDL_ReadSurfacePixel(surface.get(),x,y,&r,&g,&b,&a)
+            &&r==((color>>16)&255)&&g==((color>>8)&255)&&b==(color&255)&&a==((color>>24)&255);
+    };
+    const auto equal=[](const _shared_surface& a,const _shared_surface& b)
+    {
+        if(!a||!b||a->w!=b->w||a->h!=b->h)return false;
+        for(int y=0;y<a->h;++y)for(int x=0;x<a->w;++x)
+        {
+            Uint8 ar,ag,ab,aa,br,bg,bb,ba;
+            if(!SDL_ReadSurfacePixel(a.get(),x,y,&ar,&ag,&ab,&aa)||!SDL_ReadSurfacePixel(b.get(),x,y,&br,&bg,&bb,&ba)||ar!=br||ag!=bg||ab!=bb||aa!=ba)return false;
+        }
+        return true;
+    };
+    ControllerPromptLabelTheme themes[3];
+    themes[0]={SDL_GAMEPAD_BUTTON_LABEL_A,SDL_GAMEPAD_BUTTON_LABEL_B,SDL_GAMEPAD_BUTTON_LABEL_X,SDL_GAMEPAD_BUTTON_LABEL_Y};
+    themes[1]={SDL_GAMEPAD_BUTTON_LABEL_CROSS,SDL_GAMEPAD_BUTTON_LABEL_CIRCLE,SDL_GAMEPAD_BUTTON_LABEL_SQUARE,SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE};
+    themes[2]={SDL_GAMEPAD_BUTTON_LABEL_B,SDL_GAMEPAD_BUTTON_LABEL_A,SDL_GAMEPAD_BUTTON_LABEL_Y,SDL_GAMEPAD_BUTTON_LABEL_X};
+    if(!textSuite&&!lifecycle)
+    {
+        verify(ControllerHelpContent::world().size()==18&&ControllerHelpContent::menu().size()==12,"fixed world18/menu12 retained");
+        int labels=0;for(const auto* lines:{&ControllerHelpContent::world(),&ControllerHelpContent::menu()})for(const auto& line:*lines)for(int i=0;i<3;++i)
+        {verify(line.previewLabels[i]==ControllerPromptPresenter::controlLabel(line.action,themes[i]),"Qt label sample equals current real Presenter output");++labels;}
+        verify(labels==90,"all thirty actions compared in three label themes");
+    }
+    if(textSuite)
+    {
+        if(const char* formal=std::getenv("JXQY_TEST_CONTROLLER_HELP_FORMAL_ROOT"))
+        {
+            std::ifstream ids(collection/"published-scope.json");std::string line;int sourceCount=0;std::ofstream sources;
+            if(output)sources.open(artifacts/"actual-published-sources.tsv");
+            while(std::getline(ids,line))
+            {
+                const auto first=line.find('"'),last=line.find('"',first==std::string::npos?0:first+1);if(first==std::string::npos||last==std::string::npos)continue;
+                const auto id=line.substr(first+1,last-first-1);const auto selected=RuntimeResource::resolveExactResourceSelection(std::filesystem::u8path(formal),id);
+                if(!selected.succeeded()){verify(false,"actual published source resolves: "+id);continue;}
+                const auto& value=selected.selection;std::vector<std::string> roots;
+                if(value.preferLocalUi)roots.push_back(value.activeResourceRoot.u8string());for(const auto& p:value.orderedUiFallbackRoots)roots.push_back(p.u8string());
+                if(!value.preferLocalUi)roots.push_back(value.activeResourceRoot.u8string());
+                File::setActiveResourceRoot(state.u8string());File::setUiResourceFallbackRoots(roots,true,value.commonResourceRoot.u8string());
+                const auto window=File::getAssetsName(ControllerHelpLayout::File),image=File::getAssetsName(ControllerHelpLayout::DefaultImage);
+                for(const char* theme:{"original","qingyu"})
+                {
+                    verify(!image.empty()&&std::filesystem::is_regular_file(std::filesystem::u8path(image)),"actual published default diagram available "+id);
+                    if(sources)sources<<id<<'\t'<<value.activeManifest.uiProfile<<'\t'<<theme<<'\t'<<value.activeResourceRoot.u8string()<<'\t'
+                        <<value.preferLocalUi<<'\t'<<(std::filesystem::is_regular_file(std::filesystem::u8path(window))?window:"<runtime-default>")<<'\t'<<image<<'\t'<<value.commonResourceRoot.u8string()
+                        <<'\t'<<(value.activeResourceRoot/ControllerHelpLayout::File).u8string()<<'\n';++sourceCount;
+                }
+            }
+            verify(sourceCount==30,"published fifteen packages by two shared themes audited read-only through runtime catalog, no editor recovery");
+        }
+    }
+    std::ifstream matrix(collection/"controller-help-matrix.tsv");std::string row;
+    while(std::getline(matrix,row))
+    {
+        const auto tab=row.find('\t');if(tab==std::string::npos){verify(false,"authored matrix entry");continue;}
+        const auto pack=std::filesystem::u8path(row.substr(0,tab));const auto kind=row.substr(tab+1);
+        if(!textSuite&&kind!="original")continue;
+        std::ifstream profile(pack/"game_profile.ini",std::ios::binary);const std::string raw((std::istreambuf_iterator<char>(profile)),{});
+        ResourceManifest manifest;manifest.loadFromBuffer(raw.data(),static_cast<int>(raw.size()));
+        const auto resolved=RuntimeResource::resolveExactResourceSelection(collection,manifest.id);
+        if(!resolved.succeeded()){verify(false,"resolve actual authored collection");continue;}
+        const auto& selection=resolved.selection;ResourceManagerPolicyTestAccess policy(selection.activeManifest);
+        std::vector<std::string> roots;if(selection.preferLocalUi)roots.push_back(selection.activeResourceRoot.u8string());
+        for(const auto& root:selection.orderedUiFallbackRoots)roots.push_back(root.u8string());if(!selection.preferLocalUi)roots.push_back(selection.activeResourceRoot.u8string());
+        File::setAssetsCollectionRoot(collection.u8string());File::setActiveResourceRoot(state.u8string());File::setSharedApplicationRootForTests(state.u8string());
+        File::setResourceFallbackRoots({});File::setUiResourceFallbackRoots(roots,true,selection.commonResourceRoot.u8string());Config::useQingyuUi=kind=="qingyu";
+        if(kind=="original"||kind=="qingyu")
+        {
+            std::error_code error;verify(std::filesystem::equivalent(std::filesystem::u8path(File::getAssetsName(ControllerHelpLayout::File)),pack/ControllerHelpLayout::File,error)&&!error,
+                "runtime reads exact physical editor-saved file "+kind);
+        }
+        std::vector<Point> sizes=textSuite?std::vector<Point>{{639,600},{640,600},{1099,720},{1100,720},{1280,720},{960,300}}:std::vector<Point>{{640,600},{1280,720}};
+        if(kind=="qingyu"||kind=="default-image"||kind=="single-field"||kind=="old-invalid")sizes={{1280,720}};
+        auto canvas=make_shared_surface(SDL_CreateSurface(1280,720,SDL_PIXELFORMAT_ARGB8888));auto* renderer=canvas?SDL_CreateSoftwareRenderer(canvas.get()):nullptr;
+        if(!renderer){verify(false,"software renderer creation");continue;}auto* previous=GamepadEssentialUITestAccess::exchangeRenderer(renderer);
+        GamepadEssentialUITestAccess::setLogicalSize(sizes[0].x,sizes[0].y);
+        {
+            ControllerHelpOverlay help;help.setRunning(true);GamepadEssentialUITestAccess::helpTheme(help,themes[0]);
+            const bool noGameManager=GameManager::getInstance()==nullptr;
+            if(kind=="original")verify(noGameManager,"Title-compatible construction requires no GameManager");
+            for(std::size_t index=0;index<sizes.size();++index)
+            {
+                const auto size=sizes[index];GamepadEssentialUITestAccess::setLogicalSize(size.x,size.y);GamepadEssentialUITestAccess::resizeElementTree(help,size.x,size.y);
+                SDL_Rect viewport{0,0,size.x,size.y};SDL_SetRenderViewport(renderer,&viewport);
+                engine->renderClear(31,39,47,255);GamepadEssentialUITestAccess::helpDraw(help);
+                auto pixels=make_shared_surface(SDL_RenderReadPixels(renderer,&viewport));
+                const auto& g=GamepadEssentialUITestAccess::helpGeometry(help);const bool image=GamepadEssentialUITestAccess::helpImage(help)!=nullptr&&size.x>=1100;
+                verify(help.rect.x==0&&help.rect.y==0&&help.rect.w==size.x&&help.rect.h==size.y,"same instance stays fullviewport after resize");
+                if(textSuite)
+                {
+                    verify(pixel(pixels,0,0,g.background)&&pixel(pixels,g.outer+2,g.outer+5,g.panelColor)&&pixel(pixels,g.outer+2,g.outer,g.accent),"actual fullscreen/panel/accent colors drawn");
+                    if(kind=="original"||kind=="qingyu")
+                    {
+                        verify(g.outer==33&&g.padding==19&&g.titleFont==27&&g.textFont==15&&g.lineHeight==21&&g.columnGap==43,"six editor numerical inputs reach actual runtime instance");
+                        verify(g.background==0xff0b1621&&g.panelColor==0xff1f2a35&&g.accent==0xffcd7a21&&g.title==0xfff0d598
+                            &&g.section==0xffdeab74&&g.text==0xffc0dde7&&g.muted==0xff87a4b7,"all seven authored colors read without alpha changes");
+                        if(!image&&size.y>=600)
+                        {
+                            const auto count=[&](unsigned int color,int top,int bottom)
+                            {int n=0;for(int y=top;y<std::min(bottom,size.y);++y)for(int x=52;x<size.x-33;++x)if(pixel(pixels,x,y,color))++n;return n;};
+                            verify(count(0xfff0d598,43,74)>0&&count(0xff87a4b7,74,99)>0&&count(0xffdeab74,102,123)>0&&count(0xffc0dde7,123,145)>0,
+                                "title/subtitle/section/first fixed line visibly use saved colors at actual font/spacing positions");
+                            if(size.x==640)verify(count(0xffdeab74,102,123)>5,"two-column section titles rendered");
+                            const auto counts=GamepadEssentialUITestAccess::helpTextCounts(help);verify(counts.first==19&&counts.second==13,"both complete fixed sections rendered, no rows removed in short viewports");
+                        }
+                        if(size.x==1280)
+                        {
+                            const auto rect=g.imageRectangle(160,80);verify(image&&rect.x==90&&rect.y==102&&rect.w==1100&&rect.h==550,"custom 2:1 transparent diagram uses independent expected aspect rectangle");
+                            Uint8 r,b,gr,a;verify(pixels&&SDL_ReadSurfacePixel(pixels.get(),640,350,&r,&gr,&b,&a)&&r>31&&gr>42&&b>53&&r<73&&gr<145&&b<211,"transparent custom image is visibly alpha-composited over panel");
+                        }
+                    }
+                    else if(kind=="default"||kind=="empty")
+                    {
+                        const char* baseline=std::getenv("JXQY_TEST_CONTROLLER_HELP_BASELINE");
+                        if(baseline)
+                        {
+                            auto old=make_shared_surface(IMG_Load((std::filesystem::u8path(baseline)/("0-"+std::to_string(index)+".png")).u8string().c_str()));
+                            verify(equal(pixels,old),"actual new default/empty frame exactly matches retained old production image "+std::to_string(index));
+                        }
+                    }
+                    if(kind=="missing-image")verify(!image,"nonempty invalid image uses real text fallback rather than retry default image");
+                    if(kind=="default-image"&&size.x==1280)verify(image,"unspecified image still loads old common diagram");
+                    if(kind=="single-field")verify(g.outer==33&&g.padding==16&&g.titleFont==30&&g.textFont==18&&g.lineHeight==24&&g.columnGap==45,"one field overrides only its dynamic inputs");
+                    if(kind=="old-invalid")verify(g.outer==25&&g.padding==14&&g.textFont==18&&g.panelColor==0xff191f2b&&g.columnGap==43,"invalid existing values safely default while a valid saved field still applies");
+                    if(output)verify(pixels&&SDL_SavePNG(pixels.get(),(artifacts/(kind+"-"+std::to_string(size.x)+".png")).u8string().c_str()),"save representative software output");
+                }
+                else if(!lifecycle)
+                {
+                    for(const auto type:{ET_KEYUP,ET_FINGERUP})
+                    {help.setRunning(true);verify(GamepadEssentialUITestAccess::dispatchControllerHelpEvent(help,AEvent(type,7,320,240,false))&&GamepadEssentialUITestAccess::controllerHelpIsRunning(help),"release consumed without premature dismissal");}
+                    for(const auto type:{ET_KEYDOWN,ET_FINGERDOWN})
+                    {help.setRunning(true);verify(GamepadEssentialUITestAccess::dispatchControllerHelpEvent(help,AEvent(type,7,320,240,false))&&!GamepadEssentialUITestAccess::controllerHelpIsRunning(help),"press consumed and modal closes");}
+                    help.setRunning(true);verify(help.handleUIAction(UIAction::Details)&&!GamepadEssentialUITestAccess::controllerHelpIsRunning(help),"arbitrary semantic gamepad action dismisses actual authored overlay");
+                    verify(help.eventOccupied&&help.coverMouse,"actual authored overlay preserves full modal blocking");
+                }
+                if(metrics)metrics<<kind<<'\t'<<size.x<<','<<size.y<<'\t'<<g.outer<<','<<g.padding<<','<<g.titleFont<<','<<g.textFont<<','<<g.lineHeight<<','<<g.columnGap<<'\t'<<image<<'\t'<<g.menuTop+g.lineHeight*12-size.y<<'\t'<<noGameManager<<'\n';
+                ++frames;
+            }
+            if(lifecycle)
+            {
+                const auto scratch=state/"read-once"/ControllerHelpLayout::File;std::filesystem::create_directories(scratch.parent_path());
+                std::filesystem::copy_file(pack/ControllerHelpLayout::File,scratch,std::filesystem::copy_options::overwrite_existing);
+                File::setUiResourceFallbackRoots({(state/"read-once").u8string(),pack.u8string()},true,selection.commonResourceRoot.u8string());
+                ControllerHelpOverlay loaded;verify(GamepadEssentialUITestAccess::helpGeometry(loaded).outer==33,"separate controlled lifecycle copy initially reads authored values");
+                {std::ofstream changed(scratch);changed<<"[Init]\nOuterMargin=79\n";}
+                GamepadEssentialUITestAccess::resizeElementTree(loaded,1099,720);GamepadEssentialUITestAccess::helpDraw(loaded);
+                verify(GamepadEssentialUITestAccess::helpGeometry(loaded).outer==33,"same instance resize/draw does not reread modified disk");
+                ControllerHelpOverlay rebuilt;verify(GamepadEssentialUITestAccess::helpGeometry(rebuilt).outer==79,"destroy/rebuild observes new optional input");
+                std::weak_ptr<Image_t> released;
+                {ControllerHelpOverlay imageOwner;GamepadEssentialUITestAccess::resizeElementTree(imageOwner,1280,720);GamepadEssentialUITestAccess::helpDraw(imageOwner);released=GamepadEssentialUITestAccess::helpImage(imageOwner);
+                    verify(!released.expired()&&GamepadEssentialUITestAccess::helpAttempted(imageOwner),"actual diagram loads once during lifetime");}
+                verify(released.expired(),"overlay destruction releases its diagram texture");
+            }
+            if(!textSuite&&!lifecycle)
+            {
+                GameManager normalGame;configureGameManager(normalGame,selection.activeManifest);
+                const bool paused=normalGame.isGameplayPaused();ControllerHelpOverlay inGame;
+                verify(GamepadEssentialUITestAccess::helpGeometry(inGame).outer==33,"normal GameManager context reads same saved layout");
+                inGame.setRunning(true);verify(inGame.handleUIAction(UIAction::Cancel)&&!GamepadEssentialUITestAccess::controllerHelpIsRunning(inGame),"normal game context preserves semantic close");
+                verify(normalGame.isGameplayPaused()==paused,"constructing/dismissing display never changes Game.cpp-owned pause state");
+            }
+        }
+        engine->setFontName(font);GamepadEssentialUITestAccess::exchangeRenderer(previous);SDL_DestroyRenderer(renderer);++groups;
+    }
+    verify(groups==(textSuite?8:1),"all expected physical products were actually consumed");
+    std::cout<<"CONTROLLER_HELP_AUTHORED suite="<<suite<<" groups="<<groups<<" frames="<<frames<<" result="<<ok<<std::endl;
+    GamepadEssentialUITestAccess::setLogicalSize(oldWidth,oldHeight);engine->setFontName(font);File::setActiveResourceRoot(oldRoot);File::setAssetsCollectionRoot(oldCollection);
+    File::setSharedApplicationRootForTests("");File::setResourceFallbackRoots({});File::setUiResourceFallbackRoots({});Config::useQingyuUi=oldTheme;
+    std::filesystem::remove_all(state);if(initializeTtf)TTF_Quit();return ok;
+}
+
+bool runTitleResourceReturnTests(int scenario)
+{
+	const auto repository = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+	const auto root = makeUniqueTestDirectory("jxqy-title-resource-return");
+	const auto write = [](const std::filesystem::path& path, const std::string& text)
+	{
+		std::filesystem::create_directories(path.parent_path());
+		std::ofstream(path, std::ios::binary) << text;
+	};
+	const auto copy = [](const std::filesystem::path& from, const std::filesystem::path& to)
+	{
+		std::filesystem::create_directories(to.parent_path());
+		std::filesystem::copy_file(from, to, std::filesystem::copy_options::overwrite_existing);
+	};
+	const auto bytes = [](const std::filesystem::path& path)
+	{
+		std::ifstream stream(path, std::ios::binary);
+		return std::vector<char>(std::istreambuf_iterator<char>(stream), {});
+	};
+	write(root / "resources.ini", "[Collection]\nCommonPath=common\n");
+	std::filesystem::create_directories(root / "common");
+	copy(repository / "assets/engine/font/font.ttf", root / "engine/font/font.ttf");
+	const auto bundledFont = bytes(root / "engine/font/font.ttf");
+	const auto ownedFont = bytes(repository / "assets/engine/font/founder-libian.ttf");
+	for (const auto* id : {"RETURN_A", "RETURN_B"})
+	{
+		if (scenario == 1 && std::string(id) == "RETURN_B") continue;
+		const auto pack = root / id;
+		write(pack / "game_profile.ini", std::string("[Game]\nId=") + id + "\nName=" + id +
+			"\nVersion=1.0.0\nType=0\n[Resource]\nTextEncodingConverted=1\n[UI]\nPreferLocal=1\n"
+			"[Save]\nNamespace=" + id + "\n[Title]\nMenu=ini/ui/title/title.menu.ini\n");
+		const auto directory = pack / "ini/ui/title";
+		std::string menu = "[menu]\nwindow=ini/ui/title/window.ini\n";
+		int index = 0;
+		for (const auto* name : {"initBtn", "loadBtn", "teamBtn", "exitBtn"})
+		{
+			menu += "[component" + std::to_string(++index) + "]\ntype=FlatTextButton\nname=" + name +
+				"\nfile=ini/ui/title/" + name + ".ini\n";
+			write(directory / (std::string(name) + ".ini"), "[Init]\nLeft=200\nTop=" +
+				std::to_string(100 + index * 60) + "\nWidth=240\nHeight=44\nFont=18\nText=" + name + "\n");
+		}
+		write(directory / "title.menu.ini", menu);
+		write(directory / "window.ini", "[Init]\nWidth=640\nHeight=480\nAlign=alClient\n");
+		if (std::string(id) == "RETURN_A")
+		{
+			copy(repository / "assets/engine/font/founder-libian.ttf", pack / "font/font.ttf");
+			copy(repository / "assets/jxqy2/mpc/ui/common/mouse.mpc", pack / "mpc/ui/common/mouse.mpc");
+			if (scenario == 4)
+			{
+				for (const auto* file : {"yesno.menu.ini", "window.ini", "btnyes.ini", "btnno.ini", "label.ini"})
+					copy(repository / "assets/jxqy2/ini/ui/yesno" / file, pack / "ini/ui/yesno" / file);
+			}
+		}
+	}
+	File::setAssetsCollectionRoot(root.u8string());
+	const std::string settings = "[game]\nwindowwidth=640\nwindowheight=480\nfullscreenmode=0\nfont=default\n";
+	if (!File::writeSharedApplicationFile(CONFIG_INI, settings.data(), static_cast<int>(settings.size()))) return false;
+	SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+	SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
+	SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+	struct Script
+	{
+		std::atomic<bool> alive{true};
+		std::atomic<bool> queued{false};
+		int scenario = 0, titles = 0, lists = 0;
+		bool awaitingTitle = true, initialList = false, finished = false, ok = true;
+		bool titleCloseSent = false, titleCloseCancelled = false, listCloseSent = false;
+		Uint64 started = 0;
+		std::string expected = "RETURN_A";
+		const std::vector<char>* bundledFont = nullptr;
+		const std::vector<char>* ownedFont = nullptr;
+		std::weak_ptr<Element> previousTitle, previousList;
+	} script;
+	script.scenario = scenario;
+	script.bundledFont = &bundledFont;
+	script.ownedFont = &ownedFont;
+	script.started = SDL_GetTicks();
+	const auto step = +[](void* userdata)
+	{
+		auto& state = *static_cast<Script*>(userdata);
+		const auto verify = [&](bool condition, const char* message)
+		{
+			state.ok = check(condition, message) && state.ok;
+		};
+		if (state.alive && !state.finished)
+		{
+			if (SDL_GetTicks() - state.started > 30000)
+			{
+				verify(false, "actual Game::run title/list cycle completed before timeout");
+				Element::requestApplicationQuit();
+			}
+			Element* owner = GamepadEssentialUITestAccess::currentRunOwner();
+			const auto closeWindow = [&]()
+			{
+				SDL_Event event{};
+				event.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+				verify(SDL_PushEvent(&event), "submit a native window close request");
+			};
+			if (state.scenario == 4 && dynamic_cast<Title*>(owner) && !state.titleCloseSent)
+			{
+				state.titleCloseSent = true;
+				closeWindow();
+			}
+			else if (auto* dialog = dynamic_cast<YesNo*>(owner); dialog && state.scenario == 4)
+			{
+				verify(!state.listCloseSent && dialog->label && dialog->label->getStr() == u8"是否退出游戏？",
+					"window close opens the exit confirmation only inside the game");
+				if (state.listCloseSent) Element::requestApplicationQuit();
+				else state.titleCloseCancelled = dialog->handleUIAction(UIAction::Cancel);
+			}
+			else if (auto* title = dynamic_cast<Title*>(owner); title && state.awaitingTitle &&
+				(state.scenario != 4 || state.titleCloseCancelled))
+			{
+				++state.titles;
+				verify(state.previousList.expired() && GameManager::getInstance() == nullptr,
+					"selection scene is released before the next title");
+				verify(ResourceManager::instance().getActiveManifest().id == state.expected &&
+					File::getActiveSaveNamespace() == state.expected, "new title uses the selected resource and save namespace");
+				const bool owned = state.expected == "RETURN_A";
+				verify(engineFontMatchesForTests(owned ? *state.ownedFont : *state.bundledFont),
+					"title loads its package font or the engine fallback after a game switch");
+				verify(engineCursorEmptyForTests() != owned,
+					"title reloads the package cursor and does not inherit another game's cursor");
+				state.previousTitle = title->shared_from_this();
+				const int lastTitle = state.scenario == 1 ? 2 : 3;
+				if (state.titles == lastTitle && state.scenario != 2)
+				{
+					for (int index = 0; index < 3; ++index) title->handleUIAction(UIAction::NavigateDown);
+					verify(title->handleUIAction(UIAction::Confirm), "the original title Exit action still ends Game::run");
+					state.finished = true;
+				}
+				else
+				{
+					verify(title->handleUIAction(UIAction::NavigateUp) && title->handleUIAction(UIAction::Confirm),
+						"actual title returns through the universal resource-list action");
+					state.awaitingTitle = false;
+				}
+			}
+			else if (auto* selection = dynamic_cast<ResourceSelectScene*>(owner); selection &&
+				(!state.awaitingTitle || (state.titles == 0 && !state.initialList)))
+			{
+				const bool startup = state.titles == 0;
+				if (startup)
+				{
+					verify(state.scenario == 3, "explicit and single-pack starts go directly to the title");
+					state.initialList = true;
+				}
+				else
+				{
+					++state.lists;
+					verify(state.previousTitle.expired() && GameManager::getInstance() == nullptr,
+						"old title and gameplay context are released before showing the list");
+					verify(GamepadEssentialUITestAccess::selectedResourceGameId(*selection) == state.expected,
+						"actual returned list keeps the previous game's selected card");
+				}
+				verify(engineFontMatchesForTests(*state.bundledFont) &&
+					engineCursorEmptyForTests(), "resource list restores its engine font and default cursor");
+				if (state.scenario == 4)
+				{
+					verify(selection->canExitFromMainList(), "returned main list offers direct exit");
+					state.awaitingTitle = true;
+					state.listCloseSent = true;
+					closeWindow();
+				}
+				else if (state.scenario == 2)
+				{
+					verify(selection->handleUIAction(UIAction::Cancel), "leaving the returned list exits the application");
+					state.finished = true;
+				}
+				else
+				{
+					if (!startup) state.expected = state.scenario != 1 && state.titles == 1 ? "RETURN_B" : "RETURN_A";
+					state.previousList = selection->shared_from_this();
+					verify(GamepadEssentialUITestAccess::selectResourceEntry(*selection,
+						GamepadEssentialUITestAccess::resourceEntryIndexByGameId(*selection, state.expected)),
+						"choose the next installed resource in the actual list");
+					GamepadEssentialUITestAccess::confirmSelectedResource(*selection);
+					state.awaitingTitle = true;
+				}
+			}
+		}
+		state.queued = false;
+	};
+	struct TimerContext { Script* script; SDL_MainThreadCallback step; } context{&script, step};
+	const auto timer = SDL_AddTimer(20, +[](void* userdata, SDL_TimerID, Uint32 interval) -> Uint32
+	{
+		auto& context = *static_cast<TimerContext*>(userdata);
+		if (!context.script->alive) return 0;
+		if (!context.script->queued.exchange(true) && !SDL_RunOnMainThread(context.step, context.script, false))
+			context.script->queued = false;
+		return interval;
+	}, &context);
+	int result = -1;
+	{
+		Game game;
+		game.setAssetsArg(root.u8string());
+		if (scenario != 3) game.setResourcePackIdArg("RETURN_A");
+		game.setSkipStartupVideos(true);
+		if (timer) result = game.run();
+		script.alive = false;
+		if (timer) SDL_RemoveTimer(timer);
+	}
+	const int expectedTitles = (scenario == 2 || scenario == 4) ? 1 : scenario == 1 ? 2 : 3;
+	const int expectedLists = (scenario == 1 || scenario == 2 || scenario == 4) ? 1 : 2;
+	const bool finished = scenario == 4 ? (script.titleCloseCancelled && script.listCloseSent) : script.finished;
+	const bool ok = script.ok && check(finished && result == erExit && script.titles == expectedTitles &&
+		script.lists == expectedLists && script.initialList == (scenario == 3), "actual Game::run completes all title/list transitions and exits without reopening a page");
+	std::cout << "Title resource return: scenario=" << scenario << " titles=" << script.titles
+		<< " lists=" << script.lists << " startup-list=" << script.initialList << " result=" << result << '\n';
+	std::filesystem::remove_all(root);
+	return ok;
+}
+
 bool runGamepadEssentialUITests()
 {
 	bool ok = true;
+    {
+        INIReader defaults;
+        defaults.SetBoolean("Init", "Flat", true);
+        Button button;
+        button.initFromIni(defaults);
+        ok = check(button.flatBackgroundColor == 0xFF2C5446 && button.flatBorderColor == 0xFFAB925D
+            && button.flatHoverBackgroundColor == button.flatBackgroundColor && button.flatPressedBackgroundColor == button.flatBackgroundColor,
+            "flat buttons preserve their existing colors without authored overrides") && ok;
+        INIReader authored;
+        authored.SetBoolean("Init", "Flat", true);
+        authored.SetColor("Init", "BackgroundColor", 0xFF112233);
+        authored.SetColor("Init", "HoverBackgroundColor", 0xFF445566);
+        authored.SetColor("Init", "PressedBackgroundColor", 0xFF778899);
+        authored.SetColor("Init", "BorderColor", 0xFFABCDEF);
+        button.initFromIni(authored);
+        ok = check(button.flatBackgroundColor == 0xFF112233 && button.flatHoverBackgroundColor == 0xFF445566
+            && button.flatPressedBackgroundColor == 0xFF778899 && button.flatBorderColor == 0xFFABCDEF,
+            "production Button reads the same normal, hover, pressed and border color fields the editor saves") && ok;
+        Scrollbar bar;
+        bar.initFromIniWithName(defaults, "");
+        ok = check(bar.backgroundColor == 0xFFB7B697, "flat scrollbar keeps its original default track color") && ok;
+        bar.initFromIniWithName(authored, "");
+        ok = check(bar.backgroundColor == 0xFF112233, "production Scrollbar reads the authored track color") && ok;
+        if (const char* savedFile = std::getenv("JXQY_TEST_USABILITY_THUMB_FILE"))
+        {
+#ifdef _WIN32
+            const std::filesystem::path savedPath(_wgetenv(L"JXQY_TEST_USABILITY_THUMB_FILE"));
+#else
+            const auto savedPath = std::filesystem::u8path(savedFile);
+#endif
+            std::ifstream input(savedPath, std::ios::binary);
+            const std::string bytes((std::istreambuf_iterator<char>(input)), {});
+            auto buffer = std::make_unique<char[]>(bytes.size() + 1);
+            std::memcpy(buffer.get(), bytes.c_str(), bytes.size() + 1);
+            INIReader saved(buffer);
+            auto thumb = std::make_shared<Button>();
+            thumb->initFromIni(saved);
+            ok = check(!bytes.empty() && thumb->flat && thumb->flatBackgroundColor == 0xFFAA00FF,
+                "production Button reads the exact file saved through the visible color dialog") && ok;
+            auto surface = make_shared_surface(SDL_CreateSurface(32, 32, SDL_PIXELFORMAT_ARGB8888));
+            auto* renderer = surface ? SDL_CreateSoftwareRenderer(surface.get()) : nullptr;
+            ok = check(renderer != nullptr, "create software renderer for the visible authored color") && ok;
+            if (renderer)
+            {
+                auto previous = GamepadEssentialUITestAccess::exchangeRenderer(renderer);
+                GamepadEssentialUITestAccess::setLogicalSize(32, 32);
+                Engine::getInstance()->renderClear(0, 0, 0, 255);
+                thumb->rect = {4, 4, 24, 20};
+                thumb->onDraw();
+                auto pixels = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
+                Uint8 red=0, green=0, blue=0, alpha=0;
+                ok = check(pixels && SDL_ReadSurfacePixel(pixels.get(), 10, 10, &red, &green, &blue, &alpha)
+                    && red == 170 && green == 0 && blue == 255 && alpha == 255,
+                    "SDL renders the same purple selected in the actual editor color dialog") && ok;
+                if (pixels) if (const char* output = std::getenv("JXQY_TEST_USABILITY_COLOR_IMAGE"))
+                    ok = check(IMG_SavePNG(pixels.get(), output), "save authored runtime color pixels") && ok;
+                GamepadEssentialUITestAccess::exchangeRenderer(previous);
+                SDL_DestroyRenderer(renderer);
+            }
+        }
+    }
 	ok = check(
 		std::string(JxqyBuildVersion::ReleaseStage) == "Preview",
 		"the current program exposes Preview as a display-only release"
@@ -7596,6 +10800,7 @@ bool runGamepadEssentialUITests()
 	ok = testTitlePhysicalExitLink() && ok;
 	ok = testActionOnlyModalSurfaces() && ok;
 
+	std::size_t titleResourceVariants = 0;
 	const bool previousTheme = Config::useQingyuUi;
 	for (bool qingyu : { false, true })
 	{
@@ -7683,6 +10888,8 @@ bool runGamepadEssentialUITests()
 		ok = checkPack(gameManager.global.feature.automaticSave == qingyu,
 			resourcePack, "only Qingyu resources declare automatic-save support") && ok;
 		ok = testTitleController(resourcePack) && ok;
+		ok = testTitleResourceListEntry(resourcePack) && ok;
+		++titleResourceVariants;
 		ok = testRunningModalSubtreeSurvivesConfigDrivenResize(resourcePack)
 			&& ok;
 		ok = testSystemController(resourcePack) && ok;
@@ -7698,10 +10905,18 @@ bool runGamepadEssentialUITests()
 		ok = testChooseController(resourcePack) && ok;
 		ok = testDisplayOnlyAndPassiveSurfaceContracts(
 			resourcePack, gameManager) && ok;
+		ok = testTimerRendering(resourcePack, gameManager, assetsRoot) && ok;
 	}
 	}
 	Config::useQingyuUi = previousTheme;
 
+	std::cout << "Title resource coverage: variants=" << titleResourceVariants
+		<< " viewport-cases=" << titleResourceVariants * 5 << '\n';
+	ok = runAuthoredSystemNoticeTests("essential") && ok;
+	ok = runAuthoredHudTests("essential") && ok;
+	ok = runAuthoredNpcInfoTests("essential") && ok;
+	ok = runAuthoredControllerHelpTests("essential") && ok;
+	ok = runAuthoredSystemPageTests() && ok;
 	ok = check(resourceManager.setActiveResourcePackById("JXQY2"),
 		"gamepad essential UI tests restore the default resource pack") && ok;
 	File::setAssetsCollectionRoot(assetsRoot.generic_string());

@@ -58,6 +58,35 @@ public class JxqyActivity extends SDLActivity
 	private static volatile File pendingProgramInstallFile = null;
 	private static volatile boolean programPackageInstallRunning = false;
 
+	private volatile boolean processExitRequested = false;
+
+	// Called on the SDL thread by the app's Exit button. SDL still owns shutdown.
+	public void requestProcessExitAfterGame()
+	{
+		processExitRequested = true;
+	}
+
+	@Override
+	public void finish()
+	{
+		if (processExitRequested && mSDLMainFinished)
+		{
+			runOnUiThread(this::finishAndRemoveTask);
+			return;
+		}
+		super.finish();
+	}
+
+	@Override
+	protected void onDestroy()
+	{
+		super.onDestroy();
+		if (processExitRequested && isFinishing())
+		{
+			android.os.Process.killProcess(android.os.Process.myPid());
+		}
+	}
+
 	private static boolean beginResourcePackageImport()
 	{
 		synchronized (ResourcePackageImportLock)

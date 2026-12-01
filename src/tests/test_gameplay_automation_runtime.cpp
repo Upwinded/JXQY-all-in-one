@@ -1,3 +1,4 @@
+#include "SceneFixtureMembers.h"
 #include "../GameplayAutomation/GameplayAutomationSession.h"
 #include "../Engine/Engine.h"
 #include "../Game/GameManager/GameManager.h"
@@ -323,7 +324,7 @@ public:
 			looper->setTime(NPC_WALK_INTERVAL + 1);
 			looper->strollIntent = nsiGo;
 			looper->actionPathTilePositions = {{15, 15}, {16, 16}};
-			manager.npcManager->npcList = {looper};
+			SceneFixtureMembers::replace(*manager.npcManager, {looper});
 			manager.global.data.NPCAI = true;
 			manager.npcManager->npcAutoAction();
 			require(looper->isStanding() && looper->stepList.empty(),
@@ -359,7 +360,7 @@ public:
 			manager.npcManager->npcAutoAction();
 			require(looper->isWalking(), "random walking resumes after player control ends");
 			looper->actionManager->changeAction(acStand);
-			manager.npcManager->npcList = previousNpcs;
+			SceneFixtureMembers::replace(*manager.npcManager, previousNpcs);
 			manager.global.data.NPCAI = previousAI;
 		}
 		{
@@ -376,7 +377,7 @@ public:
 			recipient->level = 7;
 			recipient->exp = 123;
 			recipient->setPosition({11, 10}, false);
-			manager.npcManager->npcList = { recipient };
+			SceneFixtureMembers::replace(*manager.npcManager, { recipient });
 			auto support = std::make_shared<Magic>();
 			support->level[1].moveKind = mmkSelf;
 			support->level[1].specialKind = mskAddLife;
@@ -411,7 +412,7 @@ public:
 			require(textMember(command("Attack", castArguments), "reason") == "invalid_enemy"
 				&& !player->nextAction, "support targeting does not relax normal attack eligibility");
 			equippedMagic = previousSkill;
-			manager.npcManager->npcList = previousNpcs;
+			SceneFixtureMembers::replace(*manager.npcManager, previousNpcs);
 		}
 		{
 			HeadlessPhysicalInputTest::ScopedRunningOwner worldOwner(nullptr);
@@ -453,7 +454,7 @@ public:
 		distantTarget->relation = nrHostile;
 		distantTarget->isVisibleByVariable = true;
 		distantTarget->life = 1000;
-		manager.npcManager->npcList = {distantTarget};
+		SceneFixtureMembers::replace(*manager.npcManager, {distantTarget});
 		distantTarget->setPosition({13, 10}, false);
 		state = session.observe(object());
 		require(boolMember(member(state, "targets").arrayValues.front(), "visibleFromPlayer"),
@@ -566,7 +567,7 @@ public:
 		distantTarget->testMagicHitRoll = previousHitRoll;
 		distantTarget->result = 0;
 		distantTarget->actionManager->resetActionIgnoringTransitions(acStand);
-		manager.npcManager->npcList = {distantTarget};
+		SceneFixtureMembers::replace(*manager.npcManager, {distantTarget});
 		distantTarget->addToDataMap();
 		distantTarget->relation = nrFriendly;
 		state = session.observe(object());
@@ -588,7 +589,7 @@ public:
 		destroyedCombatTarget->relation = nrHostile;
 		destroyedCombatTarget->life = 100;
 		destroyedCombatTarget->setPosition({12, 10}, false);
-		manager.npcManager->npcList.push_back(destroyedCombatTarget);
+		SceneFixtureMembers::add(*manager.npcManager, destroyedCombatTarget);
 		auto& destroyedCombat = startCombat(destroyedCombatTarget, 1);
 		destroyedCombat.arguments.objectValues["targetId"] = number(session.identify(destroyedCombatTarget));
 		const std::weak_ptr<NPC> destroyedCombatWeak = destroyedCombatTarget;
@@ -642,8 +643,11 @@ public:
 			session.updateWorldAction();
 			require(!player->nextAction && player->actionManager->getActionRevision() == revision,
 				"out-of-range skill leaves pursuit intact");
-			distantTarget->setPosition({30, 10}, false);
+			distantTarget->setPosition({16, 10}, false);
 			const auto movementOffset = player->offset;
+			require(Map::calDistance(player->getPosition(), distantTarget->getPosition())
+				<= player->estimatePhysicalReach(*equippedMagic.magic, equippedMagic.level),
+				"the replacement target is within the current projectile reach");
 			if (cancelBeforeCast)
 			{
 				session.cancelWorld("client_cancelled");
@@ -941,7 +945,7 @@ public:
 			xuanci->initFromIni(&npcFixture, "npc137");
 			xuanci->testMagicHitRoll = 0;
 			xuanci->relation = nrHostile;
-			manager.npcManager->npcList = {xuanci};
+			SceneFixtureMembers::replace(*manager.npcManager, {xuanci});
 			manager.map->createDataMap();
 			player->actionManager->resetActionIgnoringTransitions(acStand);
 			player->setPosition({129, 168}, false);
@@ -999,10 +1003,10 @@ public:
 			require(!session.queueSkill(0, xuanci, true) && !player->nextAction,
 				"occupied destination exception does not bypass a blocked projectile birth tile");
 			manager.map->data->tile[168][129].obstacle = 0;
-			manager.npcManager->npcList.clear();
+			SceneFixtureMembers::replace(*manager.npcManager, {});
 			require(!session.queueSkill(0, xuanci, true) && !player->nextAction,
 				"unregistered target cannot bypass its tile obstacle");
-			manager.npcManager->npcList = {distantTarget};
+			SceneFixtureMembers::replace(*manager.npcManager, {distantTarget});
 		}
 
 		// The mine's shortest approach stays behind (13,125), although a side
@@ -1207,7 +1211,7 @@ public:
 			require(textMember(result, "status") == "running", "normal movement queues");
 			return session.actions.at(integer(member(result, "actionId")));
 		};
-		manager.npcManager->npcList.clear();
+		SceneFixtureMembers::replace(*manager.npcManager, {});
 		manager.map->createDataMap();
 		player->actionManager->resetActionIgnoringTransitions(acStand);
 		player->nextAction.reset();
@@ -1256,7 +1260,7 @@ public:
 		blocker->kind = nkNormal;
 		blocker->isVisibleByVariable = true;
 		blocker->setPosition(player->stepList[1], false);
-		manager.npcManager->npcList = {blocker};
+		SceneFixtureMembers::replace(*manager.npcManager, {blocker});
 		manager.map->createDataMap();
 		auto* walk = dynamic_cast<NPCActionWalk*>(player->actionManager->getCurrentAction());
 		require(walk != nullptr, "walking fixture has the real step state machine");
@@ -1534,7 +1538,7 @@ public:
 		auto firstTarget = std::make_shared<NPC>();
 		auto secondTarget = std::make_shared<NPC>();
 		firstTarget->isVisibleByVariable = secondTarget->isVisibleByVariable = true;
-		manager.npcManager->npcList = {firstTarget, secondTarget};
+		SceneFixtureMembers::replace(*manager.npcManager, {firstTarget, secondTarget});
 		auto reportDeathScript = [&](const std::shared_ptr<NPC>& target)
 		{
 			target->deathScript = "automation-death-test.txt";
@@ -1573,7 +1577,7 @@ public:
 
 		auto removedTarget = std::make_shared<NPC>();
 		removedTarget->npcName = "automation-remove-test";
-		manager.npcManager->npcList.push_back(removedTarget);
+		SceneFixtureMembers::add(*manager.npcManager, removedTarget);
 		auto& removedCombat = startCombat(removedTarget, 1);
 		manager.npcManager->deleteNPC(removedTarget->npcName);
 		require(removedCombat.kills == 0 && removedCombat.status == "running",
@@ -1593,7 +1597,7 @@ public:
 		trapTarget->lifeMax = trapTarget->life = 1000;
 		trapTarget->defend = 2000;
 		trapTarget->setPosition(player->getPosition(), false);
-		manager.npcManager->npcList = {trapTarget};
+		SceneFixtureMembers::replace(*manager.npcManager, {trapTarget});
 		player->hurtLife(100);
 		trapTarget->hurtLife(100);
 		require(player->life == 1000 && trapTarget->life == 1000,

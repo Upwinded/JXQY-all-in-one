@@ -1,3 +1,4 @@
+#include "SceneFixtureMembers.h"
 #include "../Engine/Engine.h"
 #include "../File/File.h"
 #include "../Game/Data/Goods.h"
@@ -27,6 +28,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -39,14 +41,31 @@
 #include <queue>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 class GamepadRPGMenuActionsTestAccess
 {
 public:
+	static const _shared_imp& partnerPortrait(const StateMenu& state) { return state.partnerPortrait; }
+	static const _shared_imp& partnerPaper(const StateMenu& state) { return state.partnerPaper; }
+	static bool usesOriginalStatusFrame(const StateMenu& state)
+	{
+		return state.usingPortraitOverlay && state.image && state.defaultStatusFrame
+			&& state.image->impImage == state.defaultStatusFrame && state.portraitArea.w > 0 && state.portraitArea.h > 0;
+	}
+	static Rect exchangePortraitArea(StateMenu& state, Rect area)
+	{
+		return std::exchange(state.portraitArea, area);
+	}
 	static void resize(Element& element, int width, int height)
 	{
 		element.onWindowResize(width, height);
+	}
+	static void resizeTree(Element& element, int width, int height)
+	{
+		Engine::getInstance()->setWindowSize(width, height);
+		element.resizeAll(width, height);
 	}
 
 	static std::vector<PElement> collectVisibleControllerFocusCandidates(
@@ -71,6 +90,20 @@ public:
 	{
 		element.setTime(MOBILE_RIGHT_SCRIPT_LONG_PRESS_MS);
 		element.touchingDownTime = 0;
+	}
+
+	static void itemResult(Item& item, unsigned int result)
+	{
+		item.result = result;
+	}
+	static void beginBagDrag(const PElement& item)
+	{
+		Element::currentDragItem = item;
+		Element::dragging = TOUCH_MOUSEID;
+	}
+	static bool dragCancelled()
+	{
+		return Element::currentDragItem == nullptr;
 	}
 
 	static bool findUncoveredPointerPosition(
@@ -101,6 +134,7 @@ struct ResourcePackExpectation
 	std::string id;
 	int gameType;
 	std::string partnerName;
+	bool launchable = true;
 };
 
 std::vector<ResourcePackExpectation> discoverResourcePackExpectations(
@@ -120,7 +154,7 @@ std::vector<ResourcePackExpectation> discoverResourcePackExpectations(
 			partnerName = "杨影枫";
 		}
 		expectations.push_back(
-			{ pack.manifest.id, pack.manifest.type, partnerName });
+			{ pack.manifest.id, pack.manifest.type, partnerName, pack.isLaunchable() });
 	}
 	return expectations;
 }
@@ -503,7 +537,7 @@ bool testPersistentHUDWorldInputComposition(
 	menuController.clearMenu();
 	player.cancelQueuedInteraction(false);
 	player.nextAction = nullptr;
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	gameManager.objectManager->objectList.clear();
 	gameManager.npcManager->clickIndex = -1;
 	gameManager.objectManager->clickIndex = -1;
@@ -818,6 +852,123 @@ bool testGoodsEquipAndUnequip(
 		&& ok;
 	gameManager.goodsManager.clearItem();
 	menuController.clearMenu();
+	return ok;
+}
+
+bool testGoodsLastPageBoundary(
+	const ResourcePackExpectation& resourcePack,
+	ResourceManager& resourceManager,
+	GameManager& gameManager,
+	const std::filesystem::path& fixtureRoot)
+{
+	bool ok = true;
+	auto& menu = *gameManager.menu->goodsMenu;
+	const bool qingyu = gameManager.global.feature.qingyuUi;
+	gameManager.global.feature.qingyuUi = false;
+	const auto root = fixtureRoot / "bag-layout";
+	std::filesystem::create_directories(root / "ini/ui/goods");
+	File::setActiveResourceRoot(root.generic_string());
+	File::setUiResourceFallbackRoots({});
+	for (const auto dimensions : { std::pair<int,int>{3,4}, {4,5}, {3,3}, {1,5}, {5,1} })
+	{
+		const int count = dimensions.first * dimensions.second;
+		const std::string prefix = "ini/ui/goods/";
+		std::ofstream definition(root / prefix / "goods.menu.ini", std::ios::binary);
+		definition << "[menu]\nwindow=" << prefix << "window.ini\n"
+			<< "[component1]\ntype=Scrollbar\nname=scrollbar\nfile=" << prefix << "scrollbar.ini\n";
+		for (int i = 0; i < count; ++i)
+		{
+			definition << "[component" << i + 2 << "]\ntype=Item\nname=item" << i + 1
+				<< "\nfile=" << prefix << "item" << i + 1 << ".ini\n";
+			std::ofstream slot(root / prefix / ("item" + std::to_string(i + 1) + ".ini"));
+			slot << "[Init]\nLeft=" << 20 + (i % dimensions.second) * 40
+				<< "\nTop=" << 20 + (i / dimensions.second) * 40 << "\nWidth=32\nHeight=32\n";
+		}
+		definition.close();
+		std::ofstream(root / prefix / "window.ini") << "[Init]\nWidth=400\nHeight=400\n";
+		std::ofstream(root / prefix / "scrollbar.ini") << "[Init]\nLineSize=" << dimensions.second << "\nPageSize=" << count << "\n";
+		menu.init();
+		menu.visible = true;
+		menu.scrollbar->position = menu.scrollbar->max;
+		gameManager.goodsManager.clearItem();
+		const int quick = gameManager.goodsManager.bottomBegin();
+		setEquipmentFixture(gameManager.goodsManager.goodsList[quick]);
+		const auto identity = gameManager.goodsManager.goodsList[quick].goods;
+		menu.updateGoods();
+		for (int i = 0; i < count; ++i)
+		{
+			const int logical = gameManager.goodsManager.storeBegin() + i
+				+ menu.scrollbar->position * menu.scrollbar->lineSize;
+			const bool valid = gameManager.goodsManager.isStoreIndex(logical);
+			const auto& slot = menu.item[i];
+			ok = checkPack(slot->canDrag == valid && slot->canDrop == valid
+				&& slot->canShowHint == valid && slot->dragIndex == (valid ? logical : -1),
+				resourcePack, "last-page slot has bag-only pointer semantics " + std::to_string(count) + "/" + std::to_string(i)) && ok;
+			if (!valid)
+			{
+				gameManager.menu->hideToolTip();
+				GamepadRPGMenuActionsTestAccess::itemResult(*slot, erShowHint);
+				GamepadRPGMenuActionsTestAccess::dispatchElementEvents(menu);
+				ok = checkPack(!gameManager.menu->toolTip->visible && !menu.focusControllerElement(slot),
+					resourcePack, "invalid bag slot cannot show another domain's hint or take controller focus") && ok;
+				GamepadRPGMenuActionsTestAccess::itemResult(*slot, erShowHint | erMouseRDown | erDropped);
+				slot->dropType = dtGoods;
+				slot->dropIndex = quick;
+				GamepadRPGMenuActionsTestAccess::dispatchElementEvents(menu);
+				ok = checkPack(gameManager.goodsManager.goodsList[quick].goods == identity,
+					resourcePack, "invalid slot does not consume or exchange a quick item") && ok;
+			}
+		}
+		gameManager.goodsManager.clearItem();
+		setEquipmentFixture(gameManager.goodsManager.goodsList[quick]);
+		const auto identityToMove = gameManager.goodsManager.goodsList[quick].goods;
+		menu.updateGoods();
+		auto first = menu.item.front();
+		first->dropType = dtGoods; first->dropIndex = quick;
+		GamepadRPGMenuActionsTestAccess::itemResult(*first, erDropped);
+		GamepadRPGMenuActionsTestAccess::dispatchElementEvents(menu);
+		ok = checkPack(gameManager.goodsManager.isStoreIndex(first->dragIndex)
+			&& gameManager.goodsManager.goodsList[first->dragIndex].goods == identityToMove
+			&& !gameManager.goodsManager.goodsListExists(quick), resourcePack,
+			"a legal empty final-page slot still accepts a quick-slot drag") && ok;
+		menu.scrollbar->position = 0;
+		menu.updateGoods();
+		GamepadRPGMenuActionsTestAccess::beginBagDrag(first);
+		menu.scrollbar->position = menu.scrollbar->max;
+		menu.updateGoods();
+		ok = checkPack(menu.scrollbar->max == 0 || GamepadRPGMenuActionsTestAccess::dragCancelled(),
+			resourcePack, "page mapping changes cancel a stale bag drag") && ok;
+		first->cancelPointerInteraction();
+	}
+	gameManager.goodsManager.clearItem();
+	const auto tooltipDirectory = root / "ini/ui/tooltip";
+	std::filesystem::create_directories(tooltipDirectory);
+	std::ofstream tooltip(tooltipDirectory / "tooltip.menu.ini");
+	tooltip << "[menu]\nname=ToolTip\n";
+	int componentNumber = 0;
+	for (const auto* name : { "name", "cost", "intro1", "intro2" })
+		tooltip << "[component" << ++componentNumber << "]\ntype=Label\nname=" << name << "\nfile=ini/ui/tooltip/label.ini\n";
+	tooltip.close();
+	std::ofstream(tooltipDirectory / "label.ini") << "[Init]\nWidth=120\nHeight=40\nFont=16\nAutoNextLine=false\nAutoShrink=false\nMinimumFont=15\n";
+	gameManager.menu->toolTip->init();
+	ok = checkPack(!gameManager.menu->toolTip->intro2->autoNextLine
+		&& !gameManager.menu->toolTip->name->autoShrink
+		&& gameManager.menu->toolTip->cost->minimumFontSize == 15,
+		resourcePack, "tooltip initialization preserves explicit text layout settings") && ok;
+	gameManager.global.feature.qingyuUi = qingyu;
+	resourceManager.setActiveResourcePackById(resourcePack.id);
+	gameManager.menu->toolTip->init();
+	menu.init();
+	menu.visible = false;
+	gameManager.menu->toolTip->showForOwner(gameManager.menu->magicMenu);
+	menu.scrollbar->position = menu.scrollbar->max;
+	menu.updateGoods();
+	ok = checkPack(gameManager.menu->toolTip->visible, resourcePack,
+		"refreshing a hidden bag does not dismiss another menu's tooltip") && ok;
+	gameManager.menu->hideToolTip();
+	menu.scrollbar->position = 0;
+	menu.updateGoods();
+	gameManager.menu->clearMenu();
 	return ok;
 }
 
@@ -1150,13 +1301,398 @@ bool testMagicActions(
 	return ok;
 }
 
+bool testLearnedPartnerMagic(
+	const ResourcePackExpectation& resourcePack,
+	GameManager& gameManager)
+{
+	if (!gameManager.global.feature.partnerCharacterSystem) return true;
+	auto& menus = *gameManager.menu;
+	auto& equip = *menus.equipMenu;
+	const int previousIndex = gameManager.global.data.characterIndex;
+	gameManager.global.data.characterIndex = 0;
+	INIReader registry("partneridx.ini");
+	auto partner = std::make_shared<NPC>();
+	partner->npcName = registry.Get("Init", "1", "");
+	partner->kind = nkPartner;
+	partner->life = partner->lifeMax = 100;
+	gameManager.npcManager->addNPC(partner);
+	MagicManager previousMagic;
+	previousMagic.load(1);
+	const auto learned = loadProductionMagicInfos(5);
+	bool ok = checkPack(learned.size() == 5, resourcePack, "load five real skills for the selected partner");
+	if (learned.size() == 5)
+	{
+		MagicManager saved;
+		for (int index = 0; index < 5; ++index) saved.magicList[saved.storeBegin() + index] = learned[index];
+		saved.setPrimaryMagicLevel(learned[4].iniFile, 3);
+		saved.findPrimaryMagic(learned[4].iniFile)->exp = 123;
+		saved.exchange(saved.storeBegin(), saved.bottomBegin());
+		saved.exchange(saved.storeBegin() + 1, saved.practiceIndex());
+		ok = checkPack(saved.save(1), resourcePack, "save partner magic through the existing character format") && ok;
+		for (const int relation : { nrFriendly, nrNeutral })
+		{
+			partner->relation = relation;
+			partner->reloadPartnerMagic();
+			menus.clearMenu();
+			menus.toggleEquipView();
+			ok = checkPack(equip.selectPartner(partner) && partner->getPartnerMagicList().size() == 5,
+				resourcePack, "friendly and neutral partners expose learned skills from saved list, shortcut and practice slots") && ok;
+			if (!equip.magicDisplayItem.empty())
+			{
+				ok = checkPack(equip.magicDisplayItem[0]->impImage != nullptr
+					&& !equip.magicDisplayItem[0]->canDrag && !equip.magicDisplayItem[0]->canDrop
+					&& equip.focusControllerMagicList() && equip.handleUIAction(UIAction::Confirm)
+					&& !menus.controllerTransfers().active(), resourcePack,
+					"original equipment panel renders partner skills and opens controller hints without transfers") && ok;
+			}
+			auto magicMenu = menus.magicMenu;
+			int previousWidth = 0, previousHeight = 0;
+			Engine::getInstance()->getWindowSize(previousWidth, previousHeight);
+			for (const Point size : { Point{1280, 720}, Point{800, 600}, Point{1280, 720} })
+			{
+				GamepadRPGMenuActionsTestAccess::resizeTree(menus, size.x, size.y);
+				const auto heading = magicMenu->getComponentByName<Label>("heading");
+				ok = checkPack(equip.getSelectedPartner() == partner
+					&& !magicMenu->item.empty() && !magicMenu->item.front()->canDrag
+					&& !magicMenu->item.front()->canDrop
+					&& (!heading || heading->getStr().find(partner->npcName) != std::string::npos),
+					resourcePack, "resizing the complete menu tree keeps equipment and magic on the same read-only partner") && ok;
+			}
+			GamepadRPGMenuActionsTestAccess::resizeTree(menus, previousWidth, previousHeight);
+			if (magicMenu->getComponentByName("detailText"))
+			{
+				const auto& list = partner->getPartnerMagicList();
+				const auto found = std::find_if(list.begin(), list.end(), [&](const MagicInfo& info) { return info.iniFile == learned[4].iniFile; });
+				ok = checkPack(found != list.end() && found->level == 3 && found->exp == 123
+					&& magicMenu->showDetails(static_cast<int>(found - list.begin()))
+					&& !magicMenu->getComponentByName("detailQuick")->visible
+					&& !magicMenu->assignDetailedMagic(false)
+					&& magicMenu->getComponentByName<Label>("heading")->getStr().find(partner->npcName) != std::string::npos,
+					resourcePack, "Qingyu partner details retain learned level, experience and identity and reject player shortcut assignment") && ok;
+				const int slot = gameManager.magicManager.bottomBegin();
+				const auto playerMagic = gameManager.magicManager.magicList[slot];
+				gameManager.magicManager.magicList[slot] = MagicInfo{};
+				const auto partnerHeading = magicMenu->getComponentByName<Label>("heading")->getStr();
+				ok = checkPack(!magicMenu->showDetails(slot, true)
+					&& equip.getSelectedPartner() == partner && magicMenu->isShowingDetails()
+					&& magicMenu->getComponentByName<Label>("heading")->getStr() == partnerHeading
+					&& !magicMenu->getComponentByName("detailQuick")->visible,
+					resourcePack, "an empty player shortcut preserves the selected partner and the open partner details") && ok;
+				gameManager.magicManager.magicList[slot] = learned[0];
+				ok = checkPack(magicMenu->showDetails(slot, true)
+					&& equip.getSelectedPartner() == nullptr
+					&& magicMenu->getComponentByName("detailQuick")->visible
+					&& magicMenu->getComponentByName<Label>("heading")->getStr() == u8"武功详情",
+					resourcePack, "opening player skill details synchronizes equipment, attributes and magic to the player") && ok;
+				magicMenu->closeDetails();
+				menus.clearMenu();
+				menus.toggleEquipView();
+				menus.toggleMagicView();
+				ok = checkPack(equip.getSelectedPartner() == nullptr && !magicMenu->isShowingDetails()
+					&& magicMenu->getComponentByName<Label>("heading")->getStr().find(partner->npcName) == std::string::npos,
+					resourcePack, "closing and reopening the menus retains the same player viewing context") && ok;
+				gameManager.magicManager.magicList[slot] = playerMagic;
+				magicMenu->showTalents(true);
+				const bool showingTalents = magicMenu->isShowingTalents();
+				GamepadRPGMenuActionsTestAccess::resizeTree(menus, 800, 600);
+				ok = checkPack(!equip.getSelectedPartner()
+					&& magicMenu->isShowingTalents() == showingTalents, resourcePack,
+					"resizing the player view preserves the selected magic or talent category") && ok;
+				GamepadRPGMenuActionsTestAccess::resizeTree(menus, previousWidth, previousHeight);
+				magicMenu->showTalents(false);
+			}
+		}
+		MagicManager afterViewing;
+		ok = checkPack(afterViewing.load(1) && afterViewing.findPrimaryMagic(learned[4].iniFile)->level == 3
+			&& afterViewing.findPrimaryMagic(learned[4].iniFile)->exp == 123,
+			resourcePack, "viewing friendly and neutral magic leaves saved learning progress intact") && ok;
+	}
+	equip.selectPartner(nullptr);
+	menus.clearMenu();
+	gameManager.npcManager->removeNPCOnlyFromList(partner);
+	ok = checkPack(previousMagic.save(1), resourcePack, "restore the isolated character magic fixture") && ok;
+	gameManager.global.data.characterIndex = previousIndex;
+	return ok;
+}
+
+bool testPartnerSelectionFeature(const ResourcePackExpectation& resourcePack, GameManager& gameManager)
+{
+	const bool previousFeature = gameManager.global.feature.partnerCharacterSystem;
+	gameManager.global.feature.partnerCharacterSystem = false;
+	auto partner = std::make_shared<NPC>();
+	partner->npcName = "Partner selection feature fixture";
+	partner->kind = nkPartner;
+	partner->life = partner->lifeMax = 100;
+	partner->canEquip = 1;
+	gameManager.npcManager->addNPC(partner);
+	auto& menu = *gameManager.menu;
+	auto& equip = *menu.equipMenu;
+	menu.clearMenu();
+	menu.toggleEquipView();
+	bool ok = true;
+	for (const int relation : { nrFriendly, nrNeutral })
+	{
+		partner->relation = relation;
+		equip.updateGoods();
+		menu.stateMenu->updateLabel();
+		ok = checkPack((!equip.characterSelector || (!equip.characterSelector->visible && !equip.characterSelector->activated))
+			&& (!menu.stateMenu->characterSelector || (!menu.stateMenu->characterSelector->visible && !menu.stateMenu->characterSelector->activated))
+			&& std::all_of(equip.playerNameButtons.begin(), equip.playerNameButtons.end(),
+				[](const auto& button) { return !button || (!button->visible && !button->activated); }),
+			resourcePack, "disabled partner feature hides all character selection controls") && ok;
+		ok = checkPack(!equip.selectPartner(partner) && !equip.cycleCharacter()
+			&& !equip.openPartnerByCharacterIndex(0) && !menu.openPartnerEquipment(partner, false)
+			&& !menu.partnerHeadMenu->hasControllerPartners() && !equip.getSelectedPartner(),
+			resourcePack, "disabled partner feature rejects selection and portrait equipment entry even with CanEquip") && ok;
+		ok = checkPack(partner->canViewPartnerDetails() && (relation != nrFriendly || partner->isLivingPartner()),
+			resourcePack, "hiding partner UI preserves ordinary party lifecycle eligibility") && ok;
+	}
+	gameManager.global.feature.partnerCharacterSystem = true;
+	equip.updateGoods();
+	ok = checkPack(equip.selectPartner(partner) && equip.getSelectedPartner() == partner,
+		resourcePack, "explicitly enabling the resource feature permits partner selection in every layout") && ok;
+	if (gameManager.global.feature.characterPanelImages)
+	{
+		auto image = menu.stateMenu->getComponentByName<ImageContainer>("image");
+		const auto& displayedEquipment = equip.image ? equip.image->impImage : equip.impImage;
+		const auto defaultEquipment = displayedEquipment;
+		ok = checkPack(image && (!image->impImage || GamepadRPGMenuActionsTestAccess::usesOriginalStatusFrame(*menu.stateMenu))
+			&& !GamepadRPGMenuActionsTestAccess::partnerPortrait(*menu.stateMenu), resourcePack,
+			"an unregistered companion does not borrow the hero's portrait") && ok;
+		if (resourcePack.id == "YYCS")
+		{
+			ok = checkPack(equip.image && defaultEquipment && defaultEquipment == equip.loadRes("asf/ui/common/panel7b.asf"),
+				resourcePack, "a companion without a character sheet uses the configured equipment background") && ok;
+		}
+		INIReader registry("partneridx.ini");
+		for (const int index : { 1, 2, 3, 4 })
+		{
+			const auto name = registry.Get("Init", std::to_string(index), "");
+			if (name.empty() || index == gameManager.global.data.characterIndex) continue;
+			partner->npcName = name;
+			equip.selectPartner(partner);
+			const auto matches = [](const _shared_imp& actual, const std::string& file)
+			{
+				const auto expected = IMP::createIMPImage(file);
+				if (!expected) return !actual;
+				if (!actual || actual->frame.empty() || expected->frame.empty()) return false;
+				const auto& first = actual->frame[0];
+				const auto& second = expected->frame[0];
+				if (first.data && second.data)
+					return first.dataLen == second.dataLen && std::memcmp(first.data.get(), second.data.get(), first.dataLen) == 0;
+				return !first.pixelData.empty() && first.pixelWidth == second.pixelWidth
+					&& first.pixelHeight == second.pixelHeight && first.pixelData == second.pixelData;
+			};
+			const std::string suffix(1, static_cast<char>('a' + index));
+			const auto indexedFile = "asf/ui/common/panel5" + suffix + ".asf";
+			const bool stateMatches = image && (matches(image->impImage, indexedFile)
+				|| (!File::fileExist(indexedFile) && GamepadRPGMenuActionsTestAccess::usesOriginalStatusFrame(*menu.stateMenu)));
+			const auto equipmentFrame = equip.loadRes("asf/ui/common/panel7" + suffix + ".asf");
+			const bool equipmentMatches = displayedEquipment == (equipmentFrame ? equipmentFrame : defaultEquipment);
+			if (!stateMatches || !equipmentMatches)
+			{
+				std::cerr << "partner portrait: pack=" << resourcePack.id << " index=" << index
+					<< " actualIndex=" << partner->getPartnerCharacterIndex() << " state=" << stateMatches
+					<< " equipment=" << equipmentMatches << " name=" << name << '\n';
+			}
+			ok = checkPack(stateMatches && equipmentMatches,
+				resourcePack, "attribute and equipment portraits follow the selected registered character") && ok;
+			if (resourcePack.id == "YYCS" && index >= 2)
+			{
+				const char* files[] = { "fac004a.asf", "fac003a.asf", "fac005a.asf" };
+				ok = checkPack(GamepadRPGMenuActionsTestAccess::usesOriginalStatusFrame(*menu.stateMenu)
+					&& GamepadRPGMenuActionsTestAccess::partnerPaper(*menu.stateMenu)
+					&& matches(GamepadRPGMenuActionsTestAccess::partnerPortrait(*menu.stateMenu),
+						std::string("asf/portrait/") + files[index - 2]), resourcePack,
+					"each NPC-only companion uses the original status sheet and her own dialogue portrait") && ok;
+			}
+		}
+		if (resourcePack.id == "YYCS")
+		{
+			partner->npcName = u8"卓非凡";
+			equip.selectPartner(partner);
+			ok = checkPack(partner->getPartnerCharacterIndex() < 0
+				&& GamepadRPGMenuActionsTestAccess::partnerPortrait(*menu.stateMenu), resourcePack,
+				"a companion without a registered index can use an explicitly named small portrait") && ok;
+			partner->npcName = "A companion without a portrait";
+			equip.selectPartner(partner);
+			auto level = menu.stateMenu->getComponentByName<Label>("labLevel");
+			ok = checkPack(GamepadRPGMenuActionsTestAccess::partnerPaper(*menu.stateMenu)
+				&& !GamepadRPGMenuActionsTestAccess::partnerPortrait(*menu.stateMenu)
+				&& GamepadRPGMenuActionsTestAccess::usesOriginalStatusFrame(*menu.stateMenu)
+				&& level && level->getStr() == std::to_string(partner->level)
+				&& !menu.magicMenu->item.empty() && !menu.magicMenu->item.front()->visible, resourcePack,
+				"switching to an unknown identity clears the last portrait and keeps its real stats") && ok;
+			equip.selectPartner(nullptr);
+			ok = checkPack(image->impImage && !GamepadRPGMenuActionsTestAccess::partnerPortrait(*menu.stateMenu)
+				&& menu.magicMenu->item.front()->visible, resourcePack,
+				"returning to the hero restores the original sheet and learned magic slots") && ok;
+			auto& state = *menu.stateMenu;
+			const auto originalIndex = gameManager.global.data.characterIndex;
+			const auto originalName = gameManager.player->npcName;
+			gameManager.global.data.characterIndex = 5;
+			gameManager.global.feature.partnerCharacterSystem = false;
+			gameManager.player->npcName = u8"紫轩";
+			state.updateLabel();
+			ok = checkPack(GamepadRPGMenuActionsTestAccess::usesOriginalStatusFrame(state)
+				&& GamepadRPGMenuActionsTestAccess::partnerPortrait(state), resourcePack,
+				"a playable character without a sheet uses the configured portrait with partner selection disabled") && ok;
+			gameManager.player->npcName = "Player without portrait";
+			state.updateLabel();
+			ok = checkPack(GamepadRPGMenuActionsTestAccess::usesOriginalStatusFrame(state)
+				&& !GamepadRPGMenuActionsTestAccess::partnerPortrait(state)
+				&& level && level->getStr() == std::to_string(gameManager.player->level), resourcePack,
+				"changing the name at the same playable index clears the portrait and keeps the player's stats") && ok;
+			gameManager.global.data.characterIndex = originalIndex;
+			gameManager.player->npcName = originalName;
+			gameManager.global.feature.partnerCharacterSystem = true;
+			state.updateLabel();
+			ok = checkPack(image->impImage && !GamepadRPGMenuActionsTestAccess::usesOriginalStatusFrame(state)
+				&& !GamepadRPGMenuActionsTestAccess::partnerPortrait(state), resourcePack,
+				"returning to a playable character with a full sheet clears the portrait overlay") && ok;
+			const auto area = GamepadRPGMenuActionsTestAccess::exchangePortraitArea(state, {});
+			equip.selectPartner(partner);
+			menu.toggleStateView();
+			state.updateLabel();
+			ok = checkPack(!state.canDisplayPartner(*partner) && !equip.getSelectedPartner()
+				&& state.characterSelector && !state.characterSelector->visible
+				&& !equip.selectPartner(partner, false) && equip.cycleCharacter(false) && !equip.getSelectedPartner(),
+				resourcePack, "a pack without a suitable status sheet skips the companion at every status entry") && ok;
+			GamepadRPGMenuActionsTestAccess::exchangePortraitArea(state, area);
+		}
+	}
+	partner->npcName = "Partner selection feature fixture";
+	partner->canEquip = 0;
+	equip.selectPartner(nullptr);
+	menu.clearMenu();
+	menu.toggleEquipView();
+	equip.updateGoods();
+	ok = checkPack((!equip.characterSelector || !equip.characterSelector->activated)
+		&& !equip.selectPartner(partner) && !menu.openPartnerEquipment(partner, false)
+		&& equip.cycleCharacter() && !equip.getSelectedPartner(), resourcePack,
+		"equipment selection skips a companion without a character record or equipment permission") && ok;
+	if (!menu.isStateEquipIntegrated())
+	{
+		menu.toggleStateView();
+		auto& state = *menu.stateMenu;
+		state.updateLabel();
+		if (state.canDisplayPartner(*partner))
+		{
+			ok = checkPack(state.characterSelector && state.characterSelector->activated
+				&& state.focusControllerElement(state.characterSelector)
+				&& state.handleUIAction(UIAction::Confirm) && equip.getSelectedPartner() == partner,
+				resourcePack, "the attribute page can still inspect a companion without equipment permission") && ok;
+		}
+		else
+		{
+			ok = checkPack(!equip.selectPartner(partner, false) && !equip.getSelectedPartner(), resourcePack,
+				"companions without a presentable native status page stay out of the attribute selector") && ok;
+		}
+		menu.toggleEquipView();
+		equip.updateGoods();
+		ok = checkPack(!equip.getSelectedPartner() && equip.item[0]->dragType == dtGoods,
+			resourcePack, "opening equipment after viewing an ineligible companion restores the hero") && ok;
+	}
+	else if (equip.getComponentByName<CheckBox>("attributesTab"))
+	{
+		equip.showAttributes(true);
+		ok = checkPack(equip.characterSelector && equip.characterSelector->activated
+			&& equip.focusControllerElement(equip.characterSelector)
+			&& equip.handleUIAction(UIAction::Confirm) && equip.getSelectedPartner() == partner,
+			resourcePack, "integrated attributes can inspect a companion without equipment permission") && ok;
+		equip.showAttributes(false);
+		ok = checkPack(!equip.getSelectedPartner() && !equip.characterSelector->activated,
+			resourcePack, "switching from attributes to equipment removes an ineligible companion selection") && ok;
+	}
+	partner->canEquip = 1;
+	equip.updateGoods();
+	ok = checkPack(equip.selectPartner(partner), resourcePack,
+		"explicit equipment permission makes the companion selectable") && ok;
+	partner->characterEquipmentSynchronized = false;
+	equip.updateGoods();
+	ok = checkPack(!equip.getSelectedPartner() && !equip.selectPartner(partner)
+		&& (!equip.characterSelector || !equip.characterSelector->activated), resourcePack,
+		"unresolved equipment records remove the companion from equipment selection") && ok;
+	partner->characterEquipmentSynchronized = true;
+	equip.selectPartner(partner);
+	gameManager.global.feature.partnerCharacterSystem = false;
+	equip.updateGoods();
+	ok = checkPack(!equip.getSelectedPartner() && (!equip.characterSelector || !equip.characterSelector->visible)
+		&& equip.item[0] && equip.item[0]->dragType == dtGoods,
+		resourcePack, "disabling the feature clears the selected companion and restores hero equipment") && ok;
+	gameManager.global.feature.partnerCharacterSystem = previousFeature;
+	gameManager.npcManager->removeNPCOnlyFromList(partner);
+	menu.clearMenu();
+	return ok;
+}
+
+bool testMoonlightYangEquipmentDisplay(
+	const ResourcePackExpectation& resourcePack,
+	const ResourceManifest& manifest)
+{
+	if (resourcePack.id != "YYCS") return true;
+	const auto previousNamespace = File::getActiveSaveNamespace();
+	File::setActiveSaveNamespace(previousNamespace + (Config::useQingyuUi
+		? "-yang-equipment-qingyu" : "-yang-equipment-original"));
+	bool ok = true;
+	{
+		GameManager game;
+		configureGameManager(game, manifest);
+		game.global.data.characterIndex = 1;
+		ok = checkPack(game.player->loadInitialTemplate(1), resourcePack,
+			"Yang equipment display uses the real Nalan protagonist template") && ok;
+		const std::string weapon = u8"goods-w12-桃木剑.ini";
+		INIReader equipment;
+		const auto handSlot = std::to_string(game.goodsManager.equipIndex(4) + 1);
+		equipment.SetInteger("Head", "Count", 1);
+		equipment.Set(handSlot, "IniFile", weapon);
+		equipment.SetInteger(handSlot, "Number", 1);
+		ok = checkPack(equipment.saveToFile(SaveFileManager::CurrentPath() + "goods0.ini")
+			&& game.scriptAPI.loadMap(u8"map_051_海边.map", false)
+			&& game.scriptAPI.loadNPC("seashore-yangyf.npc"), resourcePack,
+			"load the real seaside Yang and an isolated equipped character-zero record") && ok;
+		game.scriptAPI.setNPCKind(u8"杨影枫", nkPartner);
+		auto partners = game.npcManager->findNPC(u8"杨影枫");
+		if (checkPack(!partners.empty(), resourcePack, "the seaside scene contains Yang"))
+		{
+			auto yang = partners.front();
+			game.menu->init();
+			auto equip = game.menu->equipMenu;
+			const auto displaysEquipmentFrame = [&](const char* file)
+			{
+				return !game.global.feature.characterPanelImages || (equip->image && equip->image->impImage
+					&& equip->image->impImage == equip->loadRes(std::string("asf/ui/common/") + file));
+			};
+			ok = checkPack(yang->getPartnerCharacterIndex() == 0 && yang->handEquip == weapon
+				&& game.menu->openPartnerEquipment(yang, false)
+				&& equip->getSelectedPartner() == yang && equip->item[4] && equip->item[4]->impImage
+				&& equip->item[4]->getStr() == "1" && displaysEquipmentFrame("panel7.asf"), resourcePack,
+				"Yang's character-zero equipment is restored and displayed in the partner equipment slot") && ok;
+			ok = checkPack(equip->selectPartner(nullptr) && !equip->item[4]->impImage && displaysEquipmentFrame("panel7b.asf")
+				&& equip->selectPartner(yang) && equip->item[4]->impImage && displaysEquipmentFrame("panel7.asf")
+				&& game.global.data.characterIndex == 1 && game.player->npcName == u8"纳兰真", resourcePack,
+				"switching the equipment view restores Yang's icon and silhouette while retaining Nalan as protagonist") && ok;
+			const bool reloaded = game.partnerManager.save(0) && game.partnerManager.load(0);
+			partners = game.npcManager->findNPC(u8"杨影枫");
+			ok = checkPack(reloaded && !partners.empty() && partners.front()->handEquip == weapon
+				&& equip->selectPartner(partners.front()) && equip->item[4]->impImage, resourcePack,
+				"saved and reloaded Yang still displays his character-zero equipment") && ok;
+		}
+		else ok = false;
+	}
+	File::setActiveSaveNamespace(previousNamespace);
+	return ok;
+}
+
 bool testPartnerActions(
 	const ResourcePackExpectation& resourcePack,
 	ResourceManager& resourceManager,
 	GameManager& gameManager,
 	const std::filesystem::path& fixtureRoot)
 {
-	bool ok = true;
+	bool ok = testPartnerSelectionFeature(resourcePack, gameManager);
+	if (!gameManager.global.feature.partnerCharacterSystem) return ok;
+	ok = testLearnedPartnerMagic(resourcePack, gameManager) && ok;
 	MenuController& menuController = *gameManager.menu;
 	if (gameManager.global.feature.equipPlayerNameImages)
 	{
@@ -1195,7 +1731,7 @@ bool testPartnerActions(
 			const int bagIndex = gameManager.goodsManager.storeBegin();
 			const int headIndex = gameManager.goodsManager.equipIndex(0);
 			const auto heroHead = gameManager.goodsManager.goodsList[headIndex].iniFile;
-			if (!gameManager.global.feature.restorePartnerAttributes)
+			if (!gameManager.global.feature.partnerCharacterSystem)
 			{
 				loadGoodsInfo(gameManager.goodsManager.goodsList[bagIndex], PartnerHeadGoodsAFile);
 				ok = checkPack(!equip.equipOnSelectedPartner(bagIndex, 0)
@@ -1214,6 +1750,23 @@ bool testPartnerActions(
 				&& gameManager.goodsManager.goodsListExists(bagIndex)
 				&& gameManager.goodsManager.goodsList[bagIndex].iniFile == PartnerHeadGoodsAFile,
 				resourcePack, "shared panel controller unequips exactly one companion item to the bag") && ok;
+			if (gameManager.global.feature.partnerCharacterSystem)
+			{
+				registered->relation = nrNeutral;
+				equip.updateGoods();
+				ok = checkPack(equip.getSelectedPartner() == registered && equip.item[0]->canDrag
+					&& equip.item[0]->canDrop && registered->canEquip == 0
+					&& equip.equipOnSelectedPartner(bagIndex, 0)
+					&& registered->headEquip == PartnerHeadGoodsAFile
+					&& gameManager.goodsManager.goodsList[headIndex].iniFile == heroHead,
+					resourcePack, "registered neutral companion equips through the existing shared panel without CanEquip") && ok;
+				ok = checkPack(equip.focusControllerElement(equip.item[0])
+					&& equip.handleUIAction(UIAction::Confirm) && registered->headEquip.empty()
+					&& gameManager.goodsManager.goodsList[bagIndex].iniFile == PartnerHeadGoodsAFile,
+					resourcePack, "controller confirmation unequips a registered neutral companion into the shared bag") && ok;
+				registered->relation = nrFriendly;
+				equip.updateGoods();
+			}
 			ok = checkPack(menuController.openPartnerEquipment(registered, true)
 				&& equip.visible && equip.getSelectedPartner() == registered
 				&& !menuController.partnerEquipMenu->visible,
@@ -1361,6 +1914,7 @@ bool testPartnerActions(
 		auto formerHero = std::make_shared<NPC>();
 		formerHero->npcName = names.Get("Name", "Name1", "");
 		formerHero->kind = nkPartner;
+		formerHero->canEquip = 1;
 		formerHero->life = formerHero->lifeMax = 100;
 		gameManager.npcManager->addNPC(formerHero);
 		menuController.toggleEquipView();
@@ -1376,17 +1930,14 @@ bool testPartnerActions(
 				<< " name=" << formerHero->npcName << '\n';
 		}
 		ok = checkPack(formerAvailable && formerSelected && actorPreserved && returned,
-			resourcePack, "character-zero former hero remains selectable when another character is the world actor") && ok;
+			resourcePack, "equipment-enabled character-zero former hero remains selectable when another character is the world actor") && ok;
 		gameManager.npcManager->removeNPCOnlyFromList(formerHero);
 		gameManager.global.data.characterIndex = previousIndex;
 		equip.updateGoods();
 	}
-	const auto productionRoot = resourceManager.getActiveResourceRoot();
-	File::setActiveResourceRoot(fixtureRoot.generic_string());
-	File::setResourceFallbackRoots({ productionRoot });
 	auto partner = std::make_shared<NPC>();
 	partner->kind = nkPartner;
-	partner->npcName = resourcePack.partnerName.empty() ? "Test Partner" : resourcePack.partnerName;
+	partner->npcName = resourcePack.gameType == GAME_YYCS ? u8"月眉儿" : "Test Partner Without Character Record";
 	partner->relation = nrNeutral;
 	partner->life = partner->lifeMax = 100;
 	partner->attack = 73;
@@ -1429,9 +1980,13 @@ bool testPartnerActions(
 			resourcePack, "state panel selects and displays a partner even when equipment is disabled") && ok;
 		ok = checkSelectorLayout(state, selector) && ok;
 		menuController.toggleEquipView();
-		ok = checkPack(equip.getSelectedPartner() == partner && equip.characterSelector
-			&& equip.characterSelector->visible && !menuController.partnerEquipMenu->visible,
-			resourcePack, "equipment panel retains the character selected in the original state panel") && ok;
+		ok = checkPack(!equip.getSelectedPartner() && equip.characterSelector
+			&& !equip.characterSelector->activated && !menuController.partnerEquipMenu->visible,
+			resourcePack, "equipment panel returns to the hero when the inspected companion cannot equip") && ok;
+		partner->canEquip = 1;
+		equip.updateGoods();
+		ok = checkPack(equip.cycleCharacter() && equip.getSelectedPartner() == partner,
+			resourcePack, "equipment permission enables the companion name selector") && ok;
 		ok = checkSelectorLayout(equip, equip.characterSelector) && ok;
 		ok = checkPack(equip.focusControllerElement(equip.item[GOODS_BODY_COUNT - 1])
 			&& equip.handleUIAction(UIAction::NavigateDown)
@@ -1450,6 +2005,7 @@ bool testPartnerActions(
 	}
 	else if (gameManager.global.feature.qingyuUi)
 	{
+		partner->canEquip = 1;
 		menuController.toggleEquipView();
 		equip.updateGoods();
 		const auto selector = equip.characterSelector;
@@ -1462,6 +2018,7 @@ bool testPartnerActions(
 		secondPartner->npcName = "Second Test Partner";
 		secondPartner->life = secondPartner->lifeMax = 100;
 		secondPartner->attack = 91;
+		secondPartner->canEquip = 1;
 		gameManager.npcManager->addNPC(secondPartner);
 		if (selector)
 		{
@@ -1480,6 +2037,7 @@ bool testPartnerActions(
 		}
 		gameManager.npcManager->removeNPCOnlyFromList(secondPartner);
 	}
+	partner->canEquip = 1;
 	ok = checkPack(menuController.openPartnerEquipment(partner, false)
 		&& equip.visible && equip.getSelectedPartner() == partner
 		&& menuController.goodsMenu->visible && !menuController.partnerEquipMenu->visible,
@@ -1488,16 +2046,22 @@ bool testPartnerActions(
 	GamepadRPGMenuActionsTestAccess::resize(equip, 1024, 768);
 	ok = checkPack(equip.getSelectedPartner() == partner && equip.item[0] && equip.item[0]->dragType == dtPartnerEquipment,
 		resourcePack, "resizing the resource-defined menu preserves the selected companion") && ok;
+	const auto productionRoot = resourceManager.getActiveResourceRoot();
 	File::setActiveResourceRoot(fixtureRoot.generic_string());
 	File::setResourceFallbackRoots({ productionRoot });
 	const int storeIndex = gameManager.goodsManager.storeBegin();
 	gameManager.goodsManager.clearItem();
 	loadGoodsInfo(gameManager.goodsManager.goodsList[storeIndex], PartnerHeadGoodsAFile);
 	gameManager.goodsManager.goodsList[storeIndex].number = 3;
-	ok = checkPack(!equip.equipOnSelectedPartner(storeIndex, 0) && partner->headEquip.empty()
+	partner->canEquip = 0;
+	equip.updateGoods();
+	ok = checkPack(!equip.getSelectedPartner() && !equip.selectPartner(partner)
+		&& !equip.equipOnSelectedPartner(storeIndex, 0) && partner->headEquip.empty()
 		&& gameManager.goodsManager.goodsList[storeIndex].number == 3, resourcePack,
-		"CanEquip zero permits viewing but rejects equipment changes without consuming goods") && ok;
+		"revoking equipment permission clears the companion selection and preserves bag contents") && ok;
 	partner->canEquip = 1;
+	ok = checkPack(equip.selectPartner(partner), resourcePack,
+		"restoring equipment permission re-enables companion selection") && ok;
 	const char* parts[] = { "head", "neck", "body", "back", "hand", "wrist", "foot" };
 	for (int partIndex = 0; partIndex < GOODS_BODY_COUNT; ++partIndex)
 	{
@@ -1598,8 +2162,12 @@ bool testPartnerActions(
 	equip.updateGoods();
 	partner->canEquip = 0;
 	equip.updateGoods();
-	ok = checkPack(equip.getSelectedPartner() == partner && !equip.item[0]->canDrag && !equip.item[0]->canDrop,
-		resourcePack, "revoking equipment permission keeps partner selection and disables transfers") && ok;
+	ok = checkPack(!equip.getSelectedPartner() && equip.item[0]->dragType == dtGoods
+		&& (!equip.characterSelector || !equip.characterSelector->activated),
+		resourcePack, "revoking equipment permission returns the equipment panel to the hero") && ok;
+	partner->canEquip = 1;
+	ok = checkPack(equip.selectPartner(partner), resourcePack,
+		"the equipment-enabled companion is selected before departure") && ok;
 	partner->kind = nkNormal;
 	equip.updateGoods();
 	ok = checkPack(!equip.getSelectedPartner() && equip.item[0]->dragType == dtGoods,
@@ -3870,20 +4438,23 @@ bool testPhysicalAllVisibleMenuSpatialNavigation(
 	gameManager.memo.memo.clear();
 
 	prepareBase();
-	auto equipmentPartner = std::make_shared<NPC>();
-	equipmentPartner->kind = nkPartner;
-	equipmentPartner->npcName = "Equipment Partner";
-	equipmentPartner->canEquip = 1;
-	gameManager.npcManager->addNPC(equipmentPartner);
-	ok = menuController.openPartnerEquipment(equipmentPartner, false) && ok;
-	verifyScenario("shared-partner-equipment-bag-hud");
-	if (!menuController.isStateEquipIntegrated())
+	if (gameManager.global.feature.partnerCharacterSystem)
 	{
-		menuController.toggleStateView();
-		verifyScenario("shared-partner-state-bag-hud");
+		auto equipmentPartner = std::make_shared<NPC>();
+		equipmentPartner->kind = nkPartner;
+		equipmentPartner->npcName = "Equipment Partner";
+		equipmentPartner->canEquip = 1;
+		gameManager.npcManager->addNPC(equipmentPartner);
+		ok = menuController.openPartnerEquipment(equipmentPartner, false) && ok;
+		verifyScenario("shared-partner-equipment-bag-hud");
+		if (!menuController.isStateEquipIntegrated())
+		{
+			menuController.toggleStateView();
+			verifyScenario("shared-partner-state-bag-hud");
+		}
+		gameManager.npcManager->removeNPCOnlyFromList(equipmentPartner);
+		menuController.equipMenu->updateGoods();
 	}
-	gameManager.npcManager->removeNPCOnlyFromList(equipmentPartner);
-	menuController.equipMenu->updateGoods();
 	prepareBase();
 
 	std::string partnerHeadFixtureName;
@@ -3897,7 +4468,7 @@ bool testPhysicalAllVisibleMenuSpatialNavigation(
 	}
 
 	std::shared_ptr<NPC> partner;
-	if (gameManager.global.feature.partnerHeadMenu
+	if (gameManager.global.feature.partnerCharacterSystem && gameManager.global.feature.partnerHeadMenu
 		&& !partnerHeadFixtureName.empty())
 	{
 		const std::string partnerHeadAssetPath =
@@ -3968,9 +4539,11 @@ bool testOrdinaryControlRightClickWorldIsolation(
 	}
 
 	auto npc = std::make_shared<HeadlessRPGPointerNPC>();
+	// This fixture supplies stale selection data without a concrete NPC pointer hit.
+	npc->rect = {};
 	npc->scriptFile = "primary.lua";
 	npc->scriptFileRight = "alternate.lua";
-	gameManager.npcManager->npcList = { npc };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { npc });
 	gameManager.npcManager->clickIndex = 0;
 	gameManager.objectManager->objectList.clear();
 	gameManager.objectManager->clickIndex = -1;
@@ -4040,7 +4613,7 @@ bool testOrdinaryControlRightClickWorldIsolation(
 			object->scriptFileRight = "alternate.lua";
 			gameManager.objectManager->objectList = { object };
 			gameManager.objectManager->clickIndex = 0;
-			gameManager.npcManager->npcList.clear();
+			SceneFixtureMembers::replace(*gameManager.npcManager, {});
 			gameManager.npcManager->clickIndex = -1;
 			gameManager.player->cancelQueuedInteraction(false);
 			gameManager.player->nextAction = nullptr;
@@ -4084,7 +4657,7 @@ bool testOrdinaryControlRightClickWorldIsolation(
 
 	gameManager.player->cancelQueuedInteraction(false);
 	gameManager.player->nextAction = nullptr;
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	gameManager.npcManager->clickIndex = -1;
 	gameManager.objectManager->objectList.clear();
 	gameManager.objectManager->clickIndex = -1;
@@ -4119,7 +4692,7 @@ bool testSameFrameNPCPointerHit(
 	};
 	npc->setPosition({ 9, 89 });
 	npc->scriptFile = "npc_primary.lua";
-	gameManager.npcManager->npcList = { npc };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { npc });
 	gameManager.npcManager->addChild(npc);
 	gameManager.npcManager->clickIndex = -1;
 	gameManager.objectManager->objectList.clear();
@@ -4157,7 +4730,7 @@ bool testSameFrameNPCPointerHit(
 	gameManager.player->cancelQueuedInteraction(false);
 	gameManager.player->nextAction = nullptr;
 	gameManager.npcManager->removeChild(npc);
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	gameManager.npcManager->clickIndex = -1;
 	return ok;
 }
@@ -4415,7 +4988,7 @@ bool testDeferredWorldTouchDoesNotCrossMenuOpen(
 	npc->scriptFile = "primary.lua";
 	npc->scriptFileRight = "alternate.lua";
 	npc->coverMouse = true;
-	gameManager.npcManager->npcList = { npc };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { npc });
 	gameManager.npcManager->addChild(npc);
 
 	const EventTouchID npcPointerID = 94001;
@@ -4448,7 +5021,7 @@ bool testDeferredWorldTouchDoesNotCrossMenuOpen(
 		" the map opens") && ok;
 	menuController.setMapThumbnailVisible(false);
 	gameManager.npcManager->removeChild(npc);
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 
 	auto object = std::make_shared<HeadlessRPGPointerObject>();
 	object->position = { 5, 4 };
@@ -5580,6 +6153,8 @@ bool testPhysicalBottomMenuInputComposition(
 }
 }
 
+bool runAuthoredHudTests(const char* suite);
+
 bool runGamepadRPGMenuActionTests()
 {
 	bool ok = true;
@@ -5614,7 +6189,7 @@ bool runGamepadRPGMenuActionTests()
 		std::filesystem::remove_all(fixtureRoot, errorCode);
 		return false;
 	}
-	const std::vector<ResourcePackExpectation> resourcePacks =
+	std::vector<ResourcePackExpectation> resourcePacks =
 		discoverResourcePackExpectations(resourceManager);
 	ok = check(!resourcePacks.empty(),
 		"gamepad RPG menu action tests discover resource directories") && ok;
@@ -5645,6 +6220,8 @@ bool runGamepadRPGMenuActionTests()
 		directChildrenRead && directChildIds == discoveredIds &&
 			discoveredIds.size() == resourcePacks.size(),
 		resourceSetExpectation) && ok;
+	resourcePacks.erase(std::remove_if(resourcePacks.begin(), resourcePacks.end(),
+		[](const ResourcePackExpectation& pack) { return !pack.launchable; }), resourcePacks.end());
 
 	const bool previousTheme = Config::useQingyuUi;
 	for (const bool qingyuTheme : { false, true })
@@ -5665,6 +6242,7 @@ bool runGamepadRPGMenuActionTests()
 			manifest.type == resourcePack.gameType,
 			resourcePack,
 			"resource pack exposes the expected game type") && ok;
+		ok = testMoonlightYangEquipmentDisplay(resourcePack, manifest) && ok;
 
 		{
 			GameManager gameManager;
@@ -5719,6 +6297,7 @@ bool runGamepadRPGMenuActionTests()
 			ok = testBottomSameOwnerSpatialNavigation(
 				resourcePack, gameManager) && ok;
 			ok = testGoodsEquipAndUnequip(resourcePack, gameManager) && ok;
+			ok = testGoodsLastPageBoundary(resourcePack, resourceManager, gameManager, fixtureRoot) && ok;
 			ok = testGoodsUseAndArrange(
 				resourcePack,
 				resourceManager,
@@ -5819,5 +6398,6 @@ bool runGamepadRPGMenuActionTests()
 	std::filesystem::remove_all(fixtureRoot, errorCode);
 	ok = videoSubsystemIsStopped(
 		"gamepad RPG menu action tests finish") && ok;
+	ok = runAuthoredHudTests("rpg") && ok;
 	return ok;
 }

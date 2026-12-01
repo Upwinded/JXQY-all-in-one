@@ -1,4 +1,5 @@
 #include "../../updater/DesktopProgramUpdater.h"
+#include "../Update/NativeFileSystemPath.h"
 #include "TestTemporaryDirectory.h"
 
 #include <filesystem>
@@ -6,8 +7,19 @@
 #include <iostream>
 #include <string>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#include <atomic>
+#include <chrono>
+#include <thread>
+#endif
+
 namespace
 {
+using OnlineUpdate::fileSystemPathForIo;
 class TemporaryTree
 {
 public:
@@ -24,7 +36,7 @@ public:
 	~TemporaryTree()
 	{
 		std::error_code error;
-		std::filesystem::remove_all(root, error);
+		std::filesystem::remove_all(fileSystemPathForIo(root), error);
 	}
 
 	std::filesystem::path root;
@@ -43,13 +55,13 @@ void expect(bool condition, const std::string& message)
 
 void writeText(const std::filesystem::path& path, const std::string& text)
 {
-	std::ofstream output(path, std::ios::binary | std::ios::trunc);
+	std::ofstream output(fileSystemPathForIo(path), std::ios::binary | std::ios::trunc);
 	output << text;
 }
 
 std::string readText(const std::filesystem::path& path)
 {
-	std::ifstream input(path, std::ios::binary);
+	std::ifstream input(fileSystemPathForIo(path), std::ios::binary);
 	return std::string(
 		std::istreambuf_iterator<char>(input),
 		std::istreambuf_iterator<char>());
@@ -57,29 +69,31 @@ std::string readText(const std::filesystem::path& path)
 
 struct Fixture
 {
-	explicit Fixture(const TemporaryTree& tree, const std::string& name)
+	explicit Fixture(const TemporaryTree& tree, const std::string& name,
+		const std::string& targetName = "win64")
 		: releaseRoot(tree.root / name),
-		  liveProgram(releaseRoot / "bin" / "win64"),
+		  liveProgram(releaseRoot / "bin" / targetName),
 		  liveEngine(releaseRoot / "assets" / "engine"),
 		  liveCommon(releaseRoot / "assets" / "common"),
 		  workspace(releaseRoot / "bin" / ".jxqy-program-update"),
 		  stagingRoot(workspace / "staging"),
-		  stagingProgram(stagingRoot / "bin" / "win64"),
+		  stagingProgram(stagingRoot / "bin" / targetName),
 		  stagingEngine(stagingRoot / "assets" / "engine"),
 		  stagingCommon(stagingRoot / "assets" / "common"),
 		  previousRoot(workspace / "previous"),
-		  previousProgram(previousRoot / "bin" / "win64"),
+		  previousProgram(previousRoot / "bin" / targetName),
 		  previousEngine(previousRoot / "assets" / "engine"),
-		  previousCommon(previousRoot / "assets" / "common")
+		  previousCommon(previousRoot / "assets" / "common"),
+		  target(targetName)
 	{
-		std::filesystem::create_directories(liveProgram);
-		std::filesystem::create_directories(liveEngine / "font");
-		std::filesystem::create_directories(liveCommon);
-		std::filesystem::create_directories(stagingProgram);
-		std::filesystem::create_directories(stagingEngine / "font");
-		std::filesystem::create_directories(stagingCommon);
-		std::filesystem::create_directories(releaseRoot / "assets");
-		std::filesystem::create_directories(releaseRoot / "save");
+		std::filesystem::create_directories(fileSystemPathForIo(liveProgram));
+		std::filesystem::create_directories(fileSystemPathForIo(liveEngine / "font"));
+		std::filesystem::create_directories(fileSystemPathForIo(liveCommon));
+		std::filesystem::create_directories(fileSystemPathForIo(stagingProgram));
+		std::filesystem::create_directories(fileSystemPathForIo(stagingEngine / "font"));
+		std::filesystem::create_directories(fileSystemPathForIo(stagingCommon));
+		std::filesystem::create_directories(fileSystemPathForIo(releaseRoot / "assets"));
+		std::filesystem::create_directories(fileSystemPathForIo(releaseRoot / "save"));
 		writeText(liveProgram / "jxqy-all-in-one.exe", "old-program");
 		writeText(liveEngine / "font" / "font.ttf", "old-engine");
 		writeText(liveCommon / "version.ini", "old-common");
@@ -92,7 +106,7 @@ struct Fixture
 
 	ProgramUpdate::DesktopProgramUpdateRequest request() const
 	{
-		return { releaseRoot, "win64" };
+		return { releaseRoot, target };
 	}
 
 	bool unrelatedDataIsUnchanged() const
@@ -114,7 +128,140 @@ struct Fixture
 	std::filesystem::path previousProgram;
 	std::filesystem::path previousEngine;
 	std::filesystem::path previousCommon;
+	std::string target;
 };
+
+#if defined(_WIN32)
+class ScopedRenameBlocker
+{
+public:
+	explicit ScopedRenameBlocker(const std::filesystem::path& file)
+		: handle(CreateFileW(file.c_str(), GENERIC_READ,
+			FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+			FILE_ATTRIBUTE_NORMAL, nullptr))
+	{
+	}
+
+	~ScopedRenameBlocker()
+	{
+		release();
+	}
+
+	bool valid() const
+	{
+		return handle != INVALID_HANDLE_VALUE;
+	}
+
+	void release()
+	{
+		if (valid())
+		{
+			CloseHandle(handle);
+			handle = INVALID_HANDLE_VALUE;
+		}
+	}
+
+private:
+	HANDLE handle = INVALID_HANDLE_VALUE;
+};
+
+bool stagingRenameIsBlocked(const Fixture& fixture)
+{
+	const auto probe = fixture.stagingProgram.parent_path() / "rename-probe";
+	std::error_code error;
+	std::filesystem::rename(fixture.stagingProgram, probe, error);
+	if (!error)
+	{
+		std::filesystem::rename(probe, fixture.stagingProgram, error);
+		return false;
+	}
+	return error.value() == ERROR_ACCESS_DENIED ||
+		error.value() == ERROR_SHARING_VIOLATION ||
+		error.value() == ERROR_LOCK_VIOLATION;
+}
+
+void testTransientStagingFileLock(const TemporaryTree& tree)
+{
+	Fixture fixture(tree, "transient-staging-lock", "win32");
+	const auto heldFile = fixture.stagingProgram / "held.dll";
+	writeText(heldFile, "locked-file");
+	ScopedRenameBlocker blocker(heldFile);
+	if (!blocker.valid() || !stagingRenameIsBlocked(fixture))
+	{
+		expect(false, "a Win32 file handle blocks the staging directory rename");
+		return;
+	}
+
+	std::atomic<bool> updateFinished{false};
+	bool observedPreviousComponents = false;
+	std::thread releaseThread([&]()
+	{
+		std::error_code error;
+		while (!updateFinished.load() &&
+			!std::filesystem::exists(fixture.previousCommon, error))
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		if (!error && std::filesystem::exists(fixture.previousCommon, error))
+		{
+			observedPreviousComponents = true;
+			std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		}
+		blocker.release();
+	});
+	bool launched = false;
+	const auto result = ProgramUpdate::applyDesktopProgramUpdate(
+		fixture.request(),
+		[&launched](const std::filesystem::path&, const std::filesystem::path&)
+		{
+			launched = true;
+			return true;
+		});
+	updateFinished.store(true);
+	releaseThread.join();
+	expect(observedPreviousComponents && result.succeeded() && launched &&
+		readText(fixture.liveProgram / "jxqy-all-in-one.exe") == "new-program" &&
+		readText(fixture.liveProgram / "held.dll") == "locked-file" &&
+		readText(fixture.liveEngine / "font" / "font.ttf") == "new-engine" &&
+		readText(fixture.liveCommon / "version.ini") == "new-common" &&
+		!std::filesystem::exists(fixture.workspace) && fixture.unrelatedDataIsUnchanged(),
+		"a temporary staging file lock clears and the same update completes");
+}
+
+void testPersistentStagingFileLock(const TemporaryTree& tree)
+{
+	Fixture fixture(tree, "persistent-staging-lock", "win32");
+	const auto heldFile = fixture.stagingProgram / "held.dll";
+	writeText(heldFile, "locked-file");
+	ScopedRenameBlocker blocker(heldFile);
+	if (!blocker.valid() || !stagingRenameIsBlocked(fixture))
+	{
+		expect(false, "a persistent Win32 file handle blocks the staging directory rename");
+		return;
+	}
+	bool launched = false;
+	const auto start = std::chrono::steady_clock::now();
+	const auto result = ProgramUpdate::applyDesktopProgramUpdate(
+		fixture.request(),
+		[&launched](const std::filesystem::path&, const std::filesystem::path&)
+		{
+			launched = true;
+			return true;
+		});
+	const auto elapsed = std::chrono::steady_clock::now() - start;
+	expect(result.status == ProgramUpdate::DesktopProgramUpdateStatus::SwitchFailed &&
+		result.filesystemPath == fixture.stagingProgram && !launched &&
+		elapsed >= std::chrono::milliseconds(800) &&
+		readText(fixture.liveProgram / "jxqy-all-in-one.exe") == "old-program" &&
+		readText(fixture.liveEngine / "font" / "font.ttf") == "old-engine" &&
+		readText(fixture.liveCommon / "version.ini") == "old-common" &&
+		readText(fixture.stagingProgram / "jxqy-all-in-one.exe") == "new-program" &&
+		readText(fixture.stagingEngine / "font" / "font.ttf") == "new-engine" &&
+		readText(fixture.stagingCommon / "version.ini") == "new-common" &&
+		!std::filesystem::exists(fixture.previousRoot) && fixture.unrelatedDataIsUnchanged(),
+		"an exhausted staging file lock restores old components and preserves user data");
+}
+#endif
 
 void testSuccessfulSwitch(const TemporaryTree& tree)
 {
@@ -417,6 +564,29 @@ void testMissingStagedCommon(const TemporaryTree& tree)
 		"missing staged common removes the orphan download and leaves current program assets unchanged");
 }
 
+void testLongPathUpdate(const TemporaryTree& tree)
+{
+	std::string directory = "long-path-update";
+	while ((tree.root / directory).native().size() < 300)
+	{
+		directory += "/nested-0123456789abcdef";
+	}
+	Fixture fixture(tree, directory);
+	bool launched = false;
+	const auto result = ProgramUpdate::applyDesktopProgramUpdate(fixture.request(),
+		[&](const std::filesystem::path& executable, const std::filesystem::path&)
+		{
+			launched = readText(executable) == "new-program";
+			return launched;
+		});
+	expect(result.status == ProgramUpdate::DesktopProgramUpdateStatus::Success &&
+		launched && readText(fixture.liveEngine / "font/font.ttf") == "new-engine" &&
+		readText(fixture.liveCommon / "version.ini") == "new-common" &&
+		!std::filesystem::exists(fileSystemPathForIo(fixture.previousRoot)) &&
+		fixture.unrelatedDataIsUnchanged(),
+		"long-path program update switches all components, cleans old files and preserves saves");
+}
+
 void testInvalidTarget(const TemporaryTree& tree)
 {
 	Fixture fixture(tree, "invalid-target");
@@ -460,6 +630,11 @@ int main()
 	testInterruptedAfterSwitchingEngineRecovery(tree);
 	testMissingStagedCommon(tree);
 	testInvalidTarget(tree);
+	testLongPathUpdate(tree);
+#if defined(_WIN32)
+	testTransientStagingFileLock(tree);
+	testPersistentStagingFileLock(tree);
+#endif
 	if (failures != 0)
 	{
 		std::cerr << failures << " desktop program updater test(s) failed"

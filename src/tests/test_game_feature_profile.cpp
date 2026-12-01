@@ -5,6 +5,7 @@
 
 #include <iostream>
 #include <string>
+#include <utility>
 
 // This profile-only target runs without the engine configuration implementation.
 bool Config::useQingyuUi = false;
@@ -20,11 +21,53 @@ bool check(bool condition, const std::string& message)
 	}
 	return true;
 }
+
+bool checkLevelDifferenceExperience()
+{
+	ResourceManifest moonShadow;
+	ResourceManifest newSword;
+	const std::string prefix = "[Game]\nId=MOD\nType=0\n[Experience]\nDefeatedNpcExperienceMode=";
+	const auto load = [&](ResourceManifest& manifest, const std::string& name)
+	{
+		const std::string text = prefix + name + "\n";
+		return manifest.loadFromBuffer(text.data(), static_cast<int>(text.size()));
+	};
+	bool ok = check(load(moonShadow, "MoonShadowLevelDifference") &&
+		load(newSword, "newswordleveldifference") &&
+		moonShadow.resolvedDefeatedNpcExperienceMode() == DefeatedNpcExperienceMode::MoonShadowLevelDifference &&
+		newSword.resolvedDefeatedNpcExperienceMode() == DefeatedNpcExperienceMode::NewSwordLevelDifference,
+		"resource modes explicitly select the original level-difference formulas for any game type");
+	struct Kill
+	{
+		int killerLevel, enemyLevel, bonus, moonShadowReward, newSwordReward;
+	};
+	const Kill cases[] = {
+		{ 3, 3, 0, 31, 32 }, { 3, 5, 1, 64, 64 }, { 3, 6, 1, 89, 89 },
+		{ 4, 5, 0, 49, 50 }, { 4, 7, 10, 119, 119 }, { 4, 4, 4, 40, 40 },
+		{ 10, 5, 0, 8, 6 }, { 1, 1, -1, 25, 26 }, { 1, 1, 199, 224, 224 },
+		{ 1, 1, 200, 225, 26 }, { 1, 24, 0, 300, 301 }, { 12, 1, 0, 1, 2 },
+		{ INT_MIN, INT_MAX, 0, 300, 301 }, { INT_MAX, 1, 0, INT_MAX, INT_MAX }
+	};
+	for (const auto& kill : cases)
+	{
+		bool fallback = true;
+		ok = check(calculateDefeatedNpcBaseExperience(moonShadow, kill.killerLevel, kill.enemyLevel,
+			1500, kill.bonus, true, &fallback) == kill.moonShadowReward && !fallback &&
+			calculateDefeatedNpcBaseExperience(newSword, kill.killerLevel, kill.enemyLevel,
+				0, kill.bonus, true, &fallback) == kill.newSwordReward && !fallback,
+			"native kill award for levels " + std::to_string(kill.killerLevel) + "/" +
+				std::to_string(kill.enemyLevel) + " bonus " + std::to_string(kill.bonus)) && ok;
+	}
+	ok = check(load(newSword, "unrecognized") && !newSword.defeatedNpcExperienceModeDefined &&
+		newSword.resolvedDefeatedNpcExperienceMode() == DefeatedNpcExperienceMode::StoredExperience,
+		"an unknown mode clears the previous selection and permits inheritance or the type default") && ok;
+	return ok;
+}
 }
 
 int main()
 {
-	bool ok = true;
+	bool ok = checkLevelDifferenceExperience();
 	const ResourceManifest defaultManifest =
 		ResourceManifest::createDefault(".");
 	ok = check(
@@ -36,6 +79,67 @@ int main()
 			MagicEffectCalculationMode::ReplaceAttack,
 		"a new resource manifest does not assume game-specific level-up files") && ok;
 	Global global;
+	using DamageRules = OrdinaryMagicDamageRules;
+	for (const auto& [text, expected] : {
+		std::pair{ "[Game]\nId=MOD\nType=0\n[UI]\nProfile=YYCS\n", DamageRules::Sword2 },
+		std::pair{ "[Game]\nId=MOD\nType=0\n[Combat]\nDamageProfile=YYCS\n", DamageRules::MoonShadow },
+		std::pair{ "[Game]\nId=XIAOXIANGXING_1_022\nType=0\n", DamageRules::MoonShadow },
+		std::pair{ "[Game]\nId=MOD\nType=2\n[Resource]\nDependencyId=XJXQY\n", DamageRules::NewSword },
+		std::pair{ "[Game]\nId=MOD\nType=1\n[Combat]\nDamageProfile=Shared\n", DamageRules::Shared } })
+	{
+		const std::string bytes = text;
+		ResourceManifest manifest;
+		ok = check(manifest.loadFromBuffer(bytes.data(), static_cast<int>(bytes.size()))
+			&& manifest.resolvedCombatDamageProfile() == expected,
+			"the combat profile follows game type or an explicit combat override") && ok;
+		global.applyResourceManifestFeatures(manifest);
+		ok = check(global.ordinaryMagicDamageRules == expected
+			&& global.magicEffectCalculationMode == (expected == DamageRules::NewSword
+				? MagicEffectCalculationMode::AddToAttack : MagicEffectCalculationMode::ReplaceAttack),
+			"the combat family supplies both ordinary damage and the default spell strength mode") && ok;
+	}
+	for (const auto& test : {
+		std::pair{ "Type=0\n[UI]\nProfile=XJXQY\n", false },
+		std::pair{ "Type=2\n[UI]\nProfile=YYCS\n", true },
+		std::pair{ "Type=1\n[Resource]\nDependencyId=XJXQY,YYCS\n", false },
+		std::pair{ "Type=1\n[Features]\nEquipmentSexRestriction=1\n", true },
+		std::pair{ "Type=2\n[Features]\nEquipmentSexRestriction=0\n", false } })
+	{
+		const std::string text = std::string("[Game]\nId=MOD\n") + test.first;
+		ResourceManifest manifest;
+		ok = check(manifest.loadFromBuffer(text.data(), static_cast<int>(text.size())),
+			"equipment restriction profile loads") && ok;
+		global.applyResourceManifestFeatures(manifest);
+		ok = check(global.feature.equipmentSexRestriction == test.second,
+			"equipment sex restriction follows the current game type or explicit override") && ok;
+	}
+	for (const auto& name : { std::string("Native"), std::string("CSharp") })
+	{
+		const std::string text = "[Game]\nId=CAMERA\n[Script]\nMoveScreenProfile=" + name + "\n";
+		ResourceManifest manifest;
+		const auto expected = name == "Native" ? ScriptMoveScreenProfile::Native : ScriptMoveScreenProfile::CSharp;
+		ok = check(manifest.loadFromBuffer(text.data(), static_cast<int>(text.size()))
+			&& manifest.moveScreenProfileDefined && manifest.moveScreenProfile == expected,
+			"manifest recognizes both independent camera source protocols") && ok;
+		global.applyResourceManifestFeatures(manifest);
+		ok = check(global.moveScreenProfile == expected, "runtime applies the camera source protocol") && ok;
+	}
+	for (const auto mode : { MagicTimingMode::FixedMilliseconds, MagicTimingMode::LogicFrames,
+		MagicTimingMode::NativeAnimationFrames, MagicTimingMode::CSharpAnimationFrames })
+	{
+		const std::string text = std::string("[Game]\nId=TIMING\n[Combat]\nMagicTimingMode=")
+			+ magicTimingModeToString(mode) + "\n";
+		ResourceManifest manifest;
+		ok = check(manifest.loadFromBuffer(text.data(), static_cast<int>(text.size()))
+			&& manifest.magicTimingModeDefined && manifest.magicTimingMode == mode,
+			"manifest parses each declared magic timing rule") && ok;
+		global.applyResourceManifestFeatures(manifest);
+		ok = check(global.magicTimingMode == mode, "global applies declared magic timing") && ok;
+		const std::string invalid = "[Game]\nId=TIMING\nType=1\n[UI]\nProfile=YYCS\n[Combat]\nMagicTimingMode=unknown\n";
+		ok = check(manifest.loadFromBuffer(invalid.data(), static_cast<int>(invalid.size()))
+			&& !manifest.magicTimingModeDefined && manifest.magicTimingMode == MagicTimingMode::FixedMilliseconds,
+			"invalid timing values clear previous state and cannot be inferred from UI or Game.Type") && ok;
+	}
 	global.applyResourceManifestFeatures(defaultManifest);
 	ok = check(!global.feature.topButtonsLayout && global.feature.lumAsBrightness,
 		"resource behavior starts from stable universal defaults") && ok;
@@ -47,10 +151,15 @@ int main()
 		"unconfigured resources retain their existing magic level rules") && ok;
 	ok = check(!global.feature.nativeNpcAttackAtAnimationEnd,
 		"unconfigured resources keep their existing NPC attack protocol") && ok;
-	ok = check(!global.feature.restorePartnerAttributes,
+	ok = check(!global.feature.partnerCharacterSystem,
 		"unconfigured resources do not restore character attributes onto NPCs") && ok;
+	ok = check(global.feature.sharePartnerHealingMagic && global.feature.sharePartnerDrugEffects,
+		"the built-in Sword II defaults automatically share healing and ordinary medicine") && ok;
 	ok = check(global.feature.useThewWhenNormalRun,
 		"unconfigured resources retain their normal running stamina cost") && ok;
+
+	ok = check(!global.feature.ignoreRunDisabled,
+		"unconfigured resources respect running restrictions") && ok;
 
 	ResourceManifest yycsUi;
 	yycsUi.uiProfile = "YYCS";
@@ -71,6 +180,9 @@ int main()
 		"Id=MOD\n"
 		"Type=0\n"
 		"\n"
+		"[Resource]\n"
+		"DependencyId=JXQY2\n"
+		"\n"
 		"[UI]\n"
 		"Profile=YYCS\n"
 		"\n"
@@ -80,6 +192,7 @@ int main()
 		"NativeNpcAttackAtAnimationEnd=1\n"
 		"RestorePartnerAttributes=1\n"
 		"UseThewWhenNormalRun=0\n"
+		"IgnoreRunDisabled=1\n"
 		"RageSystem=1\n"
 		"SeparateTalentSlots=1\n"
 		"MagicLevelLimitFromDefinition=1\n";
@@ -93,10 +206,14 @@ int main()
 		"the obsolete magic timing feature does not change release ratios") && ok;
 	ok = check(global.feature.nativeNpcAttackAtAnimationEnd,
 		"the native NPC attack protocol is explicitly enabled through the generic feature parser") && ok;
-	ok = check(global.feature.restorePartnerAttributes,
+	ok = check(global.feature.partnerCharacterSystem,
 		"partner attribute restoration is enabled only by its explicit feature") && ok;
+	ok = check(!global.feature.sharePartnerDrugEffects,
+		"the legacy partner feature does not enable medicine sharing") && ok;
 	ok = check(!global.feature.useThewWhenNormalRun,
 		"the generic feature parser can disable normal running stamina costs") && ok;
+	ok = check(global.feature.ignoreRunDisabled,
+		"running restrictions are ignored only by an explicit feature override") && ok;
 	ok = check(global.feature.rageSystem,
 		"explicit manifest feature enables the MG-only rage system") && ok;
 	ok = check(global.feature.separateTalentSlots,
@@ -105,6 +222,34 @@ int main()
 		"the generic manifest feature parser enables a declared magic level limit") && ok;
 	ok = check(global.feature.extendedInventoryLayout,
 		"absent feature keeps UI.Profile-derived default") && ok;
+	for (const bool characterSystem : { false, true })
+	{
+		for (const bool shareMedicine : { false, true })
+		{
+			const std::string text = std::string("[Game]\nId=PARTNER_FEATURES\n[Features]\n")
+				+ "RestorePartnerAttributes=" + (characterSystem ? "0" : "1")
+				+ "\nEnablePartnerCharacterSystem=" + (characterSystem ? "1" : "0")
+				+ "\nSharePartnerDrugEffects=" + (shareMedicine ? "1" : "0") + "\n";
+			ResourceManifest partnerFeatures;
+			ok = check(partnerFeatures.loadFromBuffer(text.data(), static_cast<int>(text.size())),
+				"independent partner features parse") && ok;
+			global.applyResourceManifestFeatures(partnerFeatures);
+			ok = check(global.feature.partnerCharacterSystem == characterSystem
+				&& global.feature.sharePartnerDrugEffects == shareMedicine,
+				"the canonical character switch overrides its legacy alias independently of medicine sharing") && ok;
+		}
+	}
+
+	for (const int trilogyType : { GAME_JXQY2, GAME_YYCS, GAME_XJXQY })
+	{
+		ResourceManifest original;
+		original.type = trilogyType;
+		original.typeDefined = true;
+		original.features["sharepartnerdrugeffects"] = false;
+		global.applyResourceManifestFeatures(original);
+		ok = check(global.feature.sharePartnerHealingMagic && global.feature.sharePartnerDrugEffects,
+			"all three originals share healing and medicines even with an old disabled medicine setting") && ok;
+	}
 
 	ResourceManifest independentBehavior;
 	independentBehavior.uiProfile = "JXQY2";
@@ -112,10 +257,14 @@ int main()
 	independentBehavior.partnerFollowRadiusDefined = true;
 	independentBehavior.features["lumasbrightness"] = false;
 	global.applyResourceManifestFeatures(independentBehavior);
-	ok = check(!global.feature.restorePartnerAttributes,
+	ok = check(!global.feature.partnerCharacterSystem,
 		"switching resources resets partner restoration independently of UI layout") && ok;
+	ok = check(!global.feature.sharePartnerDrugEffects && !global.feature.sharePartnerHealingMagic,
+		"switching away from a base game resets party healing and medicine sharing") && ok;
 	ok = check(global.feature.useThewWhenNormalRun,
 		"switching resources restores the default running stamina rule") && ok;
+	ok = check(!global.feature.ignoreRunDisabled,
+		"switching resources resets the running restriction override") && ok;
 	ok = check(!global.feature.separateTalentSlots,
 		"switching resources does not leak the talent capacity into another game") && ok;
 	ok = check(!global.feature.nativeNpcAttackAtAnimationEnd,
@@ -329,8 +478,8 @@ int main()
 		invalidCombatManifest.resolvedMinimumMagicDamage() == 10 &&
 		!invalidCombatManifest.magicEffectCalculationModeDefined &&
 		invalidCombatManifest.resolvedMagicEffectCalculationMode() ==
-			MagicEffectCalculationMode::ReplaceAttack,
-		"invalid minimum magic damage uses the universal compatibility default") && ok;
+			MagicEffectCalculationMode::AddToAttack,
+		"invalid combat options use the shared direct damage floor and the New Sword spell strength default") && ok;
 
 	const std::string explicitBehaviorText =
 		"[Game]\nId=BEHAVIOR_TEST\nType=2\n\n"

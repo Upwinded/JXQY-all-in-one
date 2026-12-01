@@ -258,7 +258,7 @@ public:
         const QString& activeAssetsPath);
 
     // Preview an unsaved profile through the shared runtime catalog without writing it.
-    static bool resolveActionReleaseFrameRatios(
+    static bool resolveEffectiveProfile(
         const QString& assetsPath,
         const GameProfile& profile,
         GameProfile& effectiveProfile);

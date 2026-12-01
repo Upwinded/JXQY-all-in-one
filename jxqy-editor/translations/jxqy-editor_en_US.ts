@@ -19682,6 +19682,41 @@ File path: %2</translation>
 <context>
     <name>ResourceProfileEditorWindow</name>
     <message>
+        <source>按游戏默认</source>
+        <translation>Use game default</translation>
+    </message>
+    <message>
+        <source>开启</source>
+        <translation>On</translation>
+    </message>
+    <message>
+        <source>关闭</source>
+        <translation>Off</translation>
+    </message>
+    <message>
+        <source>装备性别限制</source>
+        <translation>Equipment sex restriction</translation>
+    </message>
+    <message>
+        <source>伙伴用药共享</source>
+        <translation>Share medicine with companions</translation>
+    </message>
+    <message>
+        <source>原版固定开启</source>
+        <translation>Always on in base games</translation>
+    </message>
+    <message>
+        <source>按游戏默认（开启）</source>
+        <translation>Use game default (On)</translation>
+    </message>
+    <message>
+        <source>按游戏默认（关闭）</source>
+        <translation>Use game default (Off)</translation>
+    </message>
+    <message><source>继承内容依赖或使用游戏类型默认值</source><translation>Inherit from content dependencies or use the game type default</translation></message>
+    <message><source>等级差（月影传说原版）</source><translation>Level difference (original Moon Shadow)</translation></message>
+    <message><source>等级差（新剑侠情缘原版）</source><translation>Level difference (original New Sword)</translation></message>
+    <message>
         <source>忽略禁止跑步</source>
         <translation>Ignore running restrictions</translation>
     </message>

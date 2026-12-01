@@ -819,8 +819,39 @@ bool testRuntimeApiCatalogContracts()
     bool passed = true;
     passed &= check(
         StoryGraphRuntimeApiCatalog::definitions().size() ==
-            343,
+            350,
         "generated runtime API catalog has every unique registration");
+    const QStringList additionalRuntimeApis = {
+        QStringLiteral("changemapcolorplus"),
+        QStringLiteral("changenpcres"),
+        QStringLiteral("npcrunto"),
+        QStringLiteral("openpaper"),
+        QStringLiteral("playergotodirex"),
+        QStringLiteral("setnpclevelequalplayer"),
+        QStringLiteral("showminigame"),
+    };
+    QString additionalCalls;
+    for (const QString& name : additionalRuntimeApis)
+    {
+        const StoryGraphRuntimeApiDefinition* definition =
+            StoryGraphRuntimeApiCatalog::findExact(name);
+        passed &= check(definition != nullptr &&
+                        !definition->isAlias() &&
+                        definition->canonicalName == name,
+                        "additional runtime API registration is generated");
+        additionalCalls += name + QStringLiteral("()\n");
+    }
+    const StoryGraphDocumentResult additionalResult =
+        analyzeSource(additionalCalls);
+    for (const QString& name : additionalRuntimeApis)
+    {
+        const StoryGraphNode* call =
+            findSemanticCall(additionalResult.semanticGraph, name);
+        passed &= check(call != nullptr &&
+                        call->kind == StoryGraphNodeKind::RegisteredApiCall &&
+                        call->certainty == StoryGraphCertainty::Certain,
+                        "additional runtime API call is recognized in analysis");
+    }
     passed &= check(playSound != nullptr &&
                     !playSound->isAlias() &&
                     playSound->canonicalName ==

@@ -102,6 +102,7 @@ QString objectTitle(const QString& name, const QString& type)
         {"cheatSettingsButton", QObject::tr("打开作弊设置")}, {"cheatPanelBackground", QObject::tr("作弊面板背景")},
         {"cheatPanelTitle", QObject::tr("作弊面板标题")}, {"cheatModeButton", QObject::tr("作弊开关")},
         {"invincibilityButton", QObject::tr("无敌开关")}, {"restoreResourcesButton", QObject::tr("恢复生命与内力")},
+        {"runWithoutThewCostButton", QObject::tr("跑步不消耗体力")},
         {"increaseMagicLevelButton", QObject::tr("提升武功等级")}, {"increasePlayerLevelButton", QObject::tr("提升角色等级")},
         {"addMoneyButton", QObject::tr("增加银两")}, {"experienceMultiplierButton", QObject::tr("经验倍率")},
         {"cheatCloseButton", QObject::tr("关闭作弊设置")}, {"cheatResultLabel", QObject::tr("作弊操作结果")},
@@ -508,7 +509,7 @@ QString menuPageName(const QString& page)
         {"goods", MenuEditorWindow::tr("背包")}, {"equip", MenuEditorWindow::tr("装备")},
         {"state", MenuEditorWindow::tr("属性")}, {"tooltip", MenuEditorWindow::tr("提示框")},
         {"title", MenuEditorWindow::tr("标题菜单")}, {"system", MenuEditorWindow::tr("系统")}, {"yesno", MenuEditorWindow::tr("是／否确认")},
-        {"option", MenuEditorWindow::tr("选项")}, {"saveload", MenuEditorWindow::tr("存读档")},
+        {"option", MenuEditorWindow::tr("选项")}, {"moresettings", MenuEditorWindow::tr("更多设置")}, {"saveload", MenuEditorWindow::tr("存读档")},
         {"buysell", MenuEditorWindow::tr("买卖")}, {"magic", MenuEditorWindow::tr("武功")},
         {"memo", MenuEditorWindow::tr("事件／备忘")}, {"xiulian", MenuEditorWindow::tr("修炼")}, {"dialog", MenuEditorWindow::tr("对话")}, {"choose", MenuEditorWindow::tr("选择")},
         {"titleteam", MenuEditorWindow::tr("制作名单")}, {"top", MenuEditorWindow::tr("顶部菜单")}, {"bottom", MenuEditorWindow::tr("底部快捷栏")}, {"column", MenuEditorWindow::tr("人物状态条")}, {"joystick", MenuEditorWindow::tr("移动摇杆")}, {"skills", MenuEditorWindow::tr("移动技能／操作按钮")}, {"dicegame",MenuEditorWindow::tr("骰子对局")}, {"controllerhelp",MenuEditorWindow::tr("游戏内手柄帮助")}, {"npcinfo", MenuEditorWindow::tr("NPC信息／目标血条")}, {"mapthumbnail", MenuEditorWindow::tr("小地图")}, {"systemnotice", MenuEditorWindow::tr("系统通知")}, {"scriptmessages", MenuEditorWindow::tr("脚本消息")}, {"message", MenuEditorWindow::tr("消息提示")}, {"timer", MenuEditorWindow::tr("计时")}, {"partnerhead", MenuEditorWindow::tr("伙伴头像")}};
@@ -661,7 +662,7 @@ void MenuEditorWindow::updatePagePermissions()
     else if (selectedPage.isEmpty()) pageRestriction = currentFilePath.isEmpty()
         ? tr("请选择当前布局中的菜单。禁用的功能不列出，缺失的配置会明确标记。")
         : tr("未确认此文件是当前页面的有效入口，仅供读取和预览。");
-    else if (!QStringList{"goods", "equip", "state", "tooltip", "option", "partnerhead", "magic", "xiulian", "memo", "title", "system", "yesno", "saveload", "buysell", "titleteam", "dialog", "choose", "message", "timer", "systemnotice", "scriptmessages", "top", "bottom", "column", "mapthumbnail", "npcinfo", "joystick", "skills", "controllerhelp", "dicegame"}.contains(selectedPage))
+    else if (!QStringList{"goods", "equip", "state", "tooltip", "option", "moresettings", "partnerhead", "magic", "xiulian", "memo", "title", "system", "yesno", "saveload", "buysell", "titleteam", "dialog", "choose", "message", "timer", "systemnotice", "scriptmessages", "top", "bottom", "column", "mapthumbnail", "npcinfo", "joystick", "skills", "controllerhelp", "dicegame"}.contains(selectedPage))
         pageRestriction = tr("该页面的显示字段尚未核实，本轮只读。");
     else if (selectedPage == "titleteam" && pageResources.teamInfoText.isEmpty())
         pageRestriction = pageResources.teamContentProblem.isEmpty() ? tr("纯视频制作名单：字幕属于视频内容，本页只读；不生成文字覆盖。") : pageResources.teamContentProblem;
@@ -724,6 +725,10 @@ unsigned int MenuEditorWindow::displayColor(const QString& text, unsigned int fa
 QSet<QString> MenuEditorWindow::editableFields(const QString& owner) const
 {
     if (!canEditPage()) return {};
+    if (isMoreSettingsMenu() && owner != "menu/window")
+        return {"color", "image", "bitmap", "stretch", "backgroundcolor", "hoverbackgroundcolor", "pressedbackgroundcolor", "bordercolor"};
+    if (isMoreSettingsMenu())
+        return {"width", "height", "image", "bitmap", "stretch", "align", "alignx", "aligny", "nineslice", "nineslicewidth"};
     const QString kind = selectedPage;
     if (kind == "titleteam") return titleTeamFields(owner);
     if (isNoticePage(kind)) return noticeFields(owner);
@@ -753,9 +758,6 @@ QSet<QString> MenuEditorWindow::editableFields(const QString& owner) const
             if (!body && (pageResources.manifest.uiProfile == "XJXQY" || effectiveQingyuTheme())) fields.remove("height");
         }
         else fields.unite({"align", "alignx", "aligny"});
-        if (kind == "equip" && !effectiveQingyuTheme()
-            && pageResources.manifest.isFeatureEnabled("characterpanelimages", pageResources.manifest.uiProfile == "YYCS"))
-            fields.subtract({"image", "bitmap"});
         return fields;
     }
     const MenuComponentDefinition* found = nullptr;
@@ -956,6 +958,7 @@ ComponentIniProperties MenuEditorWindow::allowedProperties(const QString& owner,
 
 bool MenuEditorWindow::canEditGeometry(const QString& owner, bool resizing) const
 {
+    if (isMoreSettingsMenu() && owner != "menu/window") return false;
     if (previewModeCombo && previewModeCombo->currentIndex() == 1) return false;
     if ((selectedPage == "dialog" || selectedPage == "choose" || selectedPage == "message" || selectedPage == "timer") && !conversationCanvasIsEditable()) return false;
     if (selectedPage == "joystick" || selectedPage == "skills" || selectedPage == "npcinfo") return false;
@@ -2795,7 +2798,7 @@ void MenuEditorWindow::editBagGrid()
 
 bool MenuEditorWindow::validateKnownMenu(QString& error)
 {
-    if (!QStringList{"goods", "equip", "state", "tooltip", "option", "partnerhead", "magic", "xiulian", "memo", "title", "system", "yesno", "saveload", "buysell", "titleteam", "dialog", "choose", "message", "timer", "systemnotice", "scriptmessages", "top", "bottom", "column", "mapthumbnail", "npcinfo", "joystick", "skills", "controllerhelp", "dicegame"}.contains(selectedPage)) return true;
+    if (!QStringList{"goods", "equip", "state", "tooltip", "option", "moresettings", "partnerhead", "magic", "xiulian", "memo", "title", "system", "yesno", "saveload", "buysell", "titleteam", "dialog", "choose", "message", "timer", "systemnotice", "scriptmessages", "top", "bottom", "column", "mapthumbnail", "npcinfo", "joystick", "skills", "controllerhelp", "dicegame"}.contains(selectedPage)) return true;
     if (selectedPage == "titleteam") return validateTitleTeam(error);
     if (isNoticePage(selectedPage)) return validateNotice(error);
     if (isHudPage(selectedPage)) return validateHud(error);
@@ -2835,7 +2838,7 @@ bool MenuEditorWindow::validateKnownMenu(QString& error)
         }
         return true;
     }
-    if (selectedPage == "option")
+    if (selectedPage == "option" && !isMoreSettingsMenu() && !hasMoreSettingsEntry())
     {
         for (const auto& control : OptionLayout::controls())
         {
@@ -2884,7 +2887,7 @@ bool MenuEditorWindow::validateKnownMenu(QString& error)
     };
     if (!currentDefinition.windowFile.isEmpty() && !validLayout(currentDefinition.windowFile, "MenuWindow")) return false;
     for (const auto& component : currentDefinition.components) if (!validLayout(component.file, component.type)) return false;
-    if (selectedPage == "title" || selectedPage == "option")
+    if (selectedPage == "title" || selectedPage == "option" || isMoreSettingsMenu())
     {
         const auto window = propertiesForResource(currentDefinition.windowFile);
         if (window.width <= 16 || window.height <= 16) { error = tr("窗口设计尺寸必须大于 16。"); return false; }
@@ -2895,6 +2898,15 @@ bool MenuEditorWindow::validateKnownMenu(QString& error)
         if (component && component->type == type) return true;
         error = tr("运行时需要组件 %1（%2），不能删除或改名／类型。").arg(name, type); return false;
     };
+    if (isMoreSettingsMenu())
+    {
+        for (const QString& name : {QString("music"), QString("sound"), QString("speed")})
+            if (!require(name, "Scrollbar")) return false;
+        for (const QString& name : {QString("rtnBtn"), QString("soundPageButton"), QString("controlPageButton"),
+            QString("gamePageButton"), QString("walkChoice"), QString("runChoice"), QString("automaticChoice")})
+            if (!require(name, "FlatTextButton")) return false;
+        return true;
+    }
     if (selectedPage == "dialog" || selectedPage == "choose" || selectedPage == "message" || selectedPage == "timer")
     {
         if (selectedPage == "dialog" && (!require("label", "TalkLabel") || !require("head1", "ImageContainer")
@@ -4129,9 +4141,9 @@ void MenuEditorWindow::updatePreview()
     }
     bagGridAction->setEnabled(canEditPage() && isGoodsMenu());
     saveLoadContextAction->setVisible(selectedPage == "saveload");
-    optionViewAction->setVisible(selectedPage == "option");
-    optionControllerAction->setVisible(selectedPage == "option");
-    const auto optionValues = selectedPage == "option" ? optionDefaultProperties(optionControllerPreview->isChecked()) : QMap<QString, ComponentIniProperties>();
+    optionViewAction->setVisible((selectedPage == "option" || isMoreSettingsMenu()) && !hasMoreSettingsEntry());
+    optionControllerAction->setVisible(selectedPage == "option" || isMoreSettingsMenu());
+    const auto optionValues = (selectedPage == "option" || isMoreSettingsMenu()) ? optionDefaultProperties(optionControllerPreview->isChecked()) : QMap<QString, ComponentIniProperties>();
     const bool tooltip = isToolTipMenu();
     const bool titlePage = selectedPage == "title";
     bool paged = false;
@@ -4188,7 +4200,7 @@ void MenuEditorWindow::updatePreview()
     {
         const ComponentIniProperties windowProps = propertiesForResource(currentDefinition.windowFile);
 
-        QRect menuRect(0, 0, windowProps.width, selectedPage == "option" ? optionDefaultHeight : windowProps.height);
+        QRect menuRect(0, 0, windowProps.width, (selectedPage == "option" || isMoreSettingsMenu()) ? optionDefaultHeight : windowProps.height);
         previewCanvas->setMenuRect(menuRect);
 
         const QString background = windowProps.image.isEmpty() ? windowProps.bitmap : windowProps.image;
@@ -4211,7 +4223,7 @@ void MenuEditorWindow::updatePreview()
 
         if (!definition.file.isEmpty())
         {
-            const ComponentIniProperties props = selectedPage == "option" && definition.runtimeDefault
+            const ComponentIniProperties props = isMoreSettingsMenu() || (selectedPage == "option" && definition.runtimeDefault)
                 ? optionValues.value(definition.name) : propertiesForResource(definition.file);
             previewComponent.rect = QRect(props.left, props.top, props.width, props.height);
             setPreviewComponentImages(definition.type, props, previewComponent);

@@ -119,7 +119,7 @@ bool testYycsDialogAlignedChoice()
 {
 	bool ok = true;
 	ChooseMenuLayoutInput input = makeYycsInput(640, 480);
-	input.anchorPanelToPreferredTop = true;
+	input.panelAnchor = ChooseMenuPanelAnchor::PreferredBottom;
 	input.compactDialogAlignedTwoChoice = true;
 	input.message = u8"请选择";
 	input.visibleItems = {
@@ -148,12 +148,102 @@ bool testYycsDialogAlignedChoice()
 	input.message = std::string(200, 'L');
 	const ChooseMenuLayoutOutput longContentLayout = calculateChooseMenuLayout(input);
 	ok = check(longContentLayout.panel.height > input.preferredPanel.height
-		&& !isSameRectangle(longContentLayout.message, { 166, 302, 310, 22 }),
-		"long YYCS choice content falls back to the responsive layout") && ok;
+		&& longContentLayout.panel.bottom() == layout.panel.bottom(),
+		"long YYCS choice content grows upward from the original dialog bottom") && ok;
 	ok = check(longContentLayout.pageItems.size() == 2
 		&& longContentLayout.pageItems[0].rect.height >= 24
 		&& longContentLayout.pageItems[1].rect.height >= 24,
 		"responsive YYCS fallback keeps compact usable option rectangles") && ok;
+
+	input.message = std::string(2400, 'L');
+	const auto overflowingLayout = calculateChooseMenuLayout(input);
+	ok = check(overflowingLayout.contentClipped && overflowingLayout.panel.y >= 10
+		&& overflowingLayout.panel.bottom() == layout.panel.bottom(),
+		"the YYCS dialog bottom stays fixed when content fills the vertical space") && ok;
+	return ok;
+}
+
+bool testXjxqyDialogAlignedChoice()
+{
+	bool ok = true;
+	for (const auto viewport : { std::pair<int, int>{640, 480}, {1100, 500}, {1280, 720} })
+	{
+		ChooseMenuLayoutInput input;
+		input.viewportWidth = viewport.first;
+		input.viewportHeight = viewport.second;
+		input.preferredPanel = { (viewport.first - 560) / 2, viewport.second - 190, 560, 80 };
+		input.preferredMessage = { 50, 14, 456, 18 };
+		input.preferredOption = { 50, 32, 456, 18 };
+		input.messageFontSize = 16;
+		input.optionFontSize = 16;
+		input.rowGap = 0;
+		input.panelAnchor = ChooseMenuPanelAnchor::PreferredBottom;
+		input.compactDialogAlignedTwoChoice = true;
+		input.fitTextInCompactRows = true;
+		input.measureText = [](const std::string& text, int size)
+		{
+			return std::make_pair(static_cast<int>(TextLayout::countUtf8Characters(text)) * size, size + 3);
+		};
+		input.message = u8"请选择游戏的难度：";
+		input.visibleItems = { { 0, u8"普通" }, { 1, u8"困难" } };
+
+		const auto compact = calculateChooseMenuLayout(input);
+		const int textLeft = input.preferredPanel.x + 50;
+		const int textTop = input.preferredPanel.y + 14;
+		ok = check(isSameRectangle(compact.panel, input.preferredPanel),
+			"stock XJXQY two-choice panel matches the original 560x80 dialog") && ok;
+		ok = check(isSameRectangle(compact.message, { textLeft, textTop, 456, 19 })
+			&& compact.pageItems.size() == 2
+			&& isSameRectangle(compact.pageItems[0].rect, { textLeft, textTop + 19, 456, 19 })
+			&& isSameRectangle(compact.pageItems[1].rect, { textLeft, textTop + 38, 456, 19 }),
+			"measured XJXQY text fits the native panel without overlapping click rows") && ok;
+
+		input.visibleItems[0].text += u8"<enter>第二行";
+		const auto wrapped = calculateChooseMenuLayout(input);
+		ok = check(wrapped.panel.height > compact.panel.height
+			&& wrapped.panel.bottom() == compact.panel.bottom()
+			&& wrapped.pageItems.size() == 2 && wrapped.pageItems[0].rect.height >= 40,
+			"wrapped XJXQY choice expands above the same dialog bottom and shows both lines") && ok;
+	}
+	return ok;
+}
+
+bool testQingyuLowerPanelGrowth()
+{
+	ChooseMenuLayoutInput input;
+	input.preferredPanel = {340, 400, 600, 224};
+	input.preferredMessage = {40, 28, 520, 36};
+	input.preferredOption = {40, 80, 520, 40};
+	input.messageFontSize = 18;
+	input.optionFontSize = 20;
+	input.rowGap = 4;
+	input.compactDialogAlignedTwoChoice = true;
+	input.message = u8"请选择游戏的难易：";
+	input.visibleItems = {{0, u8"难"}, {1, u8"易"}};
+	const auto compact = calculateChooseMenuLayout(input);
+	bool ok = check(isSameRectangle(compact.panel, input.preferredPanel)
+		&& compact.pageItems.size() == 2 && compact.pageItems[0].rect.height == 40
+		&& compact.pageItems[1].rect.y - compact.pageItems[0].rect.y == 44,
+		"lower Qingyu two-choice panel keeps its baseline and touch row spacing");
+	for (int index = 2; index < 8; ++index)
+	{
+		input.visibleItems.push_back({index, u8"继续旅程"});
+	}
+	const auto expanded = calculateChooseMenuLayout(input);
+	ok = check(expanded.panel.height > compact.panel.height
+		&& expanded.panel.bottom() == compact.panel.bottom()
+		&& expanded.panel.y < compact.panel.y,
+		"additional Qingyu choices expand upward from the same lower edge") && ok;
+	input.visibleItems.resize(2);
+	for (int index = 0; index < 16; ++index)
+	{
+		input.message += u8"这段说明用于核对文字换行后的选择框高度。";
+	}
+	const auto wrapped = calculateChooseMenuLayout(input);
+	ok = check(wrapped.panel.height > compact.panel.height
+		&& wrapped.panel.bottom() == compact.panel.bottom()
+		&& wrapped.message.height > compact.message.height,
+		"wrapped Qingyu prompt grows upward with the content") && ok;
 	return ok;
 }
 
@@ -364,7 +454,7 @@ bool testMeasuredChoiceLayout()
 		&& checkAllRectanglesWithinViewport(layout, 1280, 720,
 			"measured choice layout keeps controls inside the viewport");
 	input = makeYycsInput(640, 480);
-	input.anchorPanelToPreferredTop = true;
+	input.panelAnchor = ChooseMenuPanelAnchor::PreferredBottom;
 	input.compactDialogAlignedTwoChoice = true;
 	input.message = "A";
 	input.visibleItems = { { 0, "A" }, { 1, "B" } };
@@ -600,6 +690,8 @@ int main()
 	ok = testMeasuredTextLayout() && ok;
 	ok = testMeasuredChoiceLayout() && ok;
 	ok = testYycsDialogAlignedChoice() && ok;
+	ok = testXjxqyDialogAlignedChoice() && ok;
+	ok = testQingyuLowerPanelGrowth() && ok;
 	ok = testYuchenTalentInsets() && ok;
 	ok = testDesktopLayout() && ok;
 	ok = testMobilePaginationAndOriginalIndices() && ok;

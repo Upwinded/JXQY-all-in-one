@@ -30,7 +30,7 @@ surface-instance	rpg.goods	src/Game/GameManager/MenuController.cpp	MenuControlle
 surface-instance	rpg.magic	src/Game/GameManager/MenuController.cpp	MenuController::init	AddUpMenuChild	MagicMenu	magicMenu
 surface-instance	map-thumbnail	src/Game/GameManager/MenuController.cpp	MenuController::init	AddUpMenuChild	MapThumbnailMenu	mapThumbnailMenu
 surface-instance	rpg.memo	src/Game/GameManager/MenuController.cpp	MenuController::init	AddUpMenuChild	MemoMenu	memoMenu
-surface-instance	message	src/Game/GameManager/MenuController.cpp	MenuController::init	AddUpMenuChild	MsgBox	messageBox
+surface-instance	message	src/Game/GameManager/MenuController.cpp	MenuController::init	AddMenuChild	MsgBox	messageBox
 surface-instance	npc-info	src/Game/GameManager/MenuController.cpp	MenuController::init	AddUpMenuChild	NpcInfoPanel	npcInfoPanel
 surface-instance	partner-equipment	src/Game/GameManager/MenuController.cpp	MenuController::init	AddUpMenuChild	PartnerEquipMenu	partnerEquipMenu
 surface-instance	partner-head	src/Game/GameManager/MenuController.cpp	MenuController::init	AddUpMenuChild	PartnerHeadMenu	partnerHeadMenu
@@ -53,6 +53,7 @@ surface-resource	map-thumbnail	src/Game/Menu/MapThumbnailMenu.cpp	MapThumbnailMe
 surface-resource	rpg.memo	src/Game/Menu/MemoMenu.cpp	MemoMenu::init	resource-load	loadMenuDefinition	this:"ini\\\\ui\\\\memo\\\\memo.menu.ini"
 surface-resource	message	src/Game/Menu/MsgBox.cpp	MsgBox::init	resource-load	loadMenuDefinition	this:"ini\\\\ui\\\\message\\\\msgbox.menu.ini"
 surface-resource	option	src/Game/Menu/Option.cpp	Option::init	resource-load	loadMenuDefinition	this:"ini\\\\ui\\\\option\\\\option.menu.ini"
+surface-resource	partner-head	src/Game/Menu/PartnerHeadMenu.cpp	PartnerHeadMenu::init	resource-load	loadMenuDefinition	this:PartnerHeadLayout::MenuFile
 surface-resource	rpg.practice	src/Game/Menu/PracticeMenu.cpp	PracticeMenu::init	resource-load	loadMenuDefinition	this:"ini\\\\ui\\\\xiulian\\\\xiulian.menu.ini"
 surface-resource	mobile.skills	src/Game/Menu/SkillsPanel.cpp	SkillsPanel::init	resource-load	loadMenuDefinition	this:"ini\\\\ui\\\\mobile\\\\skills\\\\skills.menu.ini"
 surface-resource	rpg.state	src/Game/Menu/StateMenu.cpp	StateMenu::init	resource-load	loadMenuDefinition	this:"ini\\\\ui\\\\state\\\\state.menu.ini"

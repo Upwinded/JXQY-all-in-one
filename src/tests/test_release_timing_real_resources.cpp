@@ -1,3 +1,4 @@
+#include "SceneFixtureMembers.h"
 #include "../Game/Data/EffectManager.h"
 #include "../Game/Data/Magic.h"
 #include "../Game/Data/NPC.h"
@@ -188,7 +189,7 @@ bool checkAction(const ResourceManifest& manifest, const _shared_imp& image,
     actor->npcMagic = makeReleaseProbe("release-timing-primary.ini");
     game.player->canFight = game.player->canUseMana = true;
     game.player->info.lifeMax = game.player->info.manaMax = game.player->info.thewMax = 1000;
-    if (!playerActor) game.npcManager->npcList.push_back(actor);
+    if (!playerActor) SceneFixtureMembers::add(*game.npcManager, actor);
 
     const bool practiceBranch = actionCase == ActionCase::SpecialAttack || actionCase == ActionCase::UnlinkedAttack2;
     if (practiceBranch)

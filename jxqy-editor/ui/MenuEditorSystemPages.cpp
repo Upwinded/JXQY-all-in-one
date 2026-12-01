@@ -76,7 +76,7 @@ QSet<QString> MenuEditorWindow::systemPageFields(const QString& owner) const
     if (selectedPage == "option")
     {
         known = (QStringList{"music", "sound", "speed"}.contains(name) && definition->type == "Scrollbar")
-            || (!slider && ((buttons.contains(type) && QStringList{"rtnBtn", "musicCB", "soundCB", "speedCB", "playerAlpha", "shadow", "dyLoad"}.contains(name))
+            || (!slider && ((buttons.contains(type) && QStringList{"rtnBtn", "moreSettingsButton", "musicCB", "soundCB", "speedCB", "playerAlpha", "shadow", "dyLoad"}.contains(name))
                 || (type == "ImageContainer" && QStringList{"playerBg", "shadowBg", "dyLoadBg", "headingFrame"}.contains(name))
                 || (type == "Label" && QStringList{"heading", "musicCaption", "soundCaption", "speedCaption"}.contains(name))));
     }

@@ -49,6 +49,8 @@ endif()
 
 if(WIN32)
     add_compile_definitions(WIN32)
+    set(JXQY_WINDOWS_APPLICATION_MANIFEST
+        "${CMAKE_CURRENT_SOURCE_DIR}/win/long-path.manifest")
 elseif(UNIX AND NOT APPLE)
     add_compile_definitions(__LINUX__)
     add_compile_definitions(LUA_USE_LINUX)
@@ -410,6 +412,7 @@ endif()
 if(WIN32)
     add_executable(${PROJECT_NAME} WIN32
         ${SOURCE_FILES}
+        ${JXQY_WINDOWS_APPLICATION_MANIFEST}
         ${CMAKE_CURRENT_SOURCE_DIR}/win/jxqy-all-in-one/jxqy-all-in-one.rc)
     if(MSVC AND NOT JXQY_ADDRESS_SANITIZER_ENABLED)
         jxqy_use_static_msvc_runtime(${PROJECT_NAME})
@@ -584,6 +587,7 @@ set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME_DEBUG "${PROJECT_NA
 if(WIN32)
     add_executable(jxqy-starter WIN32
         ${CMAKE_CURRENT_SOURCE_DIR}/starter/main.cpp
+        ${JXQY_WINDOWS_APPLICATION_MANIFEST}
         ${CMAKE_CURRENT_SOURCE_DIR}/win/jxqy-starter/jxqy-starter.rc)
     if(MSVC)
         jxqy_use_static_msvc_runtime(jxqy-starter)
@@ -625,6 +629,8 @@ if(WIN32 OR (UNIX AND NOT APPLE))
     target_include_directories(jxqy-program-updater PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/updater)
     if(WIN32)
+        target_sources(jxqy-program-updater PRIVATE
+            ${JXQY_WINDOWS_APPLICATION_MANIFEST})
         if(CMAKE_SIZEOF_VOID_P EQUAL 8)
             set(JXQY_PROGRAM_UPDATER_OUTPUT
                 "${CMAKE_CURRENT_SOURCE_DIR}/bin/updater/win64")
@@ -1121,12 +1127,20 @@ set(JXQY_NPC_TARGETING_RUNTIME_SOURCES ${SOURCE_FILES})
 list(REMOVE_ITEM JXQY_NPC_TARGETING_RUNTIME_SOURCES ${SRC_DIR}/main.cpp)
 
 add_executable(jxqy-npc-targeting-tests
+    ${SRC_DIR}/tests/test_more_settings.cpp
     ${SRC_DIR}/tests/test_gameplay_automation_runtime.cpp
     ${SRC_DIR}/tests/test_npc_targeting.cpp
     ${SRC_DIR}/tests/test_attack_animation_runtime.cpp
     ${SRC_DIR}/tests/test_release_timing_real_resources.cpp
     ${SRC_DIR}/tests/test_projectile_collision_runtime.cpp
     ${SRC_DIR}/tests/test_original_movement_runtime.cpp
+    ${SRC_DIR}/tests/test_movement_spatial_runtime.cpp
+    ${SRC_DIR}/tests/test_map_spatial_index.cpp
+    ${SRC_DIR}/tests/test_movement_spatial_matrix.cpp
+    ${SRC_DIR}/tests/test_spatial_movement_cancellation.cpp
+    ${SRC_DIR}/tests/test_spatial_world_roundtrip.cpp
+    ${SRC_DIR}/tests/test_spatial_readers_runtime.cpp
+    ${SRC_DIR}/tests/test_spatial_entrypoints_runtime.cpp
     ${SRC_DIR}/tests/test_npc_runtime_persistence.cpp
     ${SRC_DIR}/tests/test_effect_runtime_persistence.cpp
     ${SRC_DIR}/tests/test_gamble_menu_runtime.cpp
@@ -1184,6 +1198,18 @@ endif()
 
 add_test(NAME jxqy-npc-targeting-tests COMMAND jxqy-npc-targeting-tests)
 add_test(NAME jxqy-original-movement-runtime-tests COMMAND jxqy-npc-targeting-tests --original-movement)
+add_test(NAME jxqy-movement-spatial-runtime-tests COMMAND jxqy-npc-targeting-tests --movement-spatial)
+add_test(NAME jxqy-map-spatial-index-tests COMMAND jxqy-npc-targeting-tests --map-spatial-index)
+add_test(NAME jxqy-movement-spatial-matrix-tests COMMAND jxqy-npc-targeting-tests --movement-spatial-matrix)
+add_test(NAME jxqy-spatial-movement-cancellation-tests COMMAND jxqy-npc-targeting-tests --spatial-movement-cancellation)
+set_tests_properties(jxqy-movement-spatial-matrix-tests PROPERTIES TIMEOUT 600)
+add_test(NAME jxqy-spatial-world-roundtrip-tests COMMAND jxqy-npc-targeting-tests --spatial-world-roundtrip)
+add_test(NAME jxqy-spatial-readers-runtime-tests COMMAND jxqy-npc-targeting-tests --spatial-readers)
+add_test(NAME jxqy-spatial-entrypoints-runtime-tests COMMAND jxqy-npc-targeting-tests --spatial-entrypoints)
+add_test(NAME jxqy-spatial-original-resources-tests COMMAND jxqy-npc-targeting-tests --spatial-original-resources)
+set_tests_properties(jxqy-spatial-world-roundtrip-tests PROPERTIES TIMEOUT 240)
+add_test(NAME jxqy-npc-attack-range-tests COMMAND jxqy-npc-targeting-tests --npc-attack-range)
+set_tests_properties(jxqy-npc-attack-range-tests PROPERTIES ENVIRONMENT "JXQY_TEST_RANDOM_SEED=20261109")
 if(WIN32)
     add_test(NAME jxqy-gameplay-automation-runtime-tests COMMAND jxqy-npc-targeting-tests --gameplay-automation)
     set_tests_properties(jxqy-gameplay-automation-runtime-tests PROPERTIES TIMEOUT 60)
@@ -1191,6 +1217,7 @@ endif()
 add_test(NAME jxqy-npc-runtime-persistence-tests COMMAND jxqy-npc-targeting-tests --npc-persistence)
 add_test(NAME jxqy-effect-runtime-persistence-tests COMMAND jxqy-npc-targeting-tests --effect-persistence)
 add_test(NAME jxqy-gamble-menu-runtime-tests COMMAND jxqy-npc-targeting-tests --gamble-menu)
+add_test(NAME jxqy-gamble-menu-rendering-tests COMMAND jxqy-npc-targeting-tests --gamble-menu-rendering)
 add_test(NAME jxqy-magic-derived-runtime-tests COMMAND jxqy-npc-targeting-tests --magic-derived)
 add_test(NAME jxqy-magic-experience-tests COMMAND jxqy-npc-targeting-tests --magic-experience)
 add_test(NAME jxqy-skill-tree-runtime-tests COMMAND jxqy-npc-targeting-tests --skill-tree)
@@ -1202,6 +1229,26 @@ add_test(NAME jxqy-object-animation-runtime-tests COMMAND jxqy-npc-targeting-tes
 add_test(NAME jxqy-media-runtime-tests COMMAND jxqy-npc-targeting-tests --media-runtime)
 add_test(NAME jxqy-font-selection-tests COMMAND jxqy-npc-targeting-tests --font-selection)
 add_test(NAME jxqy-core-lifecycle-tests COMMAND jxqy-npc-targeting-tests --core-lifecycle)
+if(WIN32 AND NOT JXQY_FORCE_MOBILE_UI)
+    add_test(NAME jxqy-desktop-display-settings-tests
+        COMMAND jxqy-npc-targeting-tests --desktop-display-settings)
+    set_tests_properties(jxqy-desktop-display-settings-tests PROPERTIES
+        ENVIRONMENT "SDL_VIDEO_DRIVER=windows"
+        LABELS "desktop-window"
+        TIMEOUT 60)
+    add_test(NAME jxqy-map-thumbnail-rendering-tests
+        COMMAND jxqy-npc-targeting-tests --core-lifecycle)
+    set_tests_properties(jxqy-map-thumbnail-rendering-tests PROPERTIES
+        ENVIRONMENT "SDL_VIDEO_DRIVER=windows;JXQY_CORE_TEST_FILTER=runMapThumbnailLoadingTests;JXQY_MAP_THUMBNAIL_RENDERER=direct3d11"
+        LABELS "desktop-rendering"
+        TIMEOUT 60)
+    add_test(NAME jxqy-map-thumbnail-software-rendering-tests
+        COMMAND jxqy-npc-targeting-tests --core-lifecycle)
+    set_tests_properties(jxqy-map-thumbnail-software-rendering-tests PROPERTIES
+        ENVIRONMENT "JXQY_CORE_TEST_FILTER=runMapThumbnailLoadingTests"
+        LABELS "desktop-rendering"
+        TIMEOUT 60)
+endif()
 add_test(NAME jxqy-script-movement-tests COMMAND jxqy-npc-targeting-tests --script-movement)
 set_tests_properties(jxqy-core-lifecycle-tests PROPERTIES TIMEOUT 600)
 add_test(NAME jxqy-current-mod-compatibility-tests COMMAND jxqy-npc-targeting-tests --current-mod-compatibility)
@@ -1234,6 +1281,8 @@ add_test(NAME jxqy-moonlight-trap-route-tests COMMAND jxqy-npc-targeting-tests -
 set_tests_properties(jxqy-moonlight-trap-route-tests PROPERTIES TIMEOUT 180)
 add_test(NAME jxqy-moonlight-departure-tests COMMAND jxqy-npc-targeting-tests --moonlight-departure)
 set_tests_properties(jxqy-moonlight-departure-tests PROPERTIES TIMEOUT 90)
+add_test(NAME jxqy-moonlight-cliff-tests COMMAND jxqy-npc-targeting-tests --moonlight-cliff)
+set_tests_properties(jxqy-moonlight-cliff-tests PROPERTIES TIMEOUT 90)
 add_test(NAME jxqy-new-sword-boat-route-tests COMMAND jxqy-npc-targeting-tests --new-sword-boat-routes)
 set_tests_properties(jxqy-new-sword-boat-route-tests PROPERTIES TIMEOUT 180)
 add_test(NAME jxqy-new-sword-yang-ying-route-tests COMMAND jxqy-npc-targeting-tests --new-sword-yang-ying-routes)
@@ -1283,6 +1332,24 @@ add_test(NAME jxqy-gamepad-world-runtime-tests
 	COMMAND jxqy-npc-targeting-tests --gamepad-world-runtime)
 add_test(NAME jxqy-gamepad-essential-ui-tests
 	COMMAND jxqy-npc-targeting-tests --gamepad-essential-ui)
+add_test(NAME jxqy-more-settings-tests
+	COMMAND jxqy-npc-targeting-tests --more-settings)
+set_tests_properties(jxqy-more-settings-tests PROPERTIES
+	WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120 LABELS "ui;settings")
+add_test(NAME jxqy-title-resource-return-tests
+	COMMAND jxqy-npc-targeting-tests --title-resource-return)
+add_test(NAME jxqy-title-resource-return-single-tests
+	COMMAND jxqy-npc-targeting-tests --title-resource-return-single)
+add_test(NAME jxqy-title-resource-return-list-exit-tests
+	COMMAND jxqy-npc-targeting-tests --title-resource-return-list-exit)
+add_test(NAME jxqy-title-resource-return-startup-tests
+	COMMAND jxqy-npc-targeting-tests --title-resource-return-startup)
+add_test(NAME jxqy-title-resource-return-window-close-tests
+	COMMAND jxqy-npc-targeting-tests --title-resource-return-window-close)
+set_tests_properties(jxqy-title-resource-return-tests jxqy-title-resource-return-single-tests
+	jxqy-title-resource-return-list-exit-tests jxqy-title-resource-return-startup-tests
+	jxqy-title-resource-return-window-close-tests
+	PROPERTIES TIMEOUT 60 LABELS "ui;navigation")
 add_test(NAME jxqy-gamepad-rpg-menu-action-tests
 	COMMAND jxqy-npc-targeting-tests --gamepad-rpg-menu-actions)
 add_test(NAME jxqy-menu-mouse-wheel-tests
@@ -1455,6 +1522,7 @@ add_test(NAME jxqy-dice-gamble-state-tests COMMAND jxqy-dice-gamble-state-tests)
 
 add_executable(jxqy-mobile-touch-interaction-tests
     ${SRC_DIR}/tests/test_mobile_touch_interaction.cpp
+    ${SRC_DIR}/Game/Menu/TouchLayout.cpp
 )
 
 add_test(NAME jxqy-mobile-touch-interaction-tests COMMAND jxqy-mobile-touch-interaction-tests)
@@ -1682,6 +1750,70 @@ elseif(UNIX AND NOT APPLE)
 endif()
 
 add_test(NAME jxqy-game-feature-profile-tests COMMAND jxqy-game-feature-profile-tests)
+
+# Keep the spatial migration's related tests discoverable in desktop/mobile builds.
+set(JXQY_SPATIAL_TESTS
+    jxqy-platform-project-source-contracts
+    jxqy-npc-targeting-tests
+    jxqy-original-movement-runtime-tests
+    jxqy-movement-spatial-runtime-tests
+    jxqy-map-spatial-index-tests
+    jxqy-movement-spatial-matrix-tests
+    jxqy-spatial-movement-cancellation-tests
+    jxqy-spatial-world-roundtrip-tests
+    jxqy-spatial-readers-runtime-tests
+    jxqy-spatial-entrypoints-runtime-tests
+    jxqy-spatial-original-resources-tests
+    jxqy-npc-action-bounce-tests
+    jxqy-npc-action-death-tests
+    jxqy-npc-action-shadow-selection-tests
+    jxqy-npc-action-magic-timing-tests
+    jxqy-npc-attack-range-tests
+    jxqy-gameplay-automation-runtime-tests
+    jxqy-npc-runtime-persistence-tests
+    jxqy-effect-runtime-persistence-tests
+    jxqy-gamble-menu-rendering-tests
+    jxqy-magic-derived-runtime-tests
+    jxqy-core-lifecycle-tests
+    jxqy-script-movement-tests
+    jxqy-qingyu-ui-interaction-tests
+    jxqy-moonlight-departure-tests
+    jxqy-moonlight-cliff-tests
+    jxqy-character-caster-save-tests
+    jxqy-ui-focus-tests
+    jxqy-map-thumbnail-controller-tests
+    jxqy-partner-mechanics-tests
+    jxqy-world-interaction-tests
+    jxqy-gamepad-world-runtime-tests
+    jxqy-gamepad-essential-ui-tests
+    jxqy-gamepad-rpg-menu-action-tests
+    jxqy-menu-mouse-wheel-tests
+    jxqy-script-engine-runtime-tests
+    jxqy-editor-run-scene-runtime-tests
+    jxqy-map-v3-runtime-tests
+    jxqy-magic-transport-tests
+    jxqy-magic-control-tests
+    jxqy-time-stop-update-gate-tests
+    jxqy-game-feature-profile-tests
+    jxqy-mobile-external-input-runtime-tests
+)
+foreach(JXQY_SPATIAL_TEST IN LISTS JXQY_SPATIAL_TESTS)
+    if(TEST ${JXQY_SPATIAL_TEST})
+        set_property(TEST ${JXQY_SPATIAL_TEST} APPEND PROPERTY LABELS movement spatial)
+        set_tests_properties(${JXQY_SPATIAL_TEST} PROPERTIES RUN_SERIAL TRUE)
+    endif()
+endforeach()
+set_property(TEST
+    jxqy-map-spatial-index-tests jxqy-movement-spatial-matrix-tests
+    jxqy-spatial-movement-cancellation-tests
+    jxqy-movement-spatial-runtime-tests jxqy-spatial-world-roundtrip-tests
+    jxqy-spatial-readers-runtime-tests jxqy-spatial-entrypoints-runtime-tests
+    APPEND PROPERTY LABELS spatial-fast)
+set_property(TEST jxqy-spatial-original-resources-tests APPEND PROPERTY LABELS spatial-resources)
+if(JXQY_FORCE_MOBILE_UI)
+    set_property(TEST jxqy-mobile-external-input-runtime-tests jxqy-spatial-entrypoints-runtime-tests
+        jxqy-gamepad-world-runtime-tests APPEND PROPERTY LABELS spatial-mobile)
+endif()
 
 add_executable(jxqy-magic-region-file-tests
     ${SRC_DIR}/tests/test_magic_region_file.cpp

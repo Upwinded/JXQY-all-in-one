@@ -1,4 +1,5 @@
 #include "DesktopProgramUpdater.h"
+#include "../src/Update/NativeFileSystemPath.h"
 
 #include <array>
 #include <system_error>
@@ -13,6 +14,7 @@
 
 namespace
 {
+using OnlineUpdate::fileSystemPathForIo;
 bool isAllowedTarget(const std::string& target)
 {
 	return target == "win32" || target == "win64" || target == "linux";
@@ -22,14 +24,14 @@ bool isSafeDirectory(const std::filesystem::path& path)
 {
 	std::error_code error;
 	const std::filesystem::file_status status =
-		std::filesystem::symlink_status(path, error);
+		std::filesystem::symlink_status(fileSystemPathForIo(path), error);
 	if (error || !std::filesystem::is_directory(status) ||
 		std::filesystem::is_symlink(status))
 	{
 		return false;
 	}
 #if defined(_WIN32)
-	const DWORD attributes = GetFileAttributesW(path.c_str());
+	const DWORD attributes = GetFileAttributesW(fileSystemPathForIo(path).c_str());
 	return attributes != INVALID_FILE_ATTRIBUTES &&
 		(attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
 #else
@@ -41,14 +43,14 @@ bool isSafeRegularFile(const std::filesystem::path& path)
 {
 	std::error_code error;
 	const std::filesystem::file_status status =
-		std::filesystem::symlink_status(path, error);
+		std::filesystem::symlink_status(fileSystemPathForIo(path), error);
 	if (error || !std::filesystem::is_regular_file(status) ||
 		std::filesystem::is_symlink(status))
 	{
 		return false;
 	}
 #if defined(_WIN32)
-	const DWORD attributes = GetFileAttributesW(path.c_str());
+	const DWORD attributes = GetFileAttributesW(fileSystemPathForIo(path).c_str());
 	return attributes != INVALID_FILE_ATTRIBUTES &&
 		(attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
 #else
@@ -59,7 +61,7 @@ bool isSafeRegularFile(const std::filesystem::path& path)
 bool pathExists(const std::filesystem::path& path, bool& failed)
 {
 	std::error_code error;
-	const bool exists = std::filesystem::exists(path, error);
+	const bool exists = std::filesystem::exists(fileSystemPathForIo(path), error);
 	failed = static_cast<bool>(error);
 	return exists;
 }
@@ -68,7 +70,7 @@ bool removeSafeDirectoryIfPresent(const std::filesystem::path& path)
 {
 	std::error_code error;
 	const std::filesystem::file_status status =
-		std::filesystem::symlink_status(path, error);
+		std::filesystem::symlink_status(fileSystemPathForIo(path), error);
 	if (error == std::errc::no_such_file_or_directory ||
 		(!error && !std::filesystem::exists(status)))
 	{
@@ -78,7 +80,7 @@ bool removeSafeDirectoryIfPresent(const std::filesystem::path& path)
 	{
 		return false;
 	}
-	std::filesystem::remove_all(path, error);
+	std::filesystem::remove_all(fileSystemPathForIo(path), error);
 	return !error;
 }
 }
@@ -98,7 +100,7 @@ DesktopProgramUpdateResult applyDesktopProgramUpdate(
 
 	std::error_code error;
 	const std::filesystem::path releaseRoot =
-		std::filesystem::weakly_canonical(request.releaseRoot, error);
+		std::filesystem::weakly_canonical(fileSystemPathForIo(request.releaseRoot), error);
 	if (error || !releaseRoot.is_absolute() ||
 		!isSafeDirectory(releaseRoot))
 	{
@@ -149,7 +151,7 @@ DesktopProgramUpdateResult applyDesktopProgramUpdate(
 		const std::filesystem::path& destination)
 	{
 		std::error_code renameError;
-		std::filesystem::rename(source, destination, renameError);
+		std::filesystem::rename(fileSystemPathForIo(source), fileSystemPathForIo(destination), renameError);
 #if defined(_WIN32)
 		// Scanners can briefly hold files inside a directory being switched.
 		for (int retry = 0; retry < 20 &&
@@ -159,7 +161,7 @@ DesktopProgramUpdateResult applyDesktopProgramUpdate(
 				renameError.value() == ERROR_LOCK_VIOLATION); ++retry)
 		{
 			Sleep(50);
-			std::filesystem::rename(source, destination, renameError);
+			std::filesystem::rename(fileSystemPathForIo(source), fileSystemPathForIo(destination), renameError);
 		}
 		if (renameError)
 		{
@@ -174,7 +176,7 @@ DesktopProgramUpdateResult applyDesktopProgramUpdate(
 	auto cleanupPreviousRoot = [&previousRoot]()
 	{
 		std::error_code cleanupError;
-		std::filesystem::remove_all(previousRoot, cleanupError);
+		std::filesystem::remove_all(fileSystemPathForIo(previousRoot), cleanupError);
 		return !cleanupError;
 	};
 	struct UpdateComponent
@@ -339,7 +341,7 @@ DesktopProgramUpdateResult applyDesktopProgramUpdate(
 	}
 
 	std::filesystem::create_directories(
-		previousProgramPath.parent_path(), error);
+		fileSystemPathForIo(previousProgramPath.parent_path()), error);
 	if (error || !isSafeDirectory(previousProgramPath.parent_path()))
 	{
 		result.status = DesktopProgramUpdateStatus::SwitchFailed;
@@ -347,7 +349,7 @@ DesktopProgramUpdateResult applyDesktopProgramUpdate(
 		return result;
 	}
 	std::filesystem::create_directories(
-		previousEnginePath.parent_path(), error);
+		fileSystemPathForIo(previousEnginePath.parent_path()), error);
 	if (error || !isSafeDirectory(previousEnginePath.parent_path()))
 	{
 		result.status = DesktopProgramUpdateStatus::SwitchFailed;
@@ -412,21 +414,21 @@ DesktopProgramUpdateResult applyDesktopProgramUpdate(
 		return result;
 	}
 
-	std::filesystem::remove_all(previousRoot, error);
+	std::filesystem::remove_all(fileSystemPathForIo(previousRoot), error);
 	if (error)
 	{
 		result.status = DesktopProgramUpdateStatus::CleanupFailed;
 		result.filesystemPath = previousRoot;
 		return result;
 	}
-	std::filesystem::remove_all(stagingRoot, error);
+	std::filesystem::remove_all(fileSystemPathForIo(stagingRoot), error);
 	if (error)
 	{
 		result.status = DesktopProgramUpdateStatus::CleanupFailed;
 		result.filesystemPath = stagingRoot;
 		return result;
 	}
-	std::filesystem::remove(workspacePath, error);
+	std::filesystem::remove(fileSystemPathForIo(workspacePath), error);
 	if (error)
 	{
 		result.status = DesktopProgramUpdateStatus::CleanupFailed;

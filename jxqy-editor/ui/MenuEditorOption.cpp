@@ -1,5 +1,6 @@
 #include "MenuEditorWindow.h"
 #include "../../src/Game/Menu/OptionLayout.h"
+#include "../../src/Game/Menu/MoreSettingsLayout.h"
 #include "../../src/Types/ComponentTypes.h"
 #include <QCheckBox>
 #include <QComboBox>
@@ -9,6 +10,7 @@
 #include <limits>
 #include <QUuid>
 #include <cmath>
+#include <QSignalBlocker>
 
 namespace
 {
@@ -32,6 +34,7 @@ bool MenuEditorWindow::optionAutomaticSaveAvailable() const
 
 QMap<QString, ComponentIniProperties> MenuEditorWindow::optionDefaultProperties(bool controllerPresent)
 {
+    if (isMoreSettingsMenu()) return moreSettingsDefaultProperties(controllerPresent);
     QMap<QString, ComponentIniProperties> values;
     QMap<QString, const MenuComponentDefinition*> definitions;
     for (const auto& component : currentDefinition.components)
@@ -79,6 +82,11 @@ QMap<QString, ComponentIniProperties> MenuEditorWindow::optionDefaultProperties(
     const QSize viewport = previewModeCombo && previewModeCombo->currentIndex() == 1 ? previewWindowSize() : QSize(1280, 720);
     const QRect panel = previewPanelRectangle(window, viewport);
     Rect reference{panel.x(), panel.y(), panel.width(), panel.height()};
+    if (hasMoreSettingsEntry())
+    {
+        optionDefaultHeight = window.height;
+        return values;
+    }
     const double scaleX = window.width > 0 ? double(qMax(1, reference.w))/window.width : 1;
     const double scaleY = window.height > 0 ? double(qMax(1, reference.h))/window.height : 1;
     const auto global = [&](const ComponentIniProperties& p)
@@ -111,16 +119,32 @@ QMap<QString, ComponentIniProperties> MenuEditorWindow::optionDefaultProperties(
     if (definitions.contains("cheatPanelBackground") && !definitions["cheatPanelBackground"]->optionLayout.isEmpty())
         background = global(values["cheatPanelBackground"]);
     else assign(values["cheatPanelBackground"], {background});
-    for (const auto& entry : OptionLayout::cheat(background))
+    std::map<std::string, OptionLayout::Geometry> configured;
+    for (const auto& component : currentDefinition.components)
+    {
+        if (OptionLayout::find(component.name.toStdString()) && !component.optionLayout.isEmpty())
+        {
+            configured[component.name.toStdString()] = {global(values[component.name])};
+        }
+    }
+    for (const auto& entry : OptionLayout::cheat(background, configured))
     {
         const QString name = QString::fromStdString(entry.first);
-        if (definitions.contains(name) && definitions[name]->optionLayout.isEmpty()) assign(values[name], entry.second);
+        if (!definitions.contains(name)) continue;
+        const Rect previous = global(values[name]);
+        const Rect rectangle = entry.second.rectangle;
+        if (definitions[name]->optionLayout.isEmpty() || previous.x != rectangle.x || previous.y != rectangle.y
+            || previous.w != rectangle.w || previous.h != rectangle.h)
+        {
+            assign(values[name], entry.second);
+        }
     }
     return values;
 }
 
 void MenuEditorWindow::prepareOptionDefaults()
 {
+    if (isMoreSettingsMenu() || hasMoreSettingsEntry()) return;
     if (selectedPage != "option" || !pageResources.valid) return;
     const auto window = propertiesForResource(currentDefinition.windowFile);
     if (window.width <= 16 || window.height <= 16)
@@ -163,6 +187,17 @@ void MenuEditorWindow::prepareOptionDefaults()
 
 void MenuEditorWindow::adjustOptionPreview(const MenuComponentDefinition& definition, PreviewComponent& component)
 {
+    if (isMoreSettingsMenu())
+    {
+        component.visible = component.rawValues.value("moresettingsvisible") != "false";
+        return;
+    }
+    if (hasMoreSettingsEntry()) return;
+    if (definition.name == "moreSettingsButton")
+    {
+        component.visible = false;
+        return;
+    }
     if (selectedPage != "option") return;
     const auto* control = OptionLayout::find(definition.name.toStdString());
     const int view = optionViewCombo->currentIndex();
@@ -177,7 +212,7 @@ void MenuEditorWindow::adjustOptionPreview(const MenuComponentDefinition& defini
     if (view == 2 && definition.name == "cheatResultLabel") component.text = tr("作弊模式当前已开启");
     if (definition.name == "cheatPanelBackground" && (component.imagePath.isEmpty()
         || previewCanvas->loadImageFromGamePath(component.imagePath).isNull())) component.rawValues["optiondefaultbackground"] = "true";
-    if (view == 1 && QStringList{"invincibilityButton","restoreResourcesButton","increaseMagicLevelButton","increasePlayerLevelButton","addMoneyButton"}.contains(definition.name))
+    if (view == 1 && QStringList{"invincibilityButton","runWithoutThewCostButton","restoreResourcesButton","increaseMagicLevelButton","increasePlayerLevelButton","addMoneyButton"}.contains(definition.name))
     {
         component.color = 0xFFAAAAAA;
         component.rawValues["optionunavailable"] = "true";
@@ -185,4 +220,144 @@ void MenuEditorWindow::adjustOptionPreview(const MenuComponentDefinition& defini
         component.rawValues["hoverbackgroundcolor"] = "0xE6322D28";
         component.rawValues["pressedbackgroundcolor"] = "0xE640342A";
     }
+}
+
+bool MenuEditorWindow::isMoreSettingsMenu() const
+{
+    QString window = currentDefinition.windowFile;
+    window.replace('\\', '/');
+    return window.contains("/moresettings/");
+}
+
+bool MenuEditorWindow::hasMoreSettingsEntry() const
+{
+    for (const auto& component : currentDefinition.components)
+        if (component.name == "moreSettingsButton")
+            return pageResources.hasComponentData(pageResources.resource("moresettings", selectedTheme));
+    return false;
+}
+
+QMap<QString, ComponentIniProperties> MenuEditorWindow::moreSettingsDefaultProperties(bool controllerPresent)
+{
+    QMap<QString, ComponentIniProperties> values;
+    for (const auto& component : currentDefinition.components) values[component.name] = propertiesForResource(component.file);
+    const auto window = propertiesForResource(currentDefinition.windowFile);
+    const QSize viewport = previewModeCombo && previewModeCombo->currentIndex() == 1 ? previewWindowSize() : QSize(1280, 720);
+    const QRect panel = previewPanelRectangle(window, viewport);
+    const Rect reference{panel.x(), panel.y(), panel.width(), panel.height()};
+    const auto layout = MoreSettingsLayout::page(reference);
+    optionDefaultHeight = window.height;
+    const auto available = [&](const MoreSettingsLayout::Row& row)
+    {
+        const QString name = row.name;
+        if (name == "touchControlsButton") return controllerPresent;
+        if (name == "automaticSaveButton") return optionAutomaticSaveAvailable();
+        if (name == "themeButton") return pageResources.qingyu("qingyu");
+        return true;
+    };
+    const QPoint previous = optionViewCombo->currentData().toPoint();
+    {
+        const QSignalBlocker blocker(optionViewCombo);
+        optionViewCombo->clear();
+        const QStringList names{tr("声音画面"), tr("操作体验"), tr("游戏设置")};
+        for (int page = 0; page < 3; ++page)
+        {
+            int count = 0;
+            for (const auto& row : MoreSettingsLayout::rows()) if (row.page == page && available(row)) ++count;
+            for (int offset = 0; offset < qMax(1, count); offset += layout.capacity)
+            {
+                const QString name = count <= layout.capacity ? names[page]
+                    : names[page] + tr(" · %1").arg(offset / layout.capacity + 1);
+                optionViewCombo->addItem(name, QPoint(page, offset));
+            }
+        }
+        const int selected = optionViewCombo->findData(previous);
+        optionViewCombo->setCurrentIndex(selected < 0 ? 0 : selected);
+    }
+    const QPoint selection = optionViewCombo->currentData().toPoint();
+    const double scaleX = double(qMax(1, panel.width())) / qMax(1, window.width);
+    const double scaleY = double(qMax(1, panel.height())) / qMax(1, window.height);
+    const auto geometry = [&](const QString& name, const Rect& rectangle, bool visible = true)
+    {
+        auto& value = values[name];
+        value.left = int(std::lround((rectangle.x - reference.x) / scaleX));
+        value.top = int(std::lround((rectangle.y - reference.y) / scaleY));
+        value.width = int(std::lround(rectangle.w / scaleX));
+        value.height = int(std::lround(rectangle.h / scaleY));
+        value.font = layout.font;
+        value.fontSet = true;
+        value.rawValues["moresettingsvisible"] = visible ? "true" : "false";
+    };
+    geometry("heading", layout.heading);
+    values["heading"].text = tr("更多设置");
+    values["heading"].font = 22;
+    values["heading"].rawValues["centertext"] = "true";
+
+    geometry("headingFrame", {reference.x + (reference.w - 180) / 2, reference.y + 5, 180, 42});
+    geometry("settingsHelp", layout.help);
+    values["settingsHelp"].font = 14;
+    values["settingsHelp"].text = selection.x() == 1 ? tr("手指点按时，体力够跑完整路线才跑。")
+        : selection.x() == 0 ? tr("界面主题在重新进入游戏后生效。") : tr("作弊设置仅本次运行有效。其他设置自动保存。");
+    geometry("rtnBtn", layout.back);
+    values["rtnBtn"].text = tr("返回");
+    const QStringList tabs{"soundPageButton", "controlPageButton", "gamePageButton"};
+    const QStringList labels{tr("声音画面"), tr("操作体验"), tr("游戏设置")};
+    for (int index = 0; index < 3; ++index)
+    {
+        geometry(tabs[index], layout.tabs[index]);
+        values[tabs[index]].text = labels[index];
+        if (index == selection.x()) values[tabs[index]].rawValues["backgroundcolor"] = values[tabs[index]].rawValues.value("pressedbackgroundcolor");
+    }
+    int index = 0, drawn = 0;
+    for (const auto& row : MoreSettingsLayout::rows())
+    {
+        const QString name = row.name;
+        bool visible = row.page == selection.x() && available(row);
+        if (visible)
+        {
+            const int current = index++;
+            visible = current >= selection.y() && current < selection.y() + layout.capacity;
+        }
+        const auto positions = MoreSettingsLayout::row(layout, visible ? drawn++ : 0, row.kind);
+        geometry(name + "Caption", positions.caption, visible);
+        values[name + "Caption"].text = QString::fromUtf8(row.caption);
+        geometry(name, positions.value, visible);
+        if (*row.auxiliary) geometry(row.auxiliary, positions.auxiliary, visible);
+        if (row.kind == MoreSettingsLayout::Kind::Movement)
+        {
+            const QStringList choices{"walkChoice", "runChoice", "automaticChoice"};
+            const QStringList names{tr("默认走"), tr("默认跑"), tr("按体力")};
+            for (int choice = 0; choice < 3; ++choice)
+            {
+                geometry(choices[choice], positions.choices[choice], visible);
+                values[choices[choice]].text = names[choice];
+                if (choice == 2) values[choices[choice]].rawValues["backgroundcolor"] = values[choices[choice]].rawValues.value("pressedbackgroundcolor");
+            }
+        }
+    }
+    geometry("previousSettingsButton", layout.previous, index > layout.capacity);
+    geometry("nextSettingsButton", layout.next, index > layout.capacity);
+    values["previousSettingsButton"].text = tr("上一页");
+    values["nextSettingsButton"].text = tr("下一页");
+    for (const QString name : {QString("alphaOption"), QString("combatStanceButton"), QString("loadingOption")}) values[name].text = tr("开");
+    values["automaticSaveButton"].text = tr("关");
+    values["touchControlsButton"].text = tr("开");
+    values["hideNpcQuickSelectDigitsButton"].text = tr("保留");
+    values["ignoreRunDisabledButton"].text = tr("关");
+    values["ignoreJumpDisabledButton"].text = tr("关（不建议开启）");
+    if (values["ignoreJumpDisabledButton"].rawValues.value("moresettingsvisible") == "true")
+    {
+        values["settingsHelp"].text = tr("忽略禁跳可能影响剧情，不建议开启。");
+    }
+    values["ignoreRunDisabledButton"].text = tr("关");
+    values["ignoreJumpDisabledButton"].text = tr("关（不建议开启）");
+    if (values.value("ignoreJumpDisabledButton").rawValues.value("visible") != "0"
+        && selection.x() == 1)
+        values["settingsHelp"].text = tr("忽略禁跳可能影响剧情，不建议开启。");
+    values["themeButton"].text = effectiveQingyuTheme() ? tr("青玉") : tr("原版");
+    values["experienceMultiplierButton"].text = tr("2 倍");
+    values["cheatSettingsButton"].text = tr("进入设置");
+    values["musicMuteButton"].text = values["soundMuteButton"].text = tr("静音");
+    values["speedResetButton"].text = tr("默认");
+    return values;
 }

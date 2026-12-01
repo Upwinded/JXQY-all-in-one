@@ -672,6 +672,9 @@
   </context>
 <context>
     <name>ResourceProfileEditorWindow</name>
+    <message><source>继承内容依赖或使用游戏类型默认值</source><translation>继承内容依赖或使用游戏类型默认值</translation></message>
+    <message><source>等级差（月影传说原版）</source><translation>等级差（月影传说原版）</translation></message>
+    <message><source>等级差（新剑侠情缘原版）</source><translation>等级差（新剑侠情缘原版）</translation></message>
     <message>
         <source>忽略禁止跑步</source>
         <translation>忽略禁止跑步</translation>

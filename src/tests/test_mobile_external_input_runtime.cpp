@@ -1,3 +1,4 @@
+#include "SceneFixtureMembers.h"
 #include "../Component/Joystick.h"
 #include "../Component/RoundButton.h"
 #include "../Component/TextButton.h"
@@ -28,6 +29,7 @@
 #include <exception>
 #include <filesystem>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <string>
@@ -65,6 +67,17 @@ public:
 		engineBase->width = width;
 		engineBase->height = height;
 		engineBase->rect = { 0, 0, width, height };
+	}
+
+	static void resizeTouchViewport(GameManager& gameManager, int width, int height)
+	{
+		configureHeadlessTouchViewport(width, height);
+		gameManager.resizeAll(width, height);
+	}
+
+	static SDL_Renderer* exchangeRenderer(SDL_Renderer* renderer)
+	{
+		return Engine::renderer.exchange(renderer);
 	}
 
 	static void dispatchElementEvents(Element& root)
@@ -847,7 +860,7 @@ bool testGlobalTouchControlsInputFlow(
 	ok = pressKeyboardToggleShortcut(
 		inputManager, "in-event keyboard hide") && ok;
 	ok = dispatchGlobalToggle(
-		gameManager, inputManager, false, "已隐藏触控操作区",
+		gameManager, inputManager, false, "已隐藏虚拟按键",
 		"in-event keyboard hide") && ok;
 	ok = checkTouchControlsStateAfterToggle(
 		gameManager, panels, false, controllerVisible, controllerActivated,
@@ -863,7 +876,7 @@ bool testGlobalTouchControlsInputFlow(
 	ok = pressKeyboardToggleShortcut(
 		inputManager, "canInput keyboard restore") && ok;
 	ok = dispatchGlobalToggle(
-		gameManager, inputManager, true, "已显示触控操作区",
+		gameManager, inputManager, true, "已显示虚拟按键",
 		"canInput keyboard restore") && ok;
 	ok = checkTouchControlsStateAfterToggle(
 		gameManager, panels, true, controllerVisible, controllerActivated,
@@ -875,6 +888,7 @@ bool testGlobalTouchControlsInputFlow(
 
 	const std::size_t gamepadCountBeforeAttach =
 		inputManager.registeredGamepadCount();
+	const std::string noticeBeforeAttach = fixture.systemNotice->currentMessage;
 	VirtualGamepadTest::VirtualGamepad gamepad(
 		"JXQY Global Touch Controls Pad");
 	runPhysicalInputFrameAtCurrentTime(inputManager);
@@ -884,9 +898,8 @@ bool testGlobalTouchControlsInputFlow(
 		"global touch fixture did not register its virtual gamepad") && ok;
 	ok = check(gameManager.controller->areTouchControlsVisible(),
 		"gamepad connection automatically hid touch controls") && ok;
-	ok = check(fixture.systemNotice->currentMessage
-		== "系统：检测到手柄；触控操作区保持显示，可长按 Back+Start 切换",
-		"gamepad connection notice did not describe the manual toggle") && ok;
+	ok = check(fixture.systemNotice->currentMessage == noticeBeforeAttach,
+		"connecting a gamepad overwrote the current system notice") && ok;
 	ok = checkStrictlyHeadless("after global touch gamepad connection") && ok;
 	// A second neutral frame makes the claim gate explicit before Back claims it.
 	runPhysicalInputFrameAtCurrentTime(inputManager);
@@ -954,7 +967,7 @@ bool testGlobalTouchControlsInputFlow(
 	ok = checkGamepadTogglePulse(
 		inputManager, gamepad.id(), "blocking-menu Back then Start hide") && ok;
 	ok = dispatchGlobalToggle(
-		gameManager, inputManager, false, "已隐藏触控操作区",
+		gameManager, inputManager, false, "已隐藏虚拟按键",
 		"blocking-menu Back then Start hide") && ok;
 	ok = checkTouchControlsStateAfterToggle(
 		gameManager, panels, false, controllerVisible, controllerActivated,
@@ -989,7 +1002,7 @@ bool testGlobalTouchControlsInputFlow(
 	ok = checkGamepadTogglePulse(
 		inputManager, gamepad.id(), "paused Start then Back restore") && ok;
 	ok = dispatchGlobalToggle(
-		gameManager, inputManager, true, "已显示触控操作区",
+		gameManager, inputManager, true, "已显示虚拟按键",
 		"paused Start then Back restore") && ok;
 	ok = checkTouchControlsStateAfterToggle(
 		gameManager, panels, true, controllerVisible, controllerActivated,
@@ -1018,6 +1031,7 @@ bool testGlobalTouchControlsInputFlow(
 bool testPartnerEquipmentCancelsHeldTouchControls(int relation)
 {
 	GameManager gameManager;
+	gameManager.global.feature.partnerCharacterSystem = true;
 	MobilePanelFixture panels = attachMobilePanels(gameManager);
 	gameManager.global.data.canInput = true;
 	gameManager.menu->init();
@@ -1213,8 +1227,7 @@ void prepareWalkableMobileWorld(GameManager& gameManager)
 	gameManager.map->data->head.height = mapHeight;
 	gameManager.map->data->tile.assign(
 		mapHeight, std::vector<MapTile>(mapWidth));
-	gameManager.map->dataMap.tile.assign(
-		mapHeight, std::vector<DataTile>(mapWidth));
+	gameManager.map->createDataMap();
 	gameManager.player->setPosition({ 4, 4 });
 	gameManager.player->direction = 6;
 	gameManager.player->canRun = true;
@@ -1228,7 +1241,7 @@ bool testVirtualAttackWithoutTargetQueuesFacingAttack(
 	MobilePanelFixture& panels)
 {
 	prepareWalkableMobileWorld(gameManager);
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	gameManager.npcManager->clickIndex = -1;
 	gameManager.player->direction = 2;
 	const Point playerPosition = gameManager.player->getPosition();
@@ -1252,6 +1265,229 @@ bool testVirtualAttackWithoutTargetQueuesFacingAttack(
 			&& gameManager.player->getPosition().y == playerPosition.y,
 		"virtual attack without a hostile target queued forward movement"
 		" instead of a facing attack");
+}
+
+class FastSelectLabelProbe : public TextButton
+{
+public:
+	const std::string& text() const { return label.getStr(); }
+};
+
+bool testCombatEnemyButtons(GameManager& game, MobilePanelFixture& panels)
+{
+	prepareWalkableMobileWorld(game);
+	const bool previousButtons = Config::showEnemyButtonsInCombat;
+	const bool previousStance = Config::showCombatStance;
+	const bool previousNameDigits = Config::hideNpcQuickSelectDigits;
+	Config::showEnemyButtonsInCombat = false;
+	Config::showCombatStance = false;
+	Config::hideNpcQuickSelectDigits = false;
+	std::shared_ptr<TextButton> originalButtons[FASTBTN_COUNT];
+	std::shared_ptr<FastSelectLabelProbe> labelProbes[FASTBTN_COUNT];
+	for (int index = 0; index < FASTBTN_COUNT; ++index)
+	{
+		originalButtons[index] = panels.skillsPanel->fastBtn[index];
+		labelProbes[index] = std::make_shared<FastSelectLabelProbe>();
+		panels.skillsPanel->fastBtn[index] = labelProbes[index];
+	}
+	const auto addNpc = [&](Point position, int kind, int relation)
+	{
+		auto npc = std::make_shared<NPC>();
+		npc->kind = kind;
+		npc->relation = relation;
+		npc->setPosition(position);
+		SceneFixtureMembers::add(*game.npcManager, npc);
+		return npc;
+	};
+	for (const Point position : {Point{3, 4}, Point{5, 4}, Point{4, 2}, Point{4, 6}})
+	{
+		auto enemy = addNpc(position, nkBattle, nrHostile);
+		enemy->deathScript = "defeated.lua";
+	}
+	auto villager = addNpc({2, 4}, nkNormal, nrFriendly);
+	villager->npcName = u8"村民12三４";
+	villager->scriptFile = "talk.lua";
+	auto guard = addNpc({6, 4}, nkBattle, nrHostile);
+	guard->npcName = "0042";
+	guard->scriptFileRight = "guard-talk.lua";
+	auto chest = std::make_shared<Object>();
+	chest->objName = u8"宝箱2";
+	chest->position = {4, 8};
+	chest->scriptFile = "open.lua";
+	game.objectManager->objectList = {chest};
+	const auto& list = game.fastSelectingList;
+	const auto countAttacks = [&]()
+	{
+		return std::count_if(list.begin(), list.end(), [](const NextAction& entry) { return entry.destKind == ndAttack; });
+	};
+	game.player->fightState.set(false);
+	game.controller->onEvent();
+	bool ok = check(countAttacks() == FASTBTN_COUNT, "outside combat the four nearer enemies occupy the quick buttons");
+
+	const auto dispatch = [&](int slot, unsigned int result)
+	{
+		MobileExternalInputRuntimeTestAccess::dispatchSkillButtonResult(
+			*panels.skillsPanel, panels.skillsPanel->fastBtn[slot], result);
+	};
+	dispatch(0, erMouseLDown);
+	game.player->fightState.set(true);
+	game.controller->onEvent();
+	ok = check(list.size() == 3 && countAttacks() == 0 && !panels.skillsPanel->fastBtn[3]->visible,
+		"combat frees slots for farther interactive targets before the four-button limit") && ok;
+	dispatch(0, erClick);
+	ok = check(!game.player->nextAction, "entering combat cancels a hidden enemy press without using the rebound button") && ok;
+	const auto labelFor = [&](const std::shared_ptr<GameElement>& target)
+	{
+		const auto found = std::find_if(list.begin(), list.end(),
+			[&](const NextAction& entry) { return entry.destGE.lock() == target; });
+		return found != list.end() ? labelProbes[found - list.begin()]->text() : std::string();
+	};
+	ok = check(labelFor(villager) == u8"村民12三４" && labelFor(guard) == "0042" && labelFor(chest) == u8"宝箱2",
+		"the disabled preference keeps all quick-select names") && ok;
+	Config::hideNpcQuickSelectDigits = true;
+	game.controller->onEvent();
+	ok = check(labelFor(villager) == u8"村民三" && labelFor(guard) == "NPC" && labelFor(chest) == u8"宝箱2"
+		&& villager->npcName == u8"村民12三４" && guard->npcName == "0042",
+		"quick-select labels omit decimal digits, preserve Chinese numerals and keep their original targets") && ok;
+	const auto clickTarget = [&](const std::shared_ptr<GameElement>& target, NextDest kind, bool rightScript)
+	{
+		const auto found = std::find_if(list.begin(), list.end(),
+			[&](const NextAction& entry) { return entry.destGE.lock() == target; });
+		if (found == list.end())
+			return false;
+		const int slot = static_cast<int>(found - list.begin());
+		game.player->nextAction = nullptr;
+		dispatch(slot, erMouseLDown);
+		dispatch(slot, erClick);
+		const auto& action = game.player->nextAction;
+		return panels.skillsPanel->fastBtn[slot]->visible && action && action->destGE.lock() == target
+			&& action->destKind == kind && action->useRightScript == rightScript;
+	};
+	ok = check(clickTarget(villager, ndTalk, false) && clickTarget(guard, ndTalk, true)
+		&& clickTarget(chest, ndObj, false), "dialogue, hostile right-script dialogue and chests retain their actions with name filtering") && ok;
+	Config::hideNpcQuickSelectDigits = false;
+	game.controller->onEvent();
+	ok = check(labelFor(villager) == u8"村民12三４" && labelFor(guard) == "0042",
+		"turning the preference off refreshes existing buttons") && ok;
+	game.player->nextAction = nullptr;
+	game.npcManager->clickIndex = -1;
+	MobileExternalInputRuntimeTestAccess::dispatchSkillButtonResult(
+		*panels.skillsPanel, panels.skillsPanel->attackBtn, erClick);
+	const auto& attack = game.player->nextAction;
+	ok = check(attack && attack->destKind == ndAttack && attack->destGE.lock() == game.npcManager->npcList.front(),
+		"normal attack still selects the nearest enemy while its shortcut is hidden") && ok;
+	game.npcManager->npcList.front()->scriptFile = "encounter.lua";
+	game.controller->onEvent();
+	ok = check(clickTarget(game.npcManager->npcList.front(), ndAttack, false),
+		"a hostile NPC with a primary script keeps its original quick-button action") && ok;
+	game.npcManager->npcList.front()->scriptFile.clear();
+	villager->scriptFile.clear();
+	guard->scriptFileRight.clear();
+	game.objectManager->objectList.clear();
+	game.controller->onEvent();
+	ok = check(list.empty() && std::none_of(std::begin(panels.skillsPanel->fastBtn), std::end(panels.skillsPanel->fastBtn),
+		[](const auto& button) { return button->visible; }), "all buttons disappear when only combat enemies are nearby") && ok;
+
+	Config::showEnemyButtonsInCombat = true;
+	game.controller->onEvent();
+	ok = check(countAttacks() == FASTBTN_COUNT, "enabling the preference restores the four combat enemy buttons") && ok;
+	Config::showEnemyButtonsInCombat = false;
+	auto effect = std::make_shared<Effect>();
+	game.player->beginControlCharacter(villager, effect);
+	villager->fightState.set(false);
+	game.controller->onEvent();
+	ok = check(countAttacks() > 0, "a controlled character outside combat sees nearby enemies") && ok;
+	villager->fightState.set(true);
+	game.controller->onEvent();
+	ok = check(countAttacks() == 0, "a controlled character in combat hides attack-only enemies") && ok;
+	game.player->endControlCharacter();
+	game.player->fightState.update(10000);
+	game.controller->onEvent();
+	ok = check(countAttacks() == FASTBTN_COUNT, "enemy buttons return when the combat timer expires") && ok;
+	game.player->nextAction = nullptr;
+	SceneFixtureMembers::replace(*game.npcManager, {});
+	game.objectManager->objectList.clear();
+	game.fastSelectingList.clear();
+	Config::showEnemyButtonsInCombat = previousButtons;
+	Config::showCombatStance = previousStance;
+	Config::hideNpcQuickSelectDigits = previousNameDigits;
+	for (int index = 0; index < FASTBTN_COUNT; ++index)
+	{
+		panels.skillsPanel->fastBtn[index] = originalButtons[index];
+	}
+	return ok;
+}
+
+struct TouchArtworkSurface
+{
+	std::shared_ptr<SDL_Surface> surface = make_shared_surface(
+		SDL_CreateSurface(1100, 500, SDL_PIXELFORMAT_ARGB8888));
+	SDL_Renderer* renderer = surface ? SDL_CreateSoftwareRenderer(surface.get()) : nullptr;
+
+	~TouchArtworkSurface()
+	{
+		BaseComponent().tryCleanRes();
+		SDL_DestroyRenderer(renderer);
+	}
+};
+
+bool checkProductionTouchLayoutPreview(GameController& controller, SDL_Renderer* renderer)
+{
+	const auto& attack = controller.skillPanel->attackBtn;
+	if (!check(renderer && attack, "touch layout preview fixture has the actual attack button and software renderer"))
+	{
+		return false;
+	}
+
+	const auto attackIndex = TouchLayout::index(TouchLayout::Control::Attack);
+	TouchLayout::Layout preview;
+	const Rect bounds{ 420, 140, 87, 87 };
+	preview.controls[attackIndex] = bounds;
+	preview.overridden[attackIndex] = true;
+
+	const Rect liveBounds = attack->rect;
+	const bool liveVisible = attack->visible;
+	constexpr EventTouchID previewPointer = 8101;
+	attack->visible = false;
+	attack->touchingDownID = previewPointer;
+
+	auto* previousRenderer = MobileExternalInputRuntimeTestAccess::exchangeRenderer(renderer);
+	Engine::getInstance()->renderClear();
+	const auto painted = controller.drawTouchLayoutPreview(preview);
+	const auto pixels = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
+	MobileExternalInputRuntimeTestAccess::exchangeRenderer(previousRenderer);
+
+	const Rect after = attack->rect;
+	bool ok = check(after.x == liveBounds.x && after.y == liveBounds.y && after.w == liveBounds.w && after.h == liveBounds.h
+		&& !attack->visible && attack->touchingDownID == previewPointer,
+		"drawing the layout preview preserved the runtime attack button rectangle, visibility and press");
+	attack->visible = liveVisible;
+	attack->touchingDownID = TOUCH_UNTOUCHEDID;
+
+	if (!check(painted[attackIndex] && pixels, "touch layout preview painted the game attack button artwork"))
+	{
+		return false;
+	}
+	int opaquePixels = 0;
+	int transparentPixels = 0;
+	int spilledPixels = 0;
+	for (int y = bounds.y - 1; y <= bounds.y + bounds.h; ++y)
+	{
+		for (int x = bounds.x - 1; x <= bounds.x + bounds.w; ++x)
+		{
+			Uint8 alpha = 0;
+			if (!SDL_ReadSurfacePixel(pixels.get(), x, y, nullptr, nullptr, nullptr, &alpha))
+			{
+				return check(false, "touch layout preview pixels were unreadable");
+			}
+			const bool inBounds = x >= bounds.x && x < bounds.x + bounds.w && y >= bounds.y && y < bounds.y + bounds.h;
+			opaquePixels += inBounds && alpha == 255;
+			transparentPixels += inBounds && alpha == 0;
+			spilledPixels += !inBounds && alpha != 0;
+		}
+	}
+	return check(opaquePixels > 0 && transparentPixels > 0 && spilledPixels == 0,
+		"attack artwork painted within the proposed rectangle with opaque detail and transparent corners") && ok;
 }
 
 bool testProductionMobileControlCreationAndDispatch()
@@ -1288,6 +1524,8 @@ bool testProductionMobileControlCreationAndDispatch()
 		"production mobile-controls fixture selected an unexpected resource"
 		" manifest");
 
+	// Keep the renderer alive until the fixture and its cached artwork are destroyed.
+	TouchArtworkSurface previewSurface;
 	GameManager gameManager;
 	gameManager.global.useWav = manifest.useWav;
 	gameManager.global.applyResourceManifestFeatures(manifest);
@@ -1535,6 +1773,94 @@ bool testProductionMobileControlCreationAndDispatch()
 	gameManager.objectManager->objectList.clear();
 	gameManager.player->cancelQueuedInteraction(false);
 	gameManager.player->nextAction = nullptr;
+
+	const auto previousTouchLayout = Config::touchLayout;
+	Config::touchLayout = {};
+	Config::touchLayout.skillCount = 3;
+	Config::touchLayout.medicineCount = 2;
+	MobileExternalInputRuntimeTestAccess::resizeTouchViewport(gameManager, 1100, 500);
+	const auto controller = gameManager.controller;
+	const auto skills = controller->skillPanel;
+	const auto layoutJoystick = controller->joystickPanel->joystick;
+	const auto medicine = skills->medicineBtn[0];
+	ok = check(medicine != nullptr && medicine->visible &&
+		skills->medicineBtn[1]->visible && !skills->medicineBtn[2]->visible &&
+		!skills->skillBtn[3]->visible && !skills->skillBtn[4]->visible &&
+		skills->skillBtn[2]->visible && medicine->rect.x >= 550,
+		"two independently configured medicine buttons replace two hidden skill buttons on the right") && ok;
+	if (medicine != nullptr && medicine->visible)
+	{
+		const int slotIndex = gameManager.goodsManager.bottomIndex(0);
+		auto& slot = gameManager.goodsManager.goodsList[slotIndex];
+		slot.iniFile = "test-drug.ini";
+		slot.number = 3;
+		slot.goods = std::make_shared<Goods>();
+		slot.goods->kind = gkDrug;
+		slot.goods->coldMilliSeconds = 5000;
+		const Point medicineCenter{ medicine->rect.x + medicine->rect.w / 2,
+			medicine->rect.y + medicine->rect.h / 2 };
+		const Point joystickContact{ layoutJoystick->rect.x + layoutJoystick->rect.w / 2,
+			layoutJoystick->rect.y + layoutJoystick->rect.h / 2 };
+		dispatchPointerEdge(gameManager, true, true, joystickPointerID, joystickContact.x, joystickContact.y);
+		const EventTouchID medicineContact = joystickPointerID + 1;
+		dispatchPointerTap(gameManager, true, medicineContact, medicineCenter.x, medicineCenter.y);
+		ok = check(slot.number == 2 && slot.remainColdMilliseconds == 5000 &&
+			layoutJoystick->touchingDownID == joystickPointerID,
+			"medicine consumes once without releasing the independent joystick contact") && ok;
+		dispatchPointerTap(gameManager, true, medicineContact, medicineCenter.x, medicineCenter.y);
+		ok = check(slot.number == 2, "touch medicine observes the slot cooldown") && ok;
+		slot.remainColdMilliseconds = 0;
+		dispatchPointerEdge(gameManager, true, true, medicineContact, medicineCenter.x, medicineCenter.y);
+		slot.goods = std::make_shared<Goods>(*slot.goods);
+		dispatchPointerEdge(gameManager, true, false, medicineContact, medicineCenter.x, medicineCenter.y);
+		ok = check(slot.number == 2, "touch medicine rejects a replaced item") && ok;
+		dispatchPointerEdge(gameManager, true, true, medicineContact, medicineCenter.x, medicineCenter.y);
+		controller->applyTouchLayout();
+		dispatchPointerEdge(gameManager, true, false, medicineContact, medicineCenter.x, medicineCenter.y);
+		dispatchPointerEdge(gameManager, true, false, joystickPointerID, joystickContact.x, joystickContact.y);
+		ok = check(slot.number == 2, "touch layout transition discards the old medicine press") && ok;
+		dispatchPointerTap(gameManager, true, medicineContact, medicineCenter.x, medicineCenter.y);
+		ok = check(slot.number == 1, "a fresh contact uses medicine after the old contact releases") && ok;
+	}
+	Config::touchLayout.skillCount = 5;
+	Config::touchLayout.medicineCount = 3;
+	controller->applyTouchLayout();
+	ok = check(std::all_of(skills->skillBtn, skills->skillBtn + SKILL_PANEL_SKILL_COUNT,
+		[](const auto& button) { return button != nullptr && button->visible; }),
+		"five skill buttons stay reachable with three independent medicine buttons") && ok;
+	for (int index = 0; index < SKILL_PANEL_MEDICINE_COUNT; ++index)
+	{
+		auto& slot = gameManager.goodsManager.goodsList[gameManager.goodsManager.bottomIndex(index)];
+		slot.iniFile = "test-drug-" + std::to_string(index);
+		slot.number = 2;
+		slot.goods = std::make_shared<Goods>();
+		slot.goods->kind = gkDrug;
+		slot.remainColdMilliseconds = 0;
+	}
+	for (int index = 0; index < SKILL_PANEL_MEDICINE_COUNT; ++index)
+	{
+		const auto& button = skills->medicineBtn[index];
+		if (!check(button && button->visible && button->rect.x >= 550,
+			"all three configured medicine buttons are visible on the right"))
+		{
+			ok = false;
+			continue;
+		}
+		const auto& idleImage = button->image[0];
+		const auto& pressedImage = button->image[2];
+		ok = check(idleImage && idleImage->frame.size() == 1 &&
+			pressedImage && pressedImage->frame.size() == 1 && idleImage != pressedImage,
+			"medicine button uses one static frame for each of its idle and pressed states") && ok;
+		const auto slotIndex = gameManager.goodsManager.bottomIndex(index);
+		auto& slot = gameManager.goodsManager.goodsList[slotIndex];
+		ok = check(slot.number == 2, "the previous medicine press did not consume another slot") && ok;
+		dispatchPointerTap(gameManager, true, joystickPointerID + index + 1,
+			button->rect.x + button->rect.w / 2, button->rect.y + button->rect.h / 2);
+		ok = check(slot.number == 1, "medicine buttons consume quick slots one through three in order") && ok;
+	}
+	Config::touchLayout = previousTouchLayout;
+	controller->applyTouchLayout();
+	ok = checkProductionTouchLayoutPreview(*controller, previewSurface.renderer) && ok;
 	return checkStrictlyHeadless(
 		"after production mobile-control creation and event distribution")
 		&& ok;
@@ -2066,7 +2392,7 @@ bool testRecoveryGestureProductionFlow(
 	ok = check(Element::isRawPointerInputBlocked(),
 		"recovery trigger unlocked pointer dispatch before all fingers released") && ok;
 	ok = check(systemNotice->currentMessage
-		== "系统：已通过三指长按恢复触控操作区",
+		== "系统：已通过三指长按恢复虚拟按键",
 		"three-finger recovery notice was incorrect") && ok;
 
 	MobileExternalInputRuntimeTestAccess::pushEngineEvent(
@@ -2279,7 +2605,7 @@ bool testActiveGamepadRemovalPolicy(
 	ok = check(gameManager.controller->areTouchControlsVisible(),
 		"active-gamepad removal did not override a same-frame hide request") && ok;
 	ok = check(MobileExternalInputRuntimeTestAccess::pendingExternalInputMessage(
-		gameManager) == "手柄已断开，已恢复触控操作区",
+		gameManager) == "手柄已断开，已恢复虚拟按键",
 		"real active-gamepad removal did not produce the recovery notice") && ok;
 
 	VirtualGamepadTest::VirtualGamepad resumedUnclaimedGamepad(
@@ -2399,6 +2725,7 @@ bool runMobileExternalInputRuntimeTests()
 					gameManager, panels) && ok;
 				ok = testVirtualAttackWithoutTargetQueuesFacingAttack(
 					gameManager, panels) && ok;
+				ok = testCombatEnemyButtons(gameManager, panels) && ok;
 				ok = testFastInteractionPressBindingAndDisableInput(
 					gameManager, panels) && ok;
 				ok = testDeferredTouchControlsToggleTransaction(

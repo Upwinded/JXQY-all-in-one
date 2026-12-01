@@ -2,6 +2,7 @@
 #include "../Update/ResourceDownloadPreparation.h"
 #include "../Update/ResourceInstallTransaction.h"
 #include "../Update/ArtifactChecksum.h"
+#include "../Update/NativeFileSystemPath.h"
 #include "../Resource/ResourceManifest.h"
 #include "TestTemporaryDirectory.h"
 
@@ -50,7 +51,8 @@ public:
 		if (!root.empty())
 		{
 			std::error_code error;
-			std::filesystem::remove_all(root, error);
+			std::filesystem::remove_all(
+				OnlineUpdate::fileSystemPathForIo(root), error);
 		}
 	}
 
@@ -842,6 +844,36 @@ void testImportedCommonAndIncrementalPackage(const TemporaryTree& tree)
 		"open incremental import copies the base, overlays content, preserves the"
 		" full receipt and replaces unverifiable incremental receipts");
 
+	const std::string incrementalSize =
+		std::to_string(importedIncremental.package.artifactSize);
+	const std::string incrementalCrc32 = importedIncremental.package.artifactCrc32;
+	const auto importedCatalog = OnlineUpdate::parseCatalog(
+		"[Catalog]\nSchemaVersion=1\n"
+		"[Resource.OPEN_INCREMENTAL]\nVersion=2.0\n"
+		"MinimumEngineVersion=1.0.0\nArtifact=base.zip\n"
+		"Size=100\nCrc32=a1b2c3d4\n"
+		"IncrementalArtifact=cumulative.zip\nIncrementalSize=" + incrementalSize +
+		"\nIncrementalCrc32=" + incrementalCrc32 +
+		"\nIncrementalChainCount=1\n"
+		"IncrementalChain1Artifact=cumulative.zip\nIncrementalChain1Size=" + incrementalSize +
+		"\nIncrementalChain1Crc32=" + incrementalCrc32 + "\n");
+	OnlineUpdate::InstalledResourceArtifacts importedReceipts;
+	importedReceipts.fullArtifactCrc32 =
+		materializedManifest.releaseMetadata.installedArtifactCrc32;
+	importedReceipts.incrementalArtifactCrc32 =
+		materializedManifest.releaseMetadata.installedIncrementalArtifactCrc32;
+	importedReceipts.supportsIncrementalUpdate = true;
+	OnlineUpdate::parseIncrementalChainReceipt(
+		materializedManifest.releaseMetadata.installedIncrementalChainCrc32s,
+		importedReceipts.incrementalChainCrc32s);
+	const auto importedPlan = OnlineUpdate::planResourceDownload(
+		importedCatalog.catalog, importedIncremental.package.gameId, "2.0.0",
+		{ { importedIncremental.package.gameId, importedReceipts } });
+	expect(importedCatalog.succeeded() && importedPlan.succeeded() &&
+		importedPlan.downloadOrder.empty() && importedPlan.totalDownloadBytes == 0,
+		"actual offline incremental import receipts suppress the matching online"
+		" cumulative update without rewriting the installed manifest");
+
 	const auto conflictingOverlay = nextPath(tree, "overlay-directory-conflict");
 	std::filesystem::create_directories(conflictingOverlay / "script/story.txt");
 	expect(writeBytes(conflictingOverlay / "game_profile.ini",
@@ -1627,6 +1659,74 @@ void testDownloadPreparation(const TemporaryTree& tree)
 				incrementalPackage.crc32Hex,
 		"incremental download overlays a private copy, preserves other files and"
 		" records both receipts without changing the installed tree");
+
+	auto routedCatalog = incrementalCatalog;
+	routedCatalog.resourcePackages.at("yycs").releaseId = "mods-extra";
+	routedCatalog.releaseBaseUrls["mods-extra"] = {
+		"https://gitee.com/owner/repo/releases/download/mods-extra/",
+		"https://cnb.cool/owner/repo/-/releases/mods-extra/download/",
+		"https://github.com/owner/repo/releases/download/mods-extra/"
+	};
+	for (bool upgrading : {false, true})
+	{
+		std::vector<std::string> requestedUrls;
+		int fallbackCatalogRequests = 0;
+		const auto routedDownloader = [&](const std::string& url, const std::filesystem::path& destination,
+			std::uint64_t, std::uint64_t bytes, const OnlineUpdate::HttpsDownloadProgress&)
+		{
+			requestedUrls.push_back(url);
+			OnlineUpdate::HttpsDownloadResult transfer;
+			if (url.find("github.com") != std::string::npos && url.find("mods-extra") != std::string::npos)
+			{
+				transfer.status = OnlineUpdate::HttpsDownloadStatus::HttpError;
+				transfer.httpStatus = 404;
+				return transfer;
+			}
+			const auto& source = url.find("yycs-incremental.zip") != std::string::npos ? incrementalArchive
+				: url.find("yycs.zip") != std::string::npos ? targetArchive : baseArchive;
+			if (url.find("gitee.com") != std::string::npos && source == targetArchive)
+			{
+				expect(writeBytes(destination, std::vector<std::uint8_t>(static_cast<std::size_t>(bytes), 0)),
+					"a routed mirror can return an incorrect same-size artifact");
+			}
+			else
+			{
+				std::filesystem::copy_file(source, destination);
+			}
+			transfer.status = OnlineUpdate::HttpsDownloadStatus::Success;
+			transfer.transferredBytes = bytes;
+			return transfer;
+		};
+		const auto routed = OnlineUpdate::prepareResourceDownload(routedCatalog, "YYCS", "2.0.0",
+			{{"https://github.com/owner/repo/releases/download/main/catalog.ini"}, {}},
+			nextPath(tree, "routed-resource"), upgrading ? incrementalReceipts : OnlineUpdate::InstalledResourceArtifactMap{},
+			upgrading ? incrementalRoots : OnlineUpdate::InstalledResourceRootMap{},
+			OnlineUpdate::RequestedResourceDownloadMode::IfNeeded, {}, routedDownloader,
+			[&](const std::string&, std::size_t, const OnlineUpdate::HttpsDownloadProgress&)
+			{
+				++fallbackCatalogRequests;
+				return OnlineUpdate::HttpsBufferDownloadResult{};
+			});
+		expect(routed.succeeded() && routed.preparedResources.size() == (upgrading ? 1 : 2)
+			&& readText(routed.preparedResources.back().preparedResourcePath / "script/story.txt") == "updated-story"
+			&& fallbackCatalogRequests == 0,
+			"one selected catalog downloads primary dependencies and routed full/incremental packages with CRC fallback");
+		const std::string firstRoutedUrl = "https://github.com/owner/repo/releases/download/mods-extra/"
+			+ (upgrading ? incrementalPackage.artifactPath : targetPackage.artifactPath);
+		expect(requestedUrls.size() >= 2 && requestedUrls[upgrading ? 0 : 1] == firstRoutedUrl,
+			"a routed release prefers the host that supplied the selected catalog");
+		if (!upgrading)
+		{
+			expect(requestedUrls.front() == "https://github.com/owner/repo/releases/download/main/" + basePackage.artifactPath
+				&& std::find(requestedUrls.begin(), requestedUrls.end(),
+					"https://cnb.cool/owner/repo/-/releases/mods-extra/download/" + targetPackage.artifactPath) != requestedUrls.end(),
+				"primary dependencies keep their URL while a wrong routed CRC advances to another hosting platform");
+		}
+	}
+	auto routedReceipts = incrementalReceipts;
+	routedReceipts["YYCS"].incrementalArtifactCrc32 = incrementalPackage.crc32Hex;
+	expect(OnlineUpdate::planResourceDownload(routedCatalog, "YYCS", "2.0.0", routedReceipts).downloadOrder.empty(),
+		"release routing does not invalidate matching full and cumulative-increment receipts");
 
 	const std::filesystem::path fullWithIncrementalDestination =
 		nextPath(tree, "full-with-incremental");
@@ -2764,6 +2864,121 @@ void testOptionalLiveResourceUpdate(const TemporaryTree& tree)
 }
 }
 
+void testLongPathResourceInstallation(bool deepCollection)
+{
+	TemporaryTree tree;
+	std::filesystem::path collection = tree.root / "long-path-resources";
+	while (deepCollection && collection.native().size() < 300)
+	{
+		collection /= "collection-0123456789abcdef";
+	}
+	const auto workspace = OnlineUpdate::resourceUpdateWorkspacePath(collection);
+	const auto prepared = workspace / "prepared/package-0";
+	const auto installed = collection / "long-path-game";
+	std::string relative = u8"ini/magic/长路径武功.ini";
+	while ((prepared / std::filesystem::u8path(relative)).native().size() < 340)
+	{
+		relative = "nested-0123456789abcdef/" + relative;
+	}
+	const auto payload = std::filesystem::u8path(relative);
+	const auto readPayload = [](const std::filesystem::path& path)
+	{
+		std::ifstream input(OnlineUpdate::fileSystemPathForIo(path), std::ios::binary);
+		return std::string(std::istreambuf_iterator<char>(input),
+			std::istreambuf_iterator<char>());
+	};
+	const std::vector<OnlineUpdate::ResourceInstallTarget> targets =
+		{ { "LONG_PATH_GAME", "long-path-game", false } };
+	const auto installPrepared = [&]()
+	{
+		const auto staged = OnlineUpdate::stageResourceInstallTransaction(
+			collection, "LONG_PATH_GAME", targets);
+		if (!staged.succeeded())
+		{
+			return false;
+		}
+		const auto switched = OnlineUpdate::beginResourceInstallTransaction(collection);
+		return switched.needsValidation &&
+			OnlineUpdate::completeResourceInstallTransaction(collection, true).succeeded();
+	};
+	std::filesystem::create_directories(
+		OnlineUpdate::fileSystemPathForIo(prepared.parent_path()));
+	auto fullArchive = tree.root / "long-path-full.zip";
+	expect(writeZip(fullArchive, {
+		{ "game_profile.ini", downloadManifest("LONG_PATH_GAME", "1.0", "", "1.2.4") },
+		{ relative, "full payload" }, { "script/keep.txt", "keep" } }),
+		"long-path full archive is created");
+	if (deepCollection)
+	{
+		const auto selected = collection / "selected-full.zip";
+		std::filesystem::copy_file(fullArchive, OnlineUpdate::fileSystemPathForIo(selected));
+		fullArchive = selected;
+	}
+	const auto full = OnlineUpdate::prepareImportedFullResourcePackageArchive(
+		fullArchive, prepared);
+	expect(full.succeeded(), "full archive extracts beyond 260 characters");
+	if (!full.succeeded())
+	{
+		return;
+	}
+	expect(installPrepared() && readPayload(installed / payload) == "full payload" &&
+		!std::filesystem::exists(OnlineUpdate::fileSystemPathForIo(workspace)),
+		"long-path full installation switches and cleans its workspace");
+	std::filesystem::create_directories(
+		OnlineUpdate::fileSystemPathForIo(prepared.parent_path()));
+	auto overlayArchive = tree.root / "long-path-incremental.zip";
+	expect(writeZip(overlayArchive, {
+		{ "game_profile.ini", downloadManifest("LONG_PATH_GAME", "1.1", "", "1.2.4") },
+		{ relative, "incremental payload" } }), "long-path overlay is created");
+	if (deepCollection)
+	{
+		const auto selected = collection / "selected-incremental.zip";
+		std::filesystem::copy_file(overlayArchive, OnlineUpdate::fileSystemPathForIo(selected));
+		overlayArchive = selected;
+	}
+	const auto overlayRoot = workspace / "overlay";
+	const auto overlay = OnlineUpdate::prepareImportedIncrementalResourcePackageArchive(
+		overlayArchive, overlayRoot);
+	const auto materialized = overlay.succeeded()
+		? OnlineUpdate::materializeImportedIncrementalResourcePackage(
+			overlay.package, installed, overlayRoot, prepared)
+		: OnlineUpdate::ResourcePackageArchiveResult{};
+	expect(materialized.succeeded(), "long-path base files copy and receive the overlay");
+	if (!materialized.succeeded())
+	{
+		return;
+	}
+	expect(installPrepared() && readPayload(installed / payload) == "incremental payload" &&
+		readPayload(installed / "script/keep.txt") == "keep" &&
+		!std::filesystem::exists(OnlineUpdate::fileSystemPathForIo(workspace)),
+		"long-path increment preserves base files and removes the previous tree");
+	std::filesystem::create_directories(
+		OnlineUpdate::fileSystemPathForIo(prepared.parent_path()));
+	const auto rollbackCandidate = OnlineUpdate::prepareImportedFullResourcePackageArchive(
+		fullArchive, prepared);
+	const auto rollbackStage = rollbackCandidate.succeeded()
+		? OnlineUpdate::stageResourceInstallTransaction(collection, "LONG_PATH_GAME", targets)
+		: OnlineUpdate::ResourceInstallTransactionResult{};
+	const auto rollbackSwitch = rollbackStage.succeeded()
+		? OnlineUpdate::beginResourceInstallTransaction(collection)
+		: OnlineUpdate::ResourceInstallTransactionResult{};
+	const auto restored = rollbackSwitch.needsValidation
+		? OnlineUpdate::completeResourceInstallTransaction(collection, false)
+		: OnlineUpdate::ResourceInstallTransactionResult{};
+	expect(restored.succeeded() && restored.rolledBack &&
+		readPayload(installed / payload) == "incremental payload" &&
+		!std::filesystem::exists(OnlineUpdate::fileSystemPathForIo(workspace)),
+		"failed long-path installation restores the previous resource tree");
+#if defined(_WIN32)
+	const auto native = OnlineUpdate::fileSystemPathForIo(installed / payload);
+	expect(OnlineUpdate::fileSystemPathForIo(native) == native &&
+		OnlineUpdate::fileSystemPathForIo({}).empty() &&
+		OnlineUpdate::fileSystemPathForIo(L"\\\\server\\share\\file.ini").native() ==
+			L"\\\\?\\UNC\\server\\share\\file.ini",
+		"Windows I/O paths preserve empty and extended inputs and support UNC");
+#endif
+}
+
 // The worker workspace can be discarded while the matching ZIP prefix survives.
 void testResumableResourcePreparation()
 {
@@ -2985,6 +3200,8 @@ int main(int argc, char** argv)
 	testPackageEngineRequirements(tree);
 	testProgramDownloadPreparation(tree);
 	testOptionalLiveResourceUpdate(tree);
+	testLongPathResourceInstallation(false);
+	testLongPathResourceInstallation(true);
 
 	if (failureCount != 0)
 	{

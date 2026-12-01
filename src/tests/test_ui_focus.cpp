@@ -1,3 +1,4 @@
+#include "SceneFixtureMembers.h"
 #include "../Game/Menu/SlotGridController.h"
 #include "../Game/Menu/UIFocusManager.h"
 #include "../Game/Menu/MemoMemu.h"
@@ -878,6 +879,7 @@ bool testKeyboardEventRoutingPrecedence()
 
 	auto partner = std::make_shared<NPC>();
 	partner->kind = nkPartner;
+	gameManager.global.feature.partnerCharacterSystem = true;
 	partner->canEquip = 1;
 	gameManager.npcManager->addNPC(partner);
 	ok = check(gameManager.menu->openPartnerEquipment(partner, false)
@@ -2805,8 +2807,9 @@ bool testRuntimeSlotMenuResizeRecovery()
 		"standalone magic focus is active before the layout switch") && ok;
 	auto partner = std::make_shared<NPC>();
 	partner->kind = nkPartner;
+	gameManager.global.feature.partnerCharacterSystem = true;
 	partner->canEquip = 1;
-	gameManager.npcManager->npcList.push_back(partner);
+	SceneFixtureMembers::add(*gameManager.npcManager, partner);
 	const std::shared_ptr<Scrollbar> partnerBagScrollbar =
 		gameManager.menu->goodsMenu->scrollbar;
 	const bool partnerBagHasGrid = partnerBagScrollbar != nullptr
@@ -3016,6 +3019,7 @@ bool testControllerToolTipRouting()
 
 	auto partner = std::make_shared<NPC>();
 	partner->kind = nkPartner;
+	gameManager.global.feature.partnerCharacterSystem = true;
 	partner->canEquip = 1;
 	gameManager.npcManager->addNPC(partner);
 	ok = check(
@@ -3056,6 +3060,9 @@ bool testControllerToolTipRouting()
 			"hiding the controller tooltip owner clears its details") && ok;
 
 		gameManager.menu->closePartnerEquipment(false);
+		ok = check(gameManager.menu->equipMenu->selectPartner(nullptr)
+			&& gameManager.menu->equipMenu->getSelectedPartner() == nullptr,
+			"player tooltip fixtures explicitly select the player after closing companion equipment") && ok;
 		gameManager.menu->goodsMenu->visible = true;
 		ok = check(gameManager.menu->goodsMenu->focusControllerDefault(),
 			"goods controller tooltip route activates its production grid") && ok;
@@ -3480,6 +3487,7 @@ bool testControllerMenuTransitions()
 
 	auto partner = std::make_shared<NPC>();
 	partner->kind = nkPartner;
+	gameManager.global.feature.partnerCharacterSystem = true;
 	partner->canEquip = 1;
 	gameManager.npcManager->addNPC(partner);
 	ok = check(gameManager.menu->openPartnerEquipment(partner, false)
@@ -3821,6 +3829,7 @@ bool testControllerTransferDomainDescriptors()
 
 	auto partner = std::make_shared<NPC>();
 	partner->kind = nkPartner;
+	gameManager.global.feature.partnerCharacterSystem = true;
 	partner->canEquip = 1;
 	gameManager.npcManager->addNPC(partner);
 	ok = check(gameManager.menu->openPartnerEquipment(partner, false),
@@ -4883,9 +4892,11 @@ bool testThreeResourceBuySellControllerRouting()
 }
 }
 
+bool runAuthoredHudTests(const char* suite);
+
 bool runUIFocusTests()
 {
-	bool ok = true;
+	bool ok = runAuthoredHudTests("focus");
 	ok = testInputEventHelpers() && ok;
 	ok = testItemLongPressTouchTolerance() && ok;
 	ok = testCrossControlPointerDragContract() && ok;

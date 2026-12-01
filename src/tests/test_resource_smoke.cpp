@@ -227,9 +227,12 @@ bool checkPackProfileFields(const ResourceManager::ResourcePack& pack)
 	ok = check(!pack.manifest.name.empty(), packId + " has effective Game.Name") && ok;
 	ok = check(pack.manifest.textEncodingConverted,
 		packId + " declares Resource.TextEncodingConverted=1") && ok;
-	ok = check(!pack.manifest.saveNamespace.empty(), packId + " has Save.Namespace") && ok;
-	ok = check(!pack.manifest.titleMenu.empty(), packId + " has Title.Menu") && ok;
-	ok = check(!pack.manifest.newGameScript.empty(), packId + " has NewGame.Script") && ok;
+	if (pack.isLaunchable())
+	{
+		ok = check(!pack.manifest.saveNamespace.empty(), packId + " has Save.Namespace") && ok;
+		ok = check(!pack.manifest.titleMenu.empty(), packId + " has Title.Menu") && ok;
+		ok = check(!pack.manifest.newGameScript.empty(), packId + " has NewGame.Script") && ok;
+	}
 	if (!pack.manifest.releaseMetadata.descriptionFilePath.empty())
 	{
 		const ModRelease::DescriptionReadResult description =
@@ -541,6 +544,16 @@ bool runResourceSmoke(const std::filesystem::path& collectionRoot)
 	std::map<std::string, std::vector<std::string>> saveNamespaces;
 	for (int i = 0; i < (int)packs.size(); i++)
 	{
+		if (!packs[i].isLaunchable())
+		{
+			const std::string previousRoot = File::getActiveResourceRoot();
+			const std::string previousNamespace = File::getActiveSaveNamespace();
+			const bool selected = manager.setActiveResourcePack(i);
+			ok = check(!selected && File::getActiveResourceRoot() == previousRoot
+				&& File::getActiveSaveNamespace() == previousNamespace,
+				packIdForLog(packs[i]) + " cannot be selected as a game or change active state") && ok;
+			continue;
+		}
 		ok = smokeSelectedPack(manager, packs[i], i, saveNamespaces) && ok;
 	}
 

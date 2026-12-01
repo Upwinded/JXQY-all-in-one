@@ -4,6 +4,7 @@
 #include "../Game/Data/NPCAction/NPCActionManager.h"
 #include "../Game/Data/NPCAction/ActionReleaseTiming.h"
 #include "../Game/GameManager/GameManager.h"
+#include "SpatialRuntimeFixture.h"
 
 #include <iostream>
 #include <memory>
@@ -47,6 +48,66 @@ struct AttackCase
     UTime duration;
     std::vector<FrameSample> samples;
 };
+
+bool runMagicFightStateTimingTests()
+{
+    using SpatialRuntimeFixture::Role;
+    SpatialRuntimeFixture::ResourceScope resources;
+    int cases = 0;
+    bool ok = true;
+    for (const auto role : {Role::Player, Role::NPC, Role::Partner})
+    for (const UTime duration : {UTime{2000}, UTime{12000}})
+    {
+        SpatialRuntimeFixture::Scene scene(role);
+        scene.game.global.data.NPCAI = true;
+        scene.game.global.data.PartnerCombat = false;
+        scene.actor->isAIDisabled = false;
+        if (role != Role::Player) scene.game.player->setPosition({11, 12});
+        auto animation = std::make_shared<IMPImage>();
+        animation->directions = 8;
+        animation->interval = duration;
+        animation->frame.resize(8);
+        auto magic = std::make_shared<Magic>();
+        magic->loadSucceeded = true;
+        magic->useActionImage = animation;
+        magic->level[1].moveKind = mmkPoint;
+        magic->level[1].lifeFrame = 10;
+        const auto beginCast = [&]()
+        {
+            scene.actor->preparedMagicAction = magic;
+            scene.actor->preparedMagicActionSource = magic;
+            scene.actor->preparedMagicActionLevel = 1;
+            scene.actor->preparedMagicActionDest = {12, 12};
+            scene.actor->actionManager->changeAction(acMagic, true);
+        };
+        beginCast();
+        if (!check(scene.actor->isMagicing() && scene.actor->actionLastTime == duration
+            && scene.actor->fightState.get(), "entering magic starts the ten-second combat stance")) return false;
+        scene.advance(duration - 1);
+        ok = check(scene.actor->isMagicing() && scene.actor->fightState.get() == (duration - 1 < 10000),
+            "combat stance counts from cast entry while the animation continues") && ok;
+        scene.advance(1);
+        ok = check(scene.actor->isStanding() && scene.actor->fightState.get() == (duration < 10000),
+            "finishing magic retains the combat stance deadline from cast entry") && ok;
+        if (duration < 10000)
+        {
+            scene.advance(10000 - duration - 1);
+            ok = check(scene.actor->fightState.get(), "combat stance remains until one millisecond before its deadline") && ok;
+            scene.advance(1);
+        }
+        ok = check(!scene.actor->fightState.get(), "combat stance expires at its deadline after a cast") && ok;
+        beginCast();
+        ok = check(scene.actor->isMagicing() && scene.actor->fightState.get(),
+            "a new cast starts a new combat stance deadline") && ok;
+        scene.advance(10000);
+        if (duration > 10000) scene.advance(duration - 10000);
+        ok = check(scene.actor->isStanding() && !scene.actor->fightState.get(),
+            "a long frame and a completed cast preserve an already expired combat stance") && ok;
+        ++cases;
+    }
+    std::cout << "MAGIC_FIGHT_STATE cases=" << cases << " passed=" << ok << '\n';
+    return ok;
+}
 }
 
 bool runAttackAnimationRuntimeTests()
@@ -140,5 +201,5 @@ bool runAttackAnimationRuntimeTests()
         ok = check(gameManager.effectManager->effectList.size() == 1,
             "the completed attack does not release again") && ok;
     }
-    return ok;
+    return runMagicFightStateTimingTests() && ok;
 }

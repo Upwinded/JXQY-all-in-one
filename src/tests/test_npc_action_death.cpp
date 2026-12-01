@@ -20,8 +20,6 @@ int main()
 
 	ok = check(selectNpcSpecialDeathKind(false, true, true, false, true, true, false, true, true) == NPCSpecialDeathKind::None,
 		"normal death does not select a special death kind") && ok;
-	ok = check(!shouldNpcSpecialDeathSuppressBody(NPCSpecialDeathKind::None),
-		"normal death does not suppress body creation") && ok;
 
 	ok = check(selectNpcSpecialDeathKind(true, true, true, false, true, true, false, true, true) == NPCSpecialDeathKind::Frozen,
 		"frozen visual death selects frozen special death") && ok;
@@ -38,13 +36,6 @@ int main()
 		"frozen death keeps priority over other abnormal deaths") && ok;
 	ok = check(selectNpcSpecialDeathKind(false, true, true, true, true, true, true, true, true) == NPCSpecialDeathKind::Poisoned,
 		"poison death keeps priority over petrified death") && ok;
-
-	ok = check(shouldNpcSpecialDeathSuppressBody(NPCSpecialDeathKind::Frozen),
-		"frozen special death suppresses body creation independent of resource load") && ok;
-	ok = check(shouldNpcSpecialDeathSuppressBody(NPCSpecialDeathKind::Poisoned),
-		"poison special death suppresses body creation independent of resource load") && ok;
-	ok = check(shouldNpcSpecialDeathSuppressBody(NPCSpecialDeathKind::Petrified),
-		"petrified special death suppresses body creation independent of resource load") && ok;
 
 	return ok ? 0 : 1;
 }

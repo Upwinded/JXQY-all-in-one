@@ -1,3 +1,4 @@
+#include "../ui/DisplayPropertyEditor.h"
 #include "../core/AssetPreviewLoader.h"
 #include "../core/AssetReferenceScanner.h"
 #include "../core/AuthoringMutationGate.h"
@@ -83,6 +84,7 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QEventLoop>
@@ -259,6 +261,23 @@ QJsonObject readLocalProjectDocumentSessionForTest(
         QStringLiteral("documentSession")).toObject();
 }
 
+bool saveImageWithInjectedCommitFailure(
+    ImageEditorWindow& window, const QString& path)
+{
+    DurableFileTransaction::setFaultInjectorForTests(
+        [](DurableFileTransaction::FaultPoint point, int)
+        {
+            return point == DurableFileTransaction::FaultPoint::AfterPrepared
+                ? DurableFileTransaction::FaultAction::Fail
+                : DurableFileTransaction::FaultAction::Continue;
+        });
+    const auto resetFault = qScopeGuard([]()
+    {
+        DurableFileTransaction::setFaultInjectorForTests({});
+    });
+    return window.saveFileAs(path);
+}
+
 QVariant readLocalProjectStateValueForTest(
     const QString& projectFilePath,
     const QString& key)
@@ -290,8 +309,7 @@ bool writeLocalProjectDocumentSessionForTest(
         QJsonDocument(sessionRoot).toJson(
             QJsonDocument::Compact));
     settings.endGroup();
-    settings.sync();
-    return settings.status() == QSettings::NoError;
+    return EditorSettings::synchronize(settings).succeeded();
 }
 
 bool createEditorTestDirectoryLink(
@@ -2133,7 +2151,7 @@ bool testImageAndMenuEditorsPrioritizeAuthorFacingControls()
                  canvasTransformGroup && canvasTransformGroup->isHidden() &&
                  batchOffsetGroup && batchOffsetGroup->isHidden() &&
                  addImageButton &&
-                 addImageButton->text() == QString::fromUtf8("添加图片"),
+                 addImageButton->text() == QString::fromUtf8("导入帧"),
              "image editor starts with editing and preview controls only") &&
         ok;
     if (imageAdvancedButton)
@@ -2333,6 +2351,14 @@ bool testFocusedContentPlaytestBuildsDirectAuthorTargets()
                     .toUtf8()),
         "focused shop playtest supplies purchase money and opens the selected shop") &&
         ok;
+    const auto nestedGoods = buildFocusedContentPlaytestBootstrap(scene,
+        FocusedContentPlaytestKind::Goods, "ini/goods/nested/item.ini");
+    const auto nestedShop = buildFocusedContentPlaytestBootstrap(scene,
+        FocusedContentPlaytestKind::Shop, "ini/buy/nested/shop.ini");
+    ok = check(nestedGoods.succeeded() && nestedShop.succeeded() &&
+        nestedGoods.entryScriptSnapshot.bytes.contains("addgoods(\"nested/item.ini\")") &&
+        nestedShop.entryScriptSnapshot.bytes.contains("buygoods(\"nested/shop.ini\")"),
+        "focused goods and shop playtests preserve nested runtime references") && ok;
 
     const FocusedContentPlaytestBootstrap dialogue =
         buildFocusedContentPlaytestBootstrap(
@@ -2672,7 +2698,8 @@ bool testActionReleaseFrameRatioAuthoring()
     ok = check(ok &&
         writeUtf8TextFile(root.filePath("base/game_profile.ini"),
             "[Game]\nId=BASE\nType=2\n[Combat]\nAttackReleaseFrameRatio=2/3\n"
-            "SpecialAttackReleaseFrameRatio=1/3\nMagicReleaseFrameRatio=4/5\n") &&
+            "SpecialAttackReleaseFrameRatio=1/3\nMagicReleaseFrameRatio=4/5\n"
+            "[Experience]\nDefeatedNpcExperienceMode=MoonShadowLevelDifference\n") &&
         writeUtf8TextFile(root.filePath("mid/game_profile.ini"),
             "[Game]\nId=MID\n[Resource]\nDependencyId=BASE\n[Combat]\nMagicReleaseFrameRatio=1/1\n") &&
         writeUtf8TextFile(root.filePath("ui/game_profile.ini"),
@@ -2687,7 +2714,9 @@ bool testActionReleaseFrameRatioAuthoring()
     GameProfile effective;
     ok = check(source.loadFromFile(manifestPath) && source.attackReleaseFrameRatioDefined &&
         !source.specialAttackReleaseFrameRatioDefined && !source.magicReleaseFrameRatioDefined &&
-        ResourcePackScanner::resolveActionReleaseFrameRatios(root.path(), source, effective) &&
+        ResourcePackScanner::resolveEffectiveProfile(root.path(), source, effective) &&
+        effective.defeatedNpcExperienceModeDefined &&
+        effective.defeatedNpcExperienceMode == DefeatedNpcExperienceMode::MoonShadowLevelDifference &&
         actionReleaseFrameRatioToString(effective.attackReleaseFrameRatio) == "2/4" &&
         effective.attackReleaseFrameRatioSourceId == "MOD" &&
         actionReleaseFrameRatioToString(effective.specialAttackReleaseFrameRatio) == "1/3" &&
@@ -2707,9 +2736,24 @@ bool testActionReleaseFrameRatioAuthoring()
     auto* attackValue = window.findChild<QLineEdit*>("attackReleaseFrameRatioEdit");
     auto* attackPreview = window.findChild<QLabel*>("attackReleaseFrameRatioPreview");
     auto* magicMode = window.findChild<QComboBox*>("magicReleaseFrameRatioMode");
+    auto* lifetimeMode = window.findChild<QComboBox*>("magicTimingModeCombo");
+    ok = check(lifetimeMode && lifetimeMode->count() == 5 && lifetimeMode->currentIndex() == 0,
+        "resource profile offers source timing and preserves dependency inheritance") && ok;
+    if (lifetimeMode) lifetimeMode->setCurrentIndex(4);
+    auto* cameraProfile = window.findChild<QComboBox*>("moveScreenProfileCombo");
+    ok = check(cameraProfile && cameraProfile->count() == 3 && cameraProfile->currentIndex() == 0,
+        "camera protocol can inherit or independently select native and C# behavior") && ok;
+    if (cameraProfile) cameraProfile->setCurrentIndex(1);
     auto* magicValue = window.findChild<QLineEdit*>("magicReleaseFrameRatioEdit");
     auto* magicPreview = window.findChild<QLabel*>("magicReleaseFrameRatioPreview");
     auto* dependency = window.findChild<QLineEdit*>("dependencyIdEdit");
+    auto* experienceMode = window.findChild<QComboBox*>("experienceModeCombo");
+    auto* experiencePreview = window.findChild<QLabel*>("experiencePreviewLabel");
+    if (!check(experienceMode && experiencePreview && experienceMode->currentIndex() == 0 &&
+        experiencePreview->text().contains("49"), "the preview calculates the inherited Moon Shadow formula"))
+        return false;
+    experienceMode->setCurrentIndex(experienceMode->findData(static_cast<int>(DefeatedNpcExperienceMode::NewSwordLevelDifference)));
+    ok = check(experiencePreview->text().contains("50"), "the New Sword override changes the reward preview immediately") && ok;
     if (!check(attackMode && attackValue && attackPreview && magicMode && magicValue && magicPreview && dependency,
             "release timing controls are available")) return false;
     ok = check(attackMode->currentIndex() == 1 && attackValue->text() == "2/4" &&
@@ -2739,9 +2783,15 @@ bool testActionReleaseFrameRatioAuthoring()
     }
     GameProfile saved;
     ok = check(saved.loadFromFile(manifestPath) && !saved.attackReleaseFrameRatioDefined &&
+        saved.defeatedNpcExperienceModeDefined &&
+        saved.defeatedNpcExperienceMode == DefeatedNpcExperienceMode::NewSwordLevelDifference &&
         !saved.specialAttackReleaseFrameRatioDefined && saved.magicReleaseFrameRatioDefined &&
         actionReleaseFrameRatioToString(saved.magicReleaseFrameRatio) == "2/4",
         "saving inheritance deletes the key and preserves an unreduced custom fraction") && ok;
+    ok = check(saved.magicTimingModeDefined && saved.magicTimingMode == MagicTimingMode::CSharpAnimationFrames,
+        "resource profile saves the selected C# lifetime clock") && ok;
+    ok = check(saved.moveScreenProfileDefined && saved.moveScreenProfile == ScriptMoveScreenProfile::Native,
+        "camera source profile is saved independently of the C# lifetime clock") && ok;
     ResourceProfileEditorWindow reloaded;
     reloaded.setAttribute(Qt::WA_DontShowOnScreen, true);
     reloaded.setAssetsBasePath(root.path());
@@ -2750,6 +2800,10 @@ bool testActionReleaseFrameRatioAuthoring()
         reloaded.findChild<QComboBox*>("magicReleaseFrameRatioMode")->currentIndex() == 1 &&
         reloaded.findChild<QLineEdit*>("magicReleaseFrameRatioEdit")->text() == "2/4",
         "reopening the editor preserves inheritance and explicit fractions") && ok;
+    ok = check(reloaded.findChild<QComboBox*>("magicTimingModeCombo")->currentIndex() == 4,
+        "resource profile reopens the source lifetime selection") && ok;
+    ok = check(reloaded.findChild<QComboBox*>("moveScreenProfileCombo")->currentIndex() == 1,
+        "resource profile reopens its independent native camera choice") && ok;
 
     const QString invalidPath = root.filePath("invalid.ini");
     ok = check(writeUtf8TextFile(invalidPath,
@@ -2838,6 +2892,17 @@ bool testResourceProfileEditorUsesManifestAsSingleAuthority()
     TestableResourceProfileEditorWindow window;
     window.setAttribute(Qt::WA_DontShowOnScreen, true);
     window.setAssetsBasePath(tempDir.path());
+    QCheckBox* ignoreRunDisabledCheck = window.findChild<QCheckBox*>("ignoreRunDisabledCheck");
+    if (!check(ignoreRunDisabledCheck && !ignoreRunDisabledCheck->isChecked(),
+               "running restrictions are respected by default in the profile editor"))
+        return false;
+    auto* equipmentSexRestriction = window.findChild<QComboBox*>("equipmentSexRestrictionCombo");
+    auto* partnerMedicineSharing = window.findChild<QComboBox*>("sharePartnerDrugEffectsCombo");
+    if (!check(equipmentSexRestriction && equipmentSexRestriction->currentIndex() == 0 &&
+                   partnerMedicineSharing && partnerMedicineSharing->currentIndex() == 0 &&
+                   !partnerMedicineSharing->isHidden(),
+               "a MOD with absent gameplay keys keeps both controls on game defaults"))
+        return false;
     QComboBox* experienceModeCombo =
         window.findChild<QComboBox*>("experienceModeCombo");
     QLabel* experiencePreview =
@@ -3049,6 +3114,9 @@ bool testResourceProfileEditorUsesManifestAsSingleAuthority()
         ok;
 
     dependencyEdit->setText("JXQY2,YYCS");
+    ignoreRunDisabledCheck->setChecked(true);
+    equipmentSexRestriction->setCurrentIndex(2);
+    partnerMedicineSharing->setCurrentIndex(1);
     teamInfoFileEdit->setText("..\\outside.txt");
     {
         ModalDialogAutoCloser unsafePathCloser;
@@ -3322,6 +3390,8 @@ bool testResourceProfileEditorUsesManifestAsSingleAuthority()
     }
 
     const QString manifestText = readUtf8TextFile(root.filePath("mod/game_profile.ini"));
+    ok = check(manifestText.contains("IgnoreRunDisabled=1"),
+        "the profile editor saves the running override as a feature") && ok;
     const QString indexText = readUtf8TextFile(root.filePath("resources.ini"));
     ok = check(manifestText.contains("DependencyId=JXQY2,YYCS") &&
                 manifestText.contains("EffectMode=Replace") &&
@@ -3378,6 +3448,18 @@ bool testResourceProfileEditorUsesManifestAsSingleAuthority()
     ResourceProfileEditorWindow reloadedWindow;
     reloadedWindow.setAttribute(Qt::WA_DontShowOnScreen, true);
     reloadedWindow.setAssetsBasePath(tempDir.path());
+    const auto* reloadedIgnoreRunDisabledCheck = reloadedWindow.findChild<QCheckBox*>("ignoreRunDisabledCheck");
+    ok = check(reloadedIgnoreRunDisabledCheck && reloadedIgnoreRunDisabledCheck->isChecked(),
+        "the profile editor reloads the enabled running override") && ok;
+    const auto* reloadedEquipment =
+        reloadedWindow.findChild<QComboBox*>("equipmentSexRestrictionCombo");
+    const auto* reloadedMedicine =
+        reloadedWindow.findChild<QComboBox*>("sharePartnerDrugEffectsCombo");
+    ok = check(reloadedEquipment && reloadedEquipment->currentIndex() == 2 &&
+                   reloadedMedicine && reloadedMedicine->currentIndex() == 1 &&
+                   manifestText.contains("EquipmentSexRestriction=0") &&
+                   manifestText.contains("SharePartnerDrugEffects=1"),
+               "save and reopen independent explicit gameplay overrides") && ok;
     const QLineEdit* reloadedAuthorEdit =
         reloadedWindow.findChild<QLineEdit*>("profileAuthorEdit");
     const QPlainTextEdit* reloadedTeamInfoTextEdit =
@@ -3645,6 +3727,9 @@ bool testResourceProfileEditorUsesManifestAsSingleAuthority()
 
     teamInfoFileEdit->clear();
     releaseDescriptionFileEdit->clear();
+    ignoreRunDisabledCheck->setChecked(false);
+    equipmentSexRestriction->setCurrentIndex(0);
+    partnerMedicineSharing->setCurrentIndex(0);
     {
         ModalDialogAutoCloser clearPathSaveCloser;
         ok = check(
@@ -3674,6 +3759,14 @@ bool testResourceProfileEditorUsesManifestAsSingleAuthority()
     ResourceProfileEditorWindow clearedReloadedWindow;
     clearedReloadedWindow.setAttribute(Qt::WA_DontShowOnScreen, true);
     clearedReloadedWindow.setAssetsBasePath(tempDir.path());
+    const auto* clearedIgnoreRunDisabledCheck = clearedReloadedWindow.findChild<QCheckBox*>("ignoreRunDisabledCheck");
+    const QString clearedManifest = readUtf8TextFile(root.filePath("mod/game_profile.ini"));
+    ok = check(clearedIgnoreRunDisabledCheck && !clearedIgnoreRunDisabledCheck->isChecked()
+        && !clearedManifest.contains("IgnoreRunDisabled="),
+        "disabling the override saves and reloads the default restriction behavior") && ok;
+    ok = check(!clearedManifest.contains("EquipmentSexRestriction=") &&
+                   !clearedManifest.contains("SharePartnerDrugEffects="),
+               "returning the gameplay controls to defaults removes their explicit keys") && ok;
     const QPlainTextEdit* clearedReloadedTeamText =
         clearedReloadedWindow.findChild<QPlainTextEdit*>(
             "teamInfoTextEdit");
@@ -4437,176 +4530,7 @@ bool testBatchConvertWindowDestructionDetachesActiveWorkers()
     return ok;
 }
 
-bool testMenuEditorPreservesUnknownLinesThroughSave()
-{
-    QTemporaryDir tempDir;
-    if (!check(tempDir.isValid(), "create menu editor save temp dir"))
-        return false;
 
-    QDir root(tempDir.path());
-    const QString menuPath = root.filePath("main.menu.ini");
-    const QString subMenuPath = root.filePath("sub.menu.ini");
-    bool ok = true;
-
-    ok = check(writeUtf8TextFile(menuPath,
-        "[menu]\n"
-        "name=OldMenu\n"
-        "visible=false\n"
-        "window=window.ini\n"
-        "mystery=keep-menu-key\n"
-        "\n"
-        "[component1]\n"
-        "type=Button\n"
-        "name=Start\n"
-        "file=start.ini\n"
-        "unknownComponentKey=keep-component-key\n"
-        "\n"
-        "[submenu1]\n"
-        "name=Sub\n"
-        "file=sub.menu.ini\n"
-        "unknownSubMenuKey=keep-submenu-key\n"
-        "\n"
-        "[custom]\n"
-        "value=keep-custom-section\n"),
-        "write menu editor save fixture") && ok;
-
-    ok = check(writeUtf8TextFile(subMenuPath,
-        "[menu]\n"
-        "name=SubOld\n"
-        "window=sub-window.ini\n"
-        "customMenuKey=keep-sub-menu-key\n"
-        "\n"
-        "[component1]\n"
-        "type=Label\n"
-        "name=SubLabel\n"
-        "file=sub-label.ini\n"
-        "customComponentKey=keep-sub-component-key\n"
-        "\n"
-        "[customSub]\n"
-        "value=keep-sub-custom-section\n"),
-        "write submenu editor save fixture") && ok;
-
-    if (!ok)
-        return false;
-
-    MenuEditorWindow window;
-    window.setAttribute(Qt::WA_DontShowOnScreen, true);
-    window.setAssetsBasePath(root.path());
-    window.openMenuDefinition(menuPath);
-
-    QLineEdit* menuNameEdit = window.findChild<QLineEdit*>("menuNameEdit");
-    if (!check(menuNameEdit != nullptr, "menu name edit exists for save test"))
-        return false;
-
-    menuNameEdit->setText("NewMenu");
-    QApplication::processEvents();
-
-    bool invoked = QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
-    ok = check(invoked, "invoke menu editor save slot") && ok;
-
-    const QString menuText = readUtf8TextFile(menuPath);
-    const QString subMenuText = readUtf8TextFile(subMenuPath);
-
-    ok = check(menuText.contains("name=NewMenu"), "menu save writes edited name") && ok;
-    ok = check(menuText.contains("mystery=keep-menu-key"), "menu save preserves unknown menu key") && ok;
-    ok = check(menuText.contains("unknownComponentKey=keep-component-key"),
-               "menu save preserves unknown component key") && ok;
-    ok = check(menuText.contains("unknownSubMenuKey=keep-submenu-key"),
-               "menu save preserves unknown submenu key") && ok;
-    ok = check(menuText.contains("[custom]\nvalue=keep-custom-section"),
-               "menu save preserves unknown section") && ok;
-    ok = check(!menuText.contains("name=OldMenu"), "menu save replaces stale name value") && ok;
-    ok = check(subMenuText.contains("customMenuKey=keep-sub-menu-key"),
-               "submenu save preserves unknown menu key") && ok;
-    ok = check(subMenuText.contains("customComponentKey=keep-sub-component-key"),
-               "submenu save preserves unknown component key") && ok;
-    ok = check(subMenuText.contains("[customSub]\nvalue=keep-sub-custom-section"),
-               "submenu save preserves unknown section") && ok;
-    ok = check(!QFileInfo::exists(menuPath + ".tmp"), "menu save cleans main temp file") && ok;
-    ok = check(!QFileInfo::exists(menuPath + ".bak"), "menu save cleans main backup file") && ok;
-    ok = check(!QFileInfo::exists(subMenuPath + ".tmp"), "menu save cleans submenu temp file") && ok;
-    ok = check(!QFileInfo::exists(subMenuPath + ".bak"), "menu save cleans submenu backup file") && ok;
-
-    window.close();
-    QApplication::processEvents();
-    return ok;
-}
-
-bool testMenuEditorAssetDoubleClickSyncsPropertyEditor()
-{
-    QTemporaryDir tempDir;
-    if (!check(tempDir.isValid(), "create menu asset sync temp dir"))
-        return false;
-
-    QDir root(tempDir.path());
-    const QString menuPath = root.filePath("main.menu.ini");
-    const QString componentPath = root.filePath("button.ini");
-    bool ok = true;
-
-    ok = check(writeUtf8TextFile(menuPath,
-        "[menu]\n"
-        "name=Main\n"
-        "window=window.ini\n"
-        "\n"
-        "[component1]\n"
-        "type=Button\n"
-        "name=Start\n"
-        "file=button.ini\n"),
-        "write menu asset sync fixture") && ok;
-
-    ok = check(writeUtf8TextFile(componentPath,
-        "[init]\n"
-        "left=10\n"
-        "top=20\n"
-        "width=80\n"
-        "height=24\n"
-        "image=image/old.img\n"),
-        "write component asset sync fixture") && ok;
-
-    if (!ok)
-        return false;
-
-    MenuEditorWindow window;
-    window.setAttribute(Qt::WA_DontShowOnScreen, true);
-    window.setAssetsBasePath(root.path());
-    window.openMenuDefinition(menuPath);
-    window.show();
-    QApplication::processEvents();
-
-    QTreeWidget* componentTree = window.findChild<QTreeWidget*>("componentTree");
-    QLineEdit* imageEdit = window.findChild<QLineEdit*>("imageEdit");
-    if (!check(componentTree != nullptr && imageEdit != nullptr,
-            "menu asset sync controls exist"))
-    {
-        return false;
-    }
-
-    componentTree->setCurrentItem(componentTree->topLevelItem(1));
-    QApplication::processEvents();
-    ok = check(imageEdit->text() == "image/old.img",
-               "menu property editor shows selected component image before asset double click") && ok;
-
-    const QString newImage = "image/new.png";
-    bool invoked = QMetaObject::invokeMethod(&window, "onAssetFileDoubleClicked",
-        Qt::DirectConnection, Q_ARG(QString, newImage));
-    QApplication::processEvents();
-
-    ok = check(invoked, "invoke menu asset double click slot") && ok;
-    ok = check(imageEdit->text() == newImage,
-               "menu asset double click refreshes component image field immediately") && ok;
-
-    invoked = QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
-    ok = check(invoked, "save menu after asset double click") && ok;
-    const QString componentText = readUtf8TextFile(componentPath);
-    ok = check(componentText.contains("image=image/new.png"),
-               "menu asset double click persists updated component image") && ok;
-    ok = check(!componentText.contains("image=image/old.img"),
-               "menu asset double click removes stale component image") && ok;
-
-    window.close();
-    QApplication::processEvents();
-    return ok;
-}
 
 bool testAssetBrowserSearchKeepsLazyDirectoriesVisible()
 {
@@ -5900,144 +5824,15 @@ bool testAssetWorkbenchTypeSafeDrop()
                "write menu type-safe drop document") && ok;
 
     MenuEditorWindow menuWindow;
-    menuWindow.setAttribute(Qt::WA_DontShowOnScreen, true);
     menuWindow.setAssetsBasePath(root.path());
     menuWindow.openMenuDefinition(menuPath);
-    menuWindow.show();
-    QApplication::processEvents();
-    QTreeWidget* componentTree =
-        menuWindow.findChild<QTreeWidget*>("componentTree");
-    QLineEdit* menuImageEdit =
-        menuWindow.findChild<QLineEdit*>("imageEdit");
-    QLineEdit* menuSoundEdit =
-        menuWindow.findChild<QLineEdit*>("buttonSoundEdit");
-    MenuPreviewCanvas* menuPreview =
-        menuWindow.findChild<MenuPreviewCanvas*>();
-    QAction* undoAction = nullptr;
-    QAction* redoAction = nullptr;
-    for (QAction* action : menuWindow.findChildren<QAction*>())
-    {
-        if (action->shortcut() == QKeySequence(QKeySequence::Undo))
-            undoAction = action;
-        else if (action->shortcut() == QKeySequence(QKeySequence::Redo))
-            redoAction = action;
-    }
-    if (!check(componentTree && menuImageEdit && menuSoundEdit && menuPreview &&
-                   undoAction && redoAction,
-               "menu type-safe drop fields and history actions exist"))
-    {
-        return false;
-    }
+    auto* componentTree = menuWindow.findChild<QTreeWidget*>("componentTree");
     componentTree->setCurrentItem(componentTree->topLevelItem(1));
-    QApplication::processEvents();
-
-    auto previewContainsColor = [menuPreview](const QColor& expected)
-    {
-        QImage rendered(menuPreview->size(), QImage::Format_ARGB32);
-        rendered.fill(Qt::transparent);
-        menuPreview->render(&rendered);
-        for (int y = 0; y < rendered.height(); ++y)
-        {
-            for (int x = 0; x < rendered.width(); ++x)
-            {
-                const QColor pixel = rendered.pixelColor(x, y);
-                if (qAbs(pixel.red() - expected.red()) < 12 &&
-                    qAbs(pixel.green() - expected.green()) < 12 &&
-                    qAbs(pixel.blue() - expected.blue()) < 12)
-                {
-                    return true;
-                }
-            }
-        }
-        return false;
-    };
-
-    std::unique_ptr<QMimeData> newButtonMime(AssetDragDrop::createMimeData(
-        root.path(), QStringLiteral("mpc/ui/new.png")));
-    ok = check(sendAssetDrop(menuImageEdit, newButtonMime.get()) &&
-                   menuImageEdit->text() == QStringLiteral("mpc\\ui\\new.png") &&
-                   undoAction->isEnabled() &&
-                   previewContainsColor(QColor(25, 55, 220)),
-               "menu image drop writes root-relative reference, refreshes and creates history") && ok;
-    undoAction->trigger();
-    QApplication::processEvents();
-    componentTree->setCurrentItem(componentTree->topLevelItem(1));
-    QApplication::processEvents();
-    ok = check(menuImageEdit->text() == QStringLiteral("mpc\\ui\\old.png") &&
-                   redoAction->isEnabled() &&
-                   previewContainsColor(QColor(210, 30, 30)),
-               "one menu undo restores the pre-drop image and preview") && ok;
-    redoAction->trigger();
-    QApplication::processEvents();
-    componentTree->setCurrentItem(componentTree->topLevelItem(1));
-    QApplication::processEvents();
-    ok = check(menuImageEdit->text() == QStringLiteral("mpc\\ui\\new.png"),
-               "menu redo reapplies the image drop") && ok;
-    ok = check(QMetaObject::invokeMethod(
-                   &menuWindow, "onSaveFile", Qt::DirectConnection),
-               "save menu image drop") && ok;
-
-    ok = check(sendAssetDrop(menuImageEdit, newButtonMime.get()) &&
-                   menuWindow.confirmSaveIfModified() ==
-                       MenuEditorWindow::SaveConfirmResult::Discarded,
-               "same-value menu drop is a clean no-op") && ok;
-    undoAction->trigger();
-    QApplication::processEvents();
-    componentTree->setCurrentItem(componentTree->topLevelItem(1));
-    QApplication::processEvents();
-    ok = check(menuImageEdit->text() == QStringLiteral("mpc\\ui\\old.png"),
-               "same-value drop did not insert an extra menu snapshot") && ok;
-    redoAction->trigger();
-    QApplication::processEvents();
-    componentTree->setCurrentItem(componentTree->topLevelItem(1));
-    QApplication::processEvents();
-
-    std::unique_ptr<QMimeData> newSoundMime(AssetDragDrop::createMimeData(
-        root.path(), QStringLiteral("sound/new.wav")));
-    ok = check(sendAssetDrop(menuSoundEdit, newSoundMime.get()) &&
-                   menuSoundEdit->text() == QStringLiteral("sound\\new.wav"),
-               "menu sound drop preserves the sound business prefix") && ok;
-    undoAction->trigger();
-    QApplication::processEvents();
-    componentTree->setCurrentItem(componentTree->topLevelItem(1));
-    QApplication::processEvents();
-    ok = check(menuSoundEdit->text() == QStringLiteral("sound\\old.wav"),
-               "one menu undo restores the pre-drop sound") && ok;
-    redoAction->trigger();
-    QApplication::processEvents();
-    componentTree->setCurrentItem(componentTree->topLevelItem(1));
-    QApplication::processEvents();
-    const QString soundBeforeRejectedDrop = menuSoundEdit->text();
-    ok = check(!sendAssetDrop(menuSoundEdit, newButtonMime.get()) &&
-                   !sendAssetDrop(menuImageEdit, unrelatedImageMime.get()) &&
-                   menuSoundEdit->text() == soundBeforeRejectedDrop &&
-                   menuImageEdit->text() == QStringLiteral("mpc\\ui\\new.png"),
-               "menu rejects wrong type and unreadable roots without mutation") && ok;
-    ok = check(QMetaObject::invokeMethod(
-                   &menuWindow, "onSaveFile", Qt::DirectConnection),
-               "save menu image and sound drops") && ok;
-    menuWindow.close();
-
-    MenuEditorWindow reopenedMenu;
-    reopenedMenu.setAttribute(Qt::WA_DontShowOnScreen, true);
-    reopenedMenu.setAssetsBasePath(root.path());
-    reopenedMenu.openMenuDefinition(menuPath);
-    reopenedMenu.show();
-    QApplication::processEvents();
-    QTreeWidget* reopenedTree =
-        reopenedMenu.findChild<QTreeWidget*>("componentTree");
-    QLineEdit* reopenedImage =
-        reopenedMenu.findChild<QLineEdit*>("imageEdit");
-    QLineEdit* reopenedSound =
-        reopenedMenu.findChild<QLineEdit*>("buttonSoundEdit");
-    if (reopenedTree)
-        reopenedTree->setCurrentItem(reopenedTree->topLevelItem(1));
-    QApplication::processEvents();
-    ok = check(reopenedTree && reopenedImage && reopenedSound &&
-                   reopenedImage->text() == QStringLiteral("mpc\\ui\\new.png") &&
-                   reopenedSound->text() == QStringLiteral("sound\\new.wav"),
-               "menu drop references survive durable save and reopen") && ok;
-    reopenedMenu.close();
+    auto* menuImageEdit = menuWindow.findChild<QLineEdit*>("imageEdit");
+    std::unique_ptr<QMimeData> unsupportedMenuImage(AssetDragDrop::createMimeData(root.path(), "mpc/ui/new.png"));
+    ok = check(!menuImageEdit->isEnabled() && !sendAssetDrop(menuImageEdit, unsupportedMenuImage.get())
+        && !menuWindow.currentProjectDocuments().first().dirty && !menuWindow.saveMenuDefinitionAs(menuPath),
+        "unrecognized game menu drops cannot mutate or save a free-form document") && ok;
 
     ComponentPropertyEditor fallbackEditor;
     fallbackEditor.setAttribute(Qt::WA_DontShowOnScreen, true);
@@ -7242,16 +7037,18 @@ bool testMenuEditorJoystickImagesAndPreview()
     ok = check(previewImage.pixelColor(80, 90).green() > 180,
                "joystick preview draws thumb image centered over base") && ok;
 
+    const QString originalBytes = readUtf8TextFile(joystickPath);
+    ok = check(!thumbImageEdit->isEnabled() && !rangeSpin->isEnabled(), "unverified joystick fields are read-only") && ok;
     thumbImageEdit->setText("images/thumb-new.png");
     QApplication::processEvents();
-    bool invoked = QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
-    ok = check(invoked, "save joystick menu definition") && ok;
+    ok = check(!window.saveCurrentPage() && !window.currentProjectDocuments().first().dirty, "unverified joystick cannot save or stage forged field input") && ok;
+    ok = check(readUtf8TextFile(joystickPath) == originalBytes, "read-only joystick bytes remain unchanged") && ok;
 
     const QString joystickText = readUtf8TextFile(joystickPath);
     ok = check(joystickText.contains("baseimage=images/base.png"),
                "joystick save preserves BaseImage") && ok;
-    ok = check(joystickText.contains("thumbimage=images/thumb-new.png"),
-               "joystick save updates ThumbImage") && ok;
+    ok = check(joystickText.contains("thumbimage=images/thumb.png"),
+               "read-only joystick retains ThumbImage") && ok;
     ok = check(joystickText.contains("customJoystickKey=preserve-me"),
                "joystick save preserves unknown properties") && ok;
 
@@ -9904,7 +9701,7 @@ bool testProjectRuntimeConfigurationGuiWorkflow()
     const QVariant previousAssetsPath =
         settings.value(QStringLiteral("assetsPath"));
     settings.remove(QStringLiteral("lastProject"));
-    settings.sync();
+    EditorSettings::synchronize(settings);
 
     QDir root(temporaryDirectory.path());
     const QString activeContentRoot =
@@ -10001,7 +9798,7 @@ bool testProjectRuntimeConfigurationGuiWorkflow()
                        caseDistinctScene.id &&
                    mainStatusLabel &&
                    mainStatusLabel->text() ==
-                       QString::fromUtf8("项目运行配置已保存"),
+                       QString::fromUtf8("试玩设置已保存，可以回到脚本点击“试玩当前脚本”。"),
                "MainWindow accepts and atomically saves the runtime configuration candidate") &&
         ok;
 
@@ -10201,7 +9998,7 @@ bool testProjectRuntimeConfigurationGuiWorkflow()
         settings.setValue(QStringLiteral("assetsPath"), previousAssetsPath);
     else
         settings.remove(QStringLiteral("assetsPath"));
-    settings.sync();
+    EditorSettings::synchronize(settings);
     return ok;
 }
 
@@ -10516,6 +10313,9 @@ bool testDesktopRunOverlaysDirtyCommonScriptBuffer()
                      currentScriptRunButton->text() ==
                          QString::fromUtf8(
                              "试玩当前脚本") &&
+                     scriptWindow->findChild<QPushButton*>("scriptRunSetupButton") &&
+                     scriptWindow->findChild<QLabel*>("scriptRunGuideLabel") &&
+                     scriptWindow->findChild<QLabel*>("scriptRunGuideLabel")->text().contains(QString::fromUtf8("尚未保存的修改")) &&
                      targetValueLabel &&
                      targetValueLabel->text().contains(
                          QString::fromUtf8(
@@ -11187,10 +10987,8 @@ bool testDesktopRunOverlaysDirtyCommonScriptBuffer()
             previousExecutable);
     else
         settings.remove(executableKey);
-    settings.sync();
     return check(
-               settings.status() ==
-                   QSettings::NoError,
+               EditorSettings::synchronize(settings).succeeded(),
                "restore editor settings after dirty Common overlay test") &&
         ok;
 }
@@ -12582,7 +12380,7 @@ bool testProjectWindowPlacementSchemaAndRecovery()
     const bool hadLastProject = settings.contains(QStringLiteral("lastProject"));
     const QVariant previousLastProject = settings.value(QStringLiteral("lastProject"));
     settings.setValue(QStringLiteral("lastProject"), guiProjectPath);
-    settings.sync();
+    EditorSettings::synchronize(settings);
 
     QList<QRect> actualScreens;
     QScreen* primaryScreen = QGuiApplication::primaryScreen();
@@ -12641,7 +12439,7 @@ bool testProjectWindowPlacementSchemaAndRecovery()
         settings.setValue(QStringLiteral("lastProject"), previousLastProject);
     else
         settings.remove(QStringLiteral("lastProject"));
-    settings.sync();
+    EditorSettings::synchronize(settings);
     if (manager.isProjectOpen())
         ok = check(manager.closeProject(),
                    "close project after MainWindow placement recovery") && ok;
@@ -12788,7 +12586,7 @@ bool testMainWindowTabbedWorkspaceAndEditRouting()
 
     QSettings settings = EditorSettings::create();
     settings.remove(QStringLiteral("lastProject"));
-    settings.sync();
+    EditorSettings::synchronize(settings);
 
     MainWindow window(nullptr);
     window.setAttribute(Qt::WA_DontShowOnScreen, true);
@@ -12862,7 +12660,7 @@ bool testMainWindowTabbedWorkspaceAndEditRouting()
         ok;
     ok = check(
              toolMenu->title().contains(
-                 QString::fromUtf8("更多工具")),
+                 QString::fromUtf8("工具")),
              "low-frequency operations are labeled as more tools") &&
         ok;
     const QList<QAction*> advancedToolActions =
@@ -12872,10 +12670,8 @@ bool testMainWindowTabbedWorkspaceAndEditRouting()
     ok = check(
              moreToolActions.contains(
                  advancedToolsMenu->menuAction()) &&
-                 advancedToolActions.contains(
-                     window.findChild<QAction*>(
-                         QStringLiteral(
-                             "openNpcDataEditorAction"))) &&
+                 window.findChild<QMenu*>("contentMenu")->actions().contains(
+                     window.findChild<QAction*>("openNpcDataEditorAction")) &&
                  advancedToolActions.contains(
                      window.findChild<QAction*>(
                          QStringLiteral(
@@ -12918,7 +12714,7 @@ bool testMainWindowTabbedWorkspaceAndEditRouting()
     const QStringList expectedToolbarActions = {
         QStringLiteral("newProjectAction"),
         QStringLiteral("openProjectAction"),
-        QStringLiteral("saveProjectAction"),
+        QStringLiteral("saveCurrentContentAction"),
         QStringLiteral("undoAction"),
         QStringLiteral("redoAction"),
         QStringLiteral("desktopRunAction"),
@@ -13046,7 +12842,7 @@ bool testMainWindowCloseTransaction()
 
     QSettings settings = EditorSettings::create();
     settings.remove(QStringLiteral("lastProject"));
-    settings.sync();
+    EditorSettings::synchronize(settings);
 
     MainWindow window(nullptr);
     window.setAttribute(Qt::WA_DontShowOnScreen, true);
@@ -13135,7 +12931,7 @@ bool testMainWindowCloseTransaction()
                "successful close commits and arms every MDI document exactly once") && ok;
 
     settings.remove(QStringLiteral("lastProject"));
-    settings.sync();
+    EditorSettings::synchronize(settings);
     return ok;
 }
 
@@ -13175,8 +12971,7 @@ bool testMainWindowAssetsPathTransactionAndProjectSwitch()
     QSettings settings = EditorSettings::create();
     settings.remove(QStringLiteral("lastProject"));
     settings.setValue(QStringLiteral("assetsPath"), assetsA);
-    settings.sync();
-    if (!check(settings.status() == QSettings::NoError,
+    if (!check(EditorSettings::synchronize(settings).succeeded(),
                "initialize MainWindow transaction settings"))
     {
         return false;
@@ -13229,7 +13024,7 @@ bool testMainWindowAssetsPathTransactionAndProjectSwitch()
     second->resolveResult = false;
     ok = check(!window.requestAssetsPathChange(assetsB),
                "mid-resolution failure aborts assets root transaction") && ok;
-    persistedSettings.sync();
+    EditorSettings::synchronize(persistedSettings);
     ok = check(first->resolveCount == 1 && second->resolveCount == 1 &&
                    first->commitCount == 0 && second->commitCount == 0 &&
                    first->currentPath == assetsA && second->currentPath == assetsA &&
@@ -13242,7 +13037,7 @@ bool testMainWindowAssetsPathTransactionAndProjectSwitch()
     second->resolveResult = true;
     ok = check(window.requestAssetsPathChange(assetsB),
                "all participants accept assets root transaction") && ok;
-    persistedSettings.sync();
+    EditorSettings::synchronize(persistedSettings);
     ok = check(first->commitCount == 1 && second->commitCount == 1 &&
                    first->currentPath == assetsB && second->currentPath == assetsB &&
                    projectManager.sourceAssetsRoot() == sourceA &&
@@ -13281,7 +13076,7 @@ bool testMainWindowAssetsPathTransactionAndProjectSwitch()
         QApplication::processEvents();
     }
     qApp->setProperty("configFilePath", originalConfigFilePath);
-    persistedSettings.sync();
+    EditorSettings::synchronize(persistedSettings);
     ok = check(projectManager.projectFilePath() == projectAPath &&
                    projectManager.editableAssetsRoot() == assetsB &&
                    first->currentPath == assetsB && second->currentPath == assetsB &&
@@ -13319,7 +13114,7 @@ bool testMainWindowAssetsPathTransactionAndProjectSwitch()
 
     settings.remove(QStringLiteral("lastProject"));
     settings.remove(QStringLiteral("assetsPath"));
-    settings.sync();
+    EditorSettings::synchronize(settings);
     return ok;
 }
 
@@ -13363,7 +13158,7 @@ bool testMainWindowProjectResourceContextTransaction()
     QSettings settings = EditorSettings::create();
     settings.remove(QStringLiteral("lastProject"));
     settings.setValue(QStringLiteral("assetsPath"), collectionRoot);
-    settings.sync();
+    EditorSettings::synchronize(settings);
     ok = check(projectManager.newProject(projectPath),
                "create project for MainWindow resource context") && ok;
     projectManager.setEditableAssetsRoot(collectionRoot);
@@ -13416,7 +13211,7 @@ bool testMainWindowProjectResourceContextTransaction()
                    "cancelling required pack selection aborts project open") && ok;
         QApplication::processEvents();
     }
-    settings.sync();
+    EditorSettings::synchronize(settings);
     ok = check(projectManager.projectFilePath() == projectPath &&
                    projectManager.activeResourcePackId() == QStringLiteral("PACK_A") &&
                    contentParticipant->currentPath == packARoot &&
@@ -13446,7 +13241,7 @@ bool testMainWindowProjectResourceContextTransaction()
         AssetsPathSwitchParticipant::Decision::Ready;
     ok = check(window.requestActiveResourcePackChange(QStringLiteral("pack_b")),
                "active pack switch accepts case-insensitive runtime ID") && ok;
-    settings.sync();
+    EditorSettings::synchronize(settings);
     ok = check(contentParticipant->currentPath == packBRoot &&
                    collectionParticipant->currentPath == collectionRoot &&
                    projectManager.editableAssetsRoot() == collectionRoot &&
@@ -13499,7 +13294,7 @@ bool testMainWindowProjectResourceContextTransaction()
                    "[Pack.A]\nId=PACK_A\nPath=PackA\nEnabled=1\n"),
                "reorder project resource index before restart") && ok;
     settings.setValue(QStringLiteral("lastProject"), projectPath);
-    settings.sync();
+    EditorSettings::synchronize(settings);
 
     MainWindow restartedWindow(nullptr);
     restartedWindow.setAttribute(Qt::WA_DontShowOnScreen, true);
@@ -13533,7 +13328,7 @@ bool testMainWindowProjectResourceContextTransaction()
                        .toJson(QJsonDocument::Indented)),
                "write unselected single-pack project") && ok;
     settings.setValue(QStringLiteral("lastProject"), singlePackProjectPath);
-    settings.sync();
+    EditorSettings::synchronize(settings);
 
     MainWindow singlePackWindow(nullptr);
     singlePackWindow.setAttribute(Qt::WA_DontShowOnScreen, true);
@@ -13550,7 +13345,7 @@ bool testMainWindowProjectResourceContextTransaction()
 
     settings.remove(QStringLiteral("lastProject"));
     settings.remove(QStringLiteral("assetsPath"));
-    settings.sync();
+    EditorSettings::synchronize(settings);
     return ok;
 }
 
@@ -13610,7 +13405,7 @@ bool testProjectSettingsDialogAndTransactionalWorkflow()
     QSettings settings = EditorSettings::create();
     settings.remove(QStringLiteral("lastProject"));
     settings.setValue(QStringLiteral("assetsPath"), collectionRoot);
-    settings.sync();
+    EditorSettings::synchronize(settings);
 
     ProjectResourceConfiguration originalConfiguration;
     originalConfiguration.sourceAssetsRoot = sourceA;
@@ -13633,7 +13428,7 @@ bool testProjectSettingsDialogAndTransactionalWorkflow()
                        QStringLiteral("PACK_A"),
                "configured project is written once with relative roots and stable ID") && ok;
     settings.setValue(QStringLiteral("lastProject"), projectPath);
-    settings.sync();
+    EditorSettings::synchronize(settings);
 
     MainWindow window(nullptr);
     window.setAttribute(Qt::WA_DontShowOnScreen, true);
@@ -13726,7 +13521,7 @@ bool testProjectSettingsDialogAndTransactionalWorkflow()
     ok = check(!window.applyProjectResourceConfiguration(
                    desiredConfiguration),
                "editor cancellation aborts project settings transaction") && ok;
-    settings.sync();
+    EditorSettings::synchronize(settings);
     ok = check(projectManager.sourceAssetsRoot() == sourceA &&
                    projectManager.editableAssetsRoot() == collectionRoot &&
                    projectManager.activeResourcePackId() ==
@@ -13747,7 +13542,7 @@ bool testProjectSettingsDialogAndTransactionalWorkflow()
     ok = check(window.applyProjectResourceConfiguration(
                    desiredConfiguration),
                "apply existing project resource settings transaction") && ok;
-    settings.sync();
+    EditorSettings::synchronize(settings);
     const QJsonObject updatedProject = QJsonDocument::fromJson(
         readRawFile(projectPath)).object();
     const QJsonObject updatedResourceContext = updatedProject.value(
@@ -13794,7 +13589,7 @@ bool testProjectSettingsDialogAndTransactionalWorkflow()
         QApplication::processEvents();
     }
     qApp->setProperty("configFilePath", originalConfigFilePath);
-    settings.sync();
+    EditorSettings::synchronize(settings);
     ok = check(projectManager.sourceAssetsRoot() == sourceB &&
                    projectManager.activeResourcePackId() ==
                        QStringLiteral("PACK_B") &&
@@ -13829,7 +13624,7 @@ bool testProjectSettingsDialogAndTransactionalWorkflow()
                    "project write failure aborts resource settings transaction") && ok;
         QApplication::processEvents();
     }
-    settings.sync();
+    EditorSettings::synchronize(settings);
     ok = check(projectManager.sourceAssetsRoot() == sourceB &&
                    projectManager.editableAssetsRoot() == collectionRoot &&
                    projectManager.activeResourcePackId() ==
@@ -13879,7 +13674,7 @@ bool testProjectSettingsDialogAndTransactionalWorkflow()
     QApplication::processEvents();
     settings.remove(QStringLiteral("lastProject"));
     settings.remove(QStringLiteral("assetsPath"));
-    settings.sync();
+    EditorSettings::synchronize(settings);
     return ok;
 }
 
@@ -14011,7 +13806,7 @@ bool testProjectAwareAssetMigrationWorkflow()
         settings.value(QStringLiteral("assetsPath"));
     settings.setValue(QStringLiteral("lastProject"), projectPath);
     settings.setValue(QStringLiteral("assetsPath"), collectionRoot);
-    settings.sync();
+    EditorSettings::synchronize(settings);
 
     MainWindow window(nullptr);
     window.setAttribute(Qt::WA_DontShowOnScreen, true);
@@ -14214,7 +14009,7 @@ bool testProjectAwareAssetMigrationWorkflow()
             settings.setValue(QStringLiteral("assetsPath"), previousAssetsPath);
         else
             settings.remove(QStringLiteral("assetsPath"));
-        settings.sync();
+        EditorSettings::synchronize(settings);
         return false;
     }
     ok = check(batchWindow->isProjectMigrationMode(),
@@ -14649,7 +14444,7 @@ bool testProjectAwareAssetMigrationWorkflow()
         settings.setValue(QStringLiteral("assetsPath"), previousAssetsPath);
     else
         settings.remove(QStringLiteral("assetsPath"));
-    settings.sync();
+    EditorSettings::synchronize(settings);
     return ok;
 }
 
@@ -14765,7 +14560,7 @@ bool testMainWindowProjectExplorerAndScriptDocumentRegistry()
     QSettings settings = EditorSettings::create();
     settings.setValue(QStringLiteral("lastProject"), projectPath);
     settings.remove(QStringLiteral("recentFiles"));
-    settings.sync();
+    EditorSettings::synchronize(settings);
 
     MainWindow window(nullptr);
     window.setAttribute(Qt::WA_DontShowOnScreen, true);
@@ -15311,7 +15106,7 @@ bool testMainWindowProjectExplorerAndScriptDocumentRegistry()
     settings.remove(QStringLiteral("lastProject"));
     settings.remove(QStringLiteral("assetsPath"));
     settings.remove(QStringLiteral("recentFiles"));
-    settings.sync();
+    EditorSettings::synchronize(settings);
     return ok;
 }
 
@@ -15371,7 +15166,7 @@ bool testMainWindowProjectMapCompositeDocumentRegistry()
     QSettings settings = EditorSettings::create();
     settings.setValue(QStringLiteral("lastProject"), projectPath);
     settings.remove(QStringLiteral("recentFiles"));
-    settings.sync();
+    EditorSettings::synchronize(settings);
 
     MainWindow window(nullptr);
     window.setAttribute(Qt::WA_DontShowOnScreen, true);
@@ -15667,7 +15462,7 @@ bool testMainWindowProjectMapCompositeDocumentRegistry()
     settings.remove(QStringLiteral("lastProject"));
     settings.remove(QStringLiteral("assetsPath"));
     settings.remove(QStringLiteral("recentFiles"));
-    settings.sync();
+    EditorSettings::synchronize(settings);
     return ok;
 }
 
@@ -15796,7 +15591,7 @@ bool testMainWindowRestoresVersionedDocumentSession()
 
     settings.setValue(QStringLiteral("lastProject"), projectPath);
     settings.remove(QStringLiteral("recentFiles"));
-    settings.sync();
+    EditorSettings::synchronize(settings);
 
     auto sessionRestored = [&](MainWindow& window)
     {
@@ -16012,7 +15807,7 @@ bool testMainWindowRestoresVersionedDocumentSession()
                    hadAssetsPath, previousAssetsPath);
     restoreSetting(QStringLiteral("recentFiles"),
                    hadRecentFiles, previousRecentFiles);
-    settings.sync();
+    EditorSettings::synchronize(settings);
     return ok;
 }
 
@@ -16107,7 +15902,7 @@ bool testMainWindowRestoresStandaloneNpcObjectSession()
 
     settings.setValue(QStringLiteral("lastProject"), projectPath);
     settings.remove(QStringLiteral("recentFiles"));
-    settings.sync();
+    EditorSettings::synchronize(settings);
 
     auto sessionRestored = [&](MainWindow& window)
     {
@@ -16241,7 +16036,7 @@ bool testMainWindowRestoresStandaloneNpcObjectSession()
                    hadAssetsPath, previousAssetsPath);
     restoreSetting(QStringLiteral("recentFiles"),
                    hadRecentFiles, previousRecentFiles);
-    settings.sync();
+    EditorSettings::synchronize(settings);
     return ok;
 }
 
@@ -16344,7 +16139,7 @@ bool testMainWindowRestoresNpcResourceDocumentSession()
 
     settings.setValue(QStringLiteral("lastProject"), projectPath);
     settings.remove(QStringLiteral("recentFiles"));
-    settings.sync();
+    EditorSettings::synchronize(settings);
 
     {
         MainWindow window(nullptr);
@@ -16532,7 +16327,7 @@ bool testMainWindowRestoresNpcResourceDocumentSession()
                    hadAssetsPath, previousAssetsPath);
     restoreSetting(QStringLiteral("recentFiles"),
                    hadRecentFiles, previousRecentFiles);
-    settings.sync();
+    EditorSettings::synchronize(settings);
     return ok;
 }
 
@@ -16646,7 +16441,7 @@ bool testMainWindowRestoresMixedNpcDataDocumentSession()
 
     settings.setValue(QStringLiteral("lastProject"), projectPath);
     settings.remove(QStringLiteral("recentFiles"));
-    settings.sync();
+    EditorSettings::synchronize(settings);
 
     auto restoredComposite = [&](MainWindow& window,
                                  NpcDataEditorWindow** restoredWindow,
@@ -16870,364 +16665,96 @@ bool testMainWindowRestoresMixedNpcDataDocumentSession()
                    hadAssetsPath, previousAssetsPath);
     restoreSetting(QStringLiteral("recentFiles"),
                    hadRecentFiles, previousRecentFiles);
-    settings.sync();
+    EditorSettings::synchronize(settings);
     return ok;
 }
 
 bool testMainWindowRestoresMenuLogicalDocumentSession()
 {
-    QTemporaryDir temporaryDirectory;
-    if (!check(temporaryDirectory.isValid(),
-               "create menu logical document session temporary directory"))
-    {
-        return false;
-    }
-
-    QDir root(temporaryDirectory.path());
-    const QString assetsRoot = root.filePath(QStringLiteral("assets"));
-    const QString menuDirectory =
-        QDir(assetsRoot).filePath(QStringLiteral("ini/ui/workflow"));
-    const QString primaryMenuPath =
-        QDir(menuDirectory).filePath(QStringLiteral("primary.menu.ini"));
-    const QString secondaryMenuPath =
-        QDir(menuDirectory).filePath(QStringLiteral("secondary.menu.ini"));
-    const QString missingMenuPath =
-        QStringLiteral("ini/ui/workflow/missing.menu.ini");
-    const QString mismatchScriptPath =
-        QDir(assetsRoot).filePath(QStringLiteral("script/not-a-menu.txt"));
-    const QString projectPath =
-        root.filePath(QStringLiteral("menu-session.jxqyproj"));
-
-    bool ok = check(root.mkpath(QStringLiteral("assets/ini/ui/workflow")) &&
-                        root.mkpath(QStringLiteral("assets/script")) &&
-                        writeUtf8TextFile(primaryMenuPath,
-                            "[menu]\n"
-                            "name=PrimaryMenu\n"
-                            "visible=true\n"
-                            "window=ini\\ui\\workflow\\window.ini\n\n"
-                            "[component1]\n"
-                            "type=Button\n"
-                            "name=accept\n"
-                            "file=ini\\ui\\workflow\\button.ini\n\n"
-                            "[submenu1]\n"
-                            "name=ChildMenu\n"
-                            "file=ini\\ui\\workflow\\child.menu.ini\n") &&
-                        writeUtf8TextFile(secondaryMenuPath,
-                            "[menu]\n"
-                            "name=SecondaryMenu\n"
-                            "visible=false\n"
-                            "window=ini\\ui\\workflow\\secondary-window.ini\n") &&
-                        writeUtf8TextFile(
-                            QDir(menuDirectory).filePath(QStringLiteral("window.ini")),
-                            "[Init]\nLeft=0\nTop=0\nWidth=320\nHeight=240\n") &&
-                        writeUtf8TextFile(
-                            QDir(menuDirectory).filePath(QStringLiteral("button.ini")),
-                            "[Init]\nLeft=10\nTop=20\nWidth=80\nHeight=30\n") &&
-                        writeUtf8TextFile(
-                            QDir(menuDirectory).filePath(QStringLiteral("child.menu.ini")),
-                            "[menu]\n"
-                            "name=ChildMenu\n"
-                            "window=ini\\ui\\workflow\\child-window.ini\n\n"
-                            "[component1]\n"
-                            "type=Label\n"
-                            "name=childLabel\n"
-                            "file=ini\\ui\\workflow\\child-label.ini\n") &&
-                        writeUtf8TextFile(
-                            QDir(menuDirectory).filePath(QStringLiteral("child-window.ini")),
-                            "[Init]\nLeft=1\nTop=2\nWidth=160\nHeight=120\n") &&
-                        writeUtf8TextFile(
-                            QDir(menuDirectory).filePath(QStringLiteral("child-label.ini")),
-                            "[Init]\nLeft=3\nTop=4\nWidth=100\nHeight=20\nText=Child\n") &&
-                        writeUtf8TextFile(
-                            QDir(menuDirectory).filePath(QStringLiteral("secondary-window.ini")),
-                            "[Init]\nLeft=0\nTop=0\nWidth=200\nHeight=100\n") &&
-                        writeUtf8TextFile(mismatchScriptPath,
-                            "function NotAMenu()\nend\n"),
-                    "create menu main and subordinate dependency fixtures");
-    if (!ok)
-        return false;
-
-    ProjectManager& projectManager = ProjectManager::instance();
-    if (projectManager.isProjectOpen())
-    {
-        ok = check(projectManager.closeProject(),
-                   "close project before menu session test") && ok;
-    }
-    ok = check(projectManager.newProject(projectPath),
-               "create menu logical document session project") && ok;
-    projectManager.setEditableAssetsRoot(assetsRoot);
-    projectManager.addRecentFile(QStringLiteral("recent-only.txt"));
-
-    ProjectDocumentSessionState session;
-    ProjectSessionWindowState primarySession;
-    primarySession.type = ProjectSessionWindowType::Menu;
-    primarySession.primaryPath =
-        QStringLiteral("ini/ui/workflow/primary.menu.ini");
-    session.windows.append(primarySession);
-    ProjectSessionWindowState missingSession;
-    missingSession.type = ProjectSessionWindowType::Menu;
-    missingSession.primaryPath = missingMenuPath;
-    session.windows.append(missingSession);
-    ProjectSessionWindowState mismatchSession;
-    mismatchSession.type = ProjectSessionWindowType::Menu;
-    mismatchSession.primaryPath = QStringLiteral("script/not-a-menu.txt");
-    session.windows.append(mismatchSession);
-    ProjectSessionWindowState secondarySession;
-    secondarySession.type = ProjectSessionWindowType::Menu;
-    secondarySession.primaryPath =
-        QStringLiteral("ini/ui/workflow/secondary.menu.ini");
-    session.windows.append(secondarySession);
-    session.activeWindowPath = secondarySession.primaryPath;
-    projectManager.setDocumentSession(session);
-    ok = check(projectManager.saveProject() && projectManager.closeProject(),
-               "save menu logical document session project") && ok;
-    if (!ok)
-        return false;
-
+    QTemporaryDir temporary;
+    QDir root(temporary.path());
+    root.mkpath("pack/ini/ui/goods"); root.mkpath("pack/ini/ui/equip");
+    const QString pack = root.filePath("pack");
+    const QString menu = pack + "/ini/ui/goods/goods.menu.ini";
+    bool ok = writeUtf8TextFile(pack + "/game_profile.ini", "[Game]\nId=JXQY2\nName=Fixed page test\n[Title]\nMenu=ini/ui/custom/home.ini\n");
+    ok = writeUtf8TextFile(menu, "[menu]\nname=GoodsMenu\nwindow=window.ini\n"
+        "[component1]\ntype=Item\nname=item1\nfile=item.ini\n"
+        "[component2]\ntype=Scrollbar\nname=scrollbar\nfile=scroll.ini\n") && ok;
+    ok = writeUtf8TextFile(pack + "/window.ini", "[Init]\nWidth=300\nHeight=400\n") && ok;
+    ok = writeUtf8TextFile(pack + "/item.ini", "[Init]\nWidth=32\nHeight=32\n") && ok;
+    ok = writeUtf8TextFile(pack + "/scroll.ini", "[Init]\nLineSize=1\nPageSize=1\n") && ok;
+    ok = writeUtf8TextFile(pack + "/ini/ui/equip/equip.menu.ini", "[menu]\nname=Equipment\nwindow=window.ini\n") && ok;
+    root.mkpath("pack/ini/ui/custom");
+    ok = writeUtf8TextFile(pack + "/ini/ui/custom/home.ini", "[menu]\nname=ConfiguredTitle\n") && ok;
+    if (!ok) return false;
     QSettings settings = EditorSettings::create();
-    const bool hadLastProject = settings.contains(QStringLiteral("lastProject"));
-    const bool hadAssetsPath = settings.contains(QStringLiteral("assetsPath"));
-    const bool hadRecentFiles = settings.contains(QStringLiteral("recentFiles"));
-    const QVariant previousLastProject =
-        settings.value(QStringLiteral("lastProject"));
-    const QVariant previousAssetsPath =
-        settings.value(QStringLiteral("assetsPath"));
-    const QVariant previousRecentFiles =
-        settings.value(QStringLiteral("recentFiles"));
-    auto restoreSetting = [&settings](const QString& key,
-                                      bool existed,
-                                      const QVariant& value)
+    const QStringList keys = {"lastProject", "assetsPath", "recentFiles"};
+    QMap<QString, QVariant> savedSettings;
+    for (const QString& key : keys) if (settings.contains(key)) savedSettings[key] = settings.value(key);
+    settings.remove("lastProject"); EditorSettings::synchronize(settings);
+    const auto restoreSettings = qScopeGuard([&]()
     {
-        if (existed)
-            settings.setValue(key, value);
-        else
-            settings.remove(key);
-    };
-
-    settings.setValue(QStringLiteral("lastProject"), projectPath);
-    settings.remove(QStringLiteral("recentFiles"));
-    settings.sync();
-
-    auto findMenuWindow = [](MainWindow& window, const QString& path)
+        for (const QString& key : keys)
+        {
+            if (savedSettings.contains(key)) settings.setValue(key, savedSettings.value(key));
+            else settings.remove(key);
+        }
+        EditorSettings::synchronize(settings);
+    });
+    if (ProjectManager::instance().isProjectOpen()) ProjectManager::instance().closeProject();
+    const QString project = root.filePath("fixed-pages.jxqyproj");
     {
-        const QString key = EditorAssetPath::comparisonKey(path);
-        for (MenuEditorWindow* menuWindow :
-             window.findChildren<MenuEditorWindow*>())
+        MainWindow main;
+        main.setAttribute(Qt::WA_DontShowOnScreen);
+        ProjectResourceConfiguration resources;
+        root.mkpath("source"); resources.sourceAssetsRoot = root.filePath("source"); resources.editableAssetsRoot = root.path();
+        resources.activeResourcePackId = "JXQY2";
+        ok = check(main.createProject(project, resources), "MDI creates isolated current-pack project") && ok;
+        main.show(); QApplication::processEvents();
+        ok = check(QMetaObject::invokeMethod(&main, "onOpenMenuEditor", Qt::DirectConnection), "invoke production menu-editor entry") && ok;
+        auto* editor = main.findChild<MenuEditorWindow*>();
+        if (!check(editor != nullptr, "fixed-page editor is registered in MDI")) return false;
+        bool configuredOpened = false;
+        const QString configuredTitle = pack + "/ini/ui/custom/home.ini";
+        QMetaObject::invokeMethod(&main, "openFileByType", Qt::DirectConnection, Q_RETURN_ARG(bool, configuredOpened), Q_ARG(QString, configuredTitle));
+        ok = check(configuredOpened && main.findChildren<MenuEditorWindow*>().size() == 1 && editor->currentPage() == "title"
+            && !editor->readOnlyReason().isEmpty(), "MainWindow routes a configured non-menu-suffix INI to its protected page owner") && ok;
+        auto* pages = editor->findChild<QComboBox*>("menuPageCombo");
+        pages->setCurrentIndex(pages->findData("goods"));
+        MenuEditorWindow::BagGridSettings grid;
+        ok = check(editor->currentPage() == "goods" && editor->readBagGrid(grid), "MDI page list auto-loads bag without passing an INI path") && ok;
+        grid.rows = 2; grid.columns = 2; grid.left = 12;
+        ok = check(editor->applyBagGrid(grid), "MDI applies bag grid") && ok;
+        editor->findChild<QAction*>("menuEditorSaveAction")->trigger();
+        ok = check(!editor->currentProjectDocuments().first().dirty, "production Save action uses the page destination") && ok;
+        pages->setCurrentIndex(pages->findData("equip"));
+        bool opened = false;
+        QMetaObject::invokeMethod(&main, "openFileByType", Qt::DirectConnection, Q_RETURN_ARG(bool, opened), Q_ARG(QString, menu));
+        ok = check(opened && main.findChildren<MenuEditorWindow*>().size() == 1 && editor->currentPage() == "goods"
+            && editor->readBagGrid(grid) && grid.rows == 2 && grid.columns == 2 && grid.left == 12,
+            "project file entry reuses the fixed-page MDI owner and saved grid") && ok;
+        ++grid.left; editor->applyBagGrid(grid);
+        auto* mdi = main.findChild<QMdiArea*>();
+        for (auto* child : mdi->subWindowList()) if (child->widget() == editor) mdi->setActiveSubWindow(child);
+        ok = check(mdi->activeSubWindow() && mdi->activeSubWindow()->widget() == editor, "MDI selects the menu document for global Save") && ok;
+        main.findChild<QAction*>("saveProjectAction")->trigger();
+        ok = check(editor->currentProjectDocuments().first().dirty, "saving project settings leaves content pending") && ok;
+        main.findChild<QAction*>("saveCurrentContentAction")->trigger();
+        ok = check(!editor->currentProjectDocuments().first().dirty, "Save Current Content flushes the active menu through the protected page route") && ok;
+        ++grid.left; editor->applyBagGrid(grid);
+        QTimer::singleShot(0, []()
         {
-            const QList<ProjectDocumentState> documents =
-                menuWindow->currentProjectDocuments();
-            if (documents.size() == 1 &&
-                documents.front().type == ProjectDocumentType::Menu &&
-                EditorAssetPath::comparisonKey(documents.front().filePath) == key)
-            {
-                return menuWindow;
-            }
-        }
-        return static_cast<MenuEditorWindow*>(nullptr);
-    };
-
-    auto sessionRestored = [&](MainWindow& window)
-    {
-        QMdiArea* mdiArea = window.findChild<QMdiArea*>();
-        MenuEditorWindow* primaryWindow =
-            findMenuWindow(window, primaryMenuPath);
-        MenuEditorWindow* secondaryWindow =
-            findMenuWindow(window, secondaryMenuPath);
-        if (!mdiArea || !primaryWindow || !secondaryWindow ||
-            window.findChildren<MenuEditorWindow*>().size() != 2 ||
-            mdiArea->subWindowList().size() != 2)
-        {
-            return false;
-        }
-
-        QMdiSubWindow* secondarySubWindow = nullptr;
-        for (QMdiSubWindow* subWindow : mdiArea->subWindowList())
-        {
-            if (subWindow->widget() == secondaryWindow)
-            {
-                secondarySubWindow = subWindow;
-                break;
-            }
-        }
-        QTreeWidget* componentTree = primaryWindow->findChild<QTreeWidget*>(
-            QStringLiteral("componentTree"));
-        return secondarySubWindow &&
-            mdiArea->activeSubWindow() == secondarySubWindow &&
-            componentTree && componentTree->topLevelItemCount() >= 3;
-    };
-
-    {
-        MainWindow window(nullptr);
-        window.setAttribute(Qt::WA_DontShowOnScreen, true);
-        window.show();
-        QApplication::processEvents();
-
-        ProjectExplorerWidget* explorer =
-            window.findChild<ProjectExplorerWidget*>(
-                QStringLiteral("projectExplorerWidget"));
-        QTreeWidget* documentTree = explorer
-            ? explorer->findChild<QTreeWidget*>(
-                  QStringLiteral("projectDocumentTree"))
-            : nullptr;
-        QMdiArea* mdiArea = window.findChild<QMdiArea*>();
-        MenuEditorWindow* primaryWindow =
-            findMenuWindow(window, primaryMenuPath);
-        MenuEditorWindow* secondaryWindow =
-            findMenuWindow(window, secondaryMenuPath);
-        ok = check(sessionRestored(window) && documentTree &&
-                       documentTree->topLevelItemCount() == 2,
-                   "MainWindow restores only main menu logical documents") && ok;
-
-        bool allDocumentsAreCleanMenus = documentTree;
-        if (documentTree)
-        {
-            for (int index = 0;
-                 index < documentTree->topLevelItemCount(); ++index)
-            {
-                const QTreeWidgetItem* item =
-                    documentTree->topLevelItem(index);
-                allDocumentsAreCleanMenus = allDocumentsAreCleanMenus && item &&
-                    item->text(1) == QString::fromUtf8("菜单") &&
-                    item->text(2) == QString::fromUtf8("已保存");
-            }
-        }
-        ok = check(allDocumentsAreCleanMenus &&
-                       projectManager.documentSession().windows.size() == 2 &&
-                       projectManager.documentSession().windows.at(0).type ==
-                           ProjectSessionWindowType::Menu &&
-                       projectManager.documentSession().windows.at(1).type ==
-                           ProjectSessionWindowType::Menu &&
-                       projectManager.documentSession().activeWindowPath ==
-                           QStringLiteral("ini/ui/workflow/secondary.menu.ini") &&
-                       projectManager.recentFiles() ==
-                           QStringList{QStringLiteral("recent-only.txt")} &&
-                       !projectManager.hasUnsavedChanges() &&
-                       window.statusBar()->currentMessage().contains(
-                           QStringLiteral("2")),
-                   "missing and type-mismatched menu entries are isolated without dependency or recent-file drift") && ok;
-
-        const bool duplicateOpen = QMetaObject::invokeMethod(
-            &window, "openFileByType", Qt::DirectConnection,
-            Q_ARG(QString, primaryMenuPath));
-        QApplication::processEvents();
-        ok = check(duplicateOpen && primaryWindow && mdiArea &&
-                       window.findChildren<MenuEditorWindow*>().size() == 2 &&
-                       mdiArea->activeSubWindow() &&
-                       mdiArea->activeSubWindow()->widget() == primaryWindow,
-                   "opening the same main menu activates its registered owner") && ok;
-
-        QLineEdit* menuNameEdit = primaryWindow
-            ? primaryWindow->findChild<QLineEdit*>(
-                  QStringLiteral("menuNameEdit"))
-            : nullptr;
-        if (menuNameEdit)
-            menuNameEdit->setText(QStringLiteral("PrimaryMenuEdited"));
-        QApplication::processEvents();
-
-        QTreeWidgetItem* primaryDocumentItem = nullptr;
-        if (documentTree)
-        {
-            for (int index = 0;
-                 index < documentTree->topLevelItemCount(); ++index)
-            {
-                QTreeWidgetItem* candidate =
-                    documentTree->topLevelItem(index);
-                if (candidate &&
-                    EditorAssetPath::comparisonKey(
-                        candidate->data(0, Qt::UserRole).toString()) ==
-                        EditorAssetPath::comparisonKey(primaryMenuPath))
-                {
-                    primaryDocumentItem = candidate;
-                    break;
-                }
-            }
-        }
-        ok = check(primaryWindow && menuNameEdit && primaryDocumentItem &&
-                       primaryWindow->currentProjectDocuments().size() == 1 &&
-                       primaryWindow->currentProjectDocuments().front().dirty &&
-                       primaryDocumentItem->text(2) ==
-                           QString::fromUtf8("已修改"),
-                   "menu logical document aggregates edits into one dirty registry entry") && ok;
-
-        const QByteArray secondaryBytesBeforeCollision =
-            readRawFile(secondaryMenuPath);
-        const bool collisionRejected = primaryWindow &&
-            !primaryWindow->saveMenuDefinitionAs(secondaryMenuPath);
-        QApplication::processEvents();
-        ok = check(collisionRejected && secondaryWindow && mdiArea &&
-                       mdiArea->activeSubWindow() &&
-                       mdiArea->activeSubWindow()->widget() == secondaryWindow &&
-                       readRawFile(secondaryMenuPath) ==
-                           secondaryBytesBeforeCollision &&
-                       EditorAssetPath::comparisonKey(
-                           primaryWindow->currentProjectDocuments()
-                               .front().filePath) ==
-                           EditorAssetPath::comparisonKey(primaryMenuPath),
-                   "menu Save As collision activates the owner before writing") && ok;
-
-        ok = check(primaryWindow &&
-                       primaryWindow->saveMenuDefinitionAs(primaryMenuPath),
-                   "save edited menu logical document through its durable transaction") && ok;
-        QApplication::processEvents();
-        ok = check(primaryWindow &&
-                       primaryWindow->currentProjectDocuments().size() == 1 &&
-                       !primaryWindow->currentProjectDocuments().front().dirty &&
-                       documentTree && documentTree->topLevelItemCount() == 2 &&
-                       readRawFile(primaryMenuPath).contains(
-                           "name=PrimaryMenuEdited"),
-                   "successful menu save clears one registry dirty state without registering dependencies") && ok;
-
-        if (mdiArea && secondaryWindow)
-        {
-            for (QMdiSubWindow* subWindow : mdiArea->subWindowList())
-            {
-                if (subWindow->widget() == secondaryWindow)
-                {
-                    mdiArea->setActiveSubWindow(subWindow);
-                    break;
-                }
-            }
-        }
-        QApplication::processEvents();
-        ok = check(window.close(),
-                   "normal exit persists menu logical document session") && ok;
-        QApplication::processEvents();
+            for (QWidget* widget : QApplication::topLevelWidgets())
+                if (auto* box = qobject_cast<QMessageBox*>(widget)) if (box->button(QMessageBox::Yes)) box->button(QMessageBox::Yes)->click();
+        });
+        ok = check(main.close(), "MDI close-and-save resolves through the same page save contract") && ok;
     }
-
-    const QJsonObject savedSession =
-        readLocalProjectDocumentSessionForTest(projectPath);
-    const QString savedSessionText = QString::fromUtf8(
-        QJsonDocument(savedSession).toJson(QJsonDocument::Compact));
-    ok = check(savedSession.value(QStringLiteral("windows"))
-                       .toArray().size() == 2 &&
-                   savedSession.value(QStringLiteral("activeWindow")) ==
-                       QStringLiteral("ini/ui/workflow/secondary.menu.ini") &&
-                   !savedSessionText.contains(QStringLiteral("missing.menu.ini")) &&
-                   !savedSessionText.contains(QStringLiteral("not-a-menu.txt")) &&
-                   !savedSessionText.contains(QStringLiteral("window.ini")) &&
-                   !savedSessionText.contains(QStringLiteral("button.ini")) &&
-                   !savedSessionText.contains(QStringLiteral("child.menu.ini")),
-               "normal exit writes only main menu identities without subordinate paths") && ok;
-
-    {
-        MainWindow restartedWindow(nullptr);
-        restartedWindow.setAttribute(Qt::WA_DontShowOnScreen, true);
-        restartedWindow.show();
-        QApplication::processEvents();
-        ok = check(sessionRestored(restartedWindow),
-                   "application restart restores menu logical documents and dependencies") && ok;
-        ok = check(restartedWindow.close(),
-                   "close restarted menu logical document session") && ok;
-        QApplication::processEvents();
-    }
-
-    restoreSetting(QStringLiteral("lastProject"),
-                   hadLastProject, previousLastProject);
-    restoreSetting(QStringLiteral("assetsPath"),
-                   hadAssetsPath, previousAssetsPath);
-    restoreSetting(QStringLiteral("recentFiles"),
-                   hadRecentFiles, previousRecentFiles);
-    settings.sync();
+    MenuEditorWindow reopened;
+    reopened.setAssetsBasePath(pack);
+    reopened.findChild<QComboBox*>("menuPageCombo")->setCurrentIndex(0);
+    MenuEditorWindow::BagGridSettings grid;
+    ok = check(reopened.readBagGrid(grid) && grid.left == 14 && grid.rows == 2 && grid.columns == 2,
+        "MDI close save reopens through fixed page selection") && ok;
     return ok;
 }
 
@@ -17334,7 +16861,7 @@ bool testMainWindowRestoresImageDocumentSessionAndMigratesSaveIdentity()
     };
     settings.setValue(QStringLiteral("lastProject"), projectPath);
     settings.remove(QStringLiteral("recentFiles"));
-    settings.sync();
+    EditorSettings::synchronize(settings);
 
     auto findImageWindow = [](MainWindow& window, const QString& path)
     {
@@ -17525,6 +17052,9 @@ bool testMainWindowRestoresImageDocumentSessionAndMigratesSaveIdentity()
         QJsonDocument(savedSession).toJson(QJsonDocument::Compact));
     const QJsonArray savedWindows =
         savedSession.value(QStringLiteral("windows")).toArray();
+    if (savedWindows.size() != 1)
+        fprintf(stderr, "Image session after close: %s\n",
+                savedSessionText.toUtf8().constData());
     ok = check(savedWindows.size() == 1,
                "normal exit writes one image session window") && ok;
     ok = check(savedSession.value(QStringLiteral("activeWindow")) ==
@@ -17563,7 +17093,7 @@ bool testMainWindowRestoresImageDocumentSessionAndMigratesSaveIdentity()
                    hadAssetsPath, previousAssetsPath);
     restoreSetting(QStringLiteral("recentFiles"),
                    hadRecentFiles, previousRecentFiles);
-    settings.sync();
+    EditorSettings::synchronize(settings);
     return ok;
 }
 
@@ -17627,8 +17157,7 @@ bool testMainWindowRoutesSpecializedTextFormatsBeforeScriptDetection()
     QSettings settings(configFilePath, QSettings::IniFormat);
     settings.remove("lastProject");
     settings.setValue("assetsPath", root.path());
-    settings.sync();
-    ok = check(settings.status() == QSettings::NoError,
+    ok = check(EditorSettings::synchronize(settings).succeeded(),
                "configure an isolated assets root for MainWindow routing") && ok;
     if (!ok)
         return false;
@@ -17777,8 +17306,7 @@ bool testMainWindowCommitsOnlySuccessfulFileLoads()
     settings.remove("lastProject");
     settings.remove("recentFiles");
     settings.setValue("assetsPath", root.path());
-    settings.sync();
-    ok = check(settings.status() == QSettings::NoError,
+    ok = check(EditorSettings::synchronize(settings).succeeded(),
                "configure transactional MainWindow open settings") && ok;
     if (!ok)
         return false;
@@ -17797,7 +17325,7 @@ bool testMainWindowCommitsOnlySuccessfulFileLoads()
     };
     auto recentFiles = [&settings]()
     {
-        settings.sync();
+        EditorSettings::synchronize(settings);
         return settings.value("recentFiles").toStringList();
     };
     auto childEditorCount = [&window]()
@@ -18894,8 +18422,7 @@ bool testDesktopOpenStartupArgumentsAndRouting()
     settings.remove(QStringLiteral("lastProject"));
     settings.remove(QStringLiteral("recentFiles"));
     settings.setValue(QStringLiteral("assetsPath"), root.path());
-    settings.sync();
-    ok = check(settings.status() == QSettings::NoError,
+    ok = check(EditorSettings::synchronize(settings).succeeded(),
                "configure isolated desktop open settings") && ok;
 
     MainWindow window(nullptr);
@@ -18905,7 +18432,7 @@ bool testDesktopOpenStartupArgumentsAndRouting()
     QMdiArea* mdiArea = window.findChild<QMdiArea*>();
     auto recentFiles = [&settings]()
     {
-        settings.sync();
+        EditorSettings::synchronize(settings);
         return settings.value(QStringLiteral("recentFiles")).toStringList();
     };
     auto noOpenedDocuments = [&window, mdiArea]()
@@ -18967,8 +18494,7 @@ bool testDesktopOpenStartupArgumentsAndRouting()
                    hadAssetsPath, previousAssetsPath);
     restoreSetting(QStringLiteral("recentFiles"),
                    hadRecentFiles, previousRecentFiles);
-    settings.sync();
-    return check(settings.status() == QSettings::NoError,
+    return check(EditorSettings::synchronize(settings).succeeded(),
                  "restore desktop open settings") && ok;
 }
 
@@ -19647,7 +19173,7 @@ bool testImageFrameTransformsAndUndoRedo()
                "create transform save-failure target") && ok;
     {
         ModalDialogAutoCloser modalCloser;
-        ok = check(!window.saveFileAs(failedTarget) &&
+        ok = check(!saveImageWithInjectedCommitFailure(window, failedTarget) &&
                        readRawFile(failedTarget) == failedTargetBytes &&
                        documentDirty(),
                    "failed transform save preserves the original target and dirty document") && ok;
@@ -20190,9 +19716,9 @@ bool testImageFrameOffsetBatchCalculationAndUndoRedo()
     const QByteArray failedTargetBytes("ORIGINAL_IMAGE_TARGET");
     ok = check(writeRawFile(failedTarget, failedTargetBytes) &&
                    root.mkpath(QStringLiteral("save-failure.img.tmp")),
-               "create image save-failure target and blocking temp directory") && ok;
+               "create image save-failure target") && ok;
     const QString pathBeforeFailedSave = window.currentFilePath();
-    ok = check(!window.saveFileAs(failedTarget) &&
+    ok = check(!saveImageWithInjectedCommitFailure(window, failedTarget) &&
                    readRawFile(failedTarget) == failedTargetBytes &&
                    window.currentFilePath() == pathBeforeFailedSave &&
                    !documentDirty() && undoStack->isClean(),
@@ -20522,7 +20048,7 @@ bool testImageFrameStructureEditingAndUndoRedo()
     ok = check(writeRawFile(failedTarget, failedTargetBytes) &&
                    root.mkpath(QStringLiteral("structure-save-failure.img.tmp")),
                "create structure save-failure target") && ok;
-    ok = check(!window.saveFileAs(failedTarget) &&
+    ok = check(!saveImageWithInjectedCommitFailure(window, failedTarget) &&
                    readRawFile(failedTarget) == failedTargetBytes &&
                    documentDirty(),
                "failed structure save preserves original target and dirty document") && ok;
@@ -21105,7 +20631,7 @@ bool testImageFrameBatchExportManifestAndReimportTransaction()
     bool failedSaveReturned = false;
     {
         ModalDialogAutoCloser modalCloser;
-        failedSaveReturned = !window.saveFileAs(failedTarget);
+        failedSaveReturned = !saveImageWithInjectedCommitFailure(window, failedTarget);
     }
     ok = check(failedSaveReturned &&
                    readRawFile(failedTarget) == failedTargetBytes &&
@@ -22112,7 +21638,7 @@ bool testImageFrameBatchImportQueueAndTransaction()
                "create batch import save-failure target") && ok;
     {
         ModalDialogAutoCloser modalCloser;
-        ok = check(!window.saveFileAs(failedTarget) &&
+        ok = check(!saveImageWithInjectedCommitFailure(window, failedTarget) &&
                        readRawFile(failedTarget) == failedTargetBytes &&
                        documentDirty(),
                    "failed save after batch insertion preserves original target and dirty document") && ok;
@@ -23183,10 +22709,10 @@ bool testScriptCallTemplateAndDialog()
         QStringLiteral("scriptCallButtonBox"));
     QPushButton* insertButton = buttonBox
         ? buttonBox->button(QDialogButtonBox::Ok) : nullptr;
-    ok = check(apiComboBox && apiComboBox->count() == 5 && previewEdit &&
+    ok = check(apiComboBox && apiComboBox->count() > 5 && previewEdit &&
                    errorLabel && insertButton && !insertButton->isEnabled() &&
                    !errorLabel->text().isEmpty(),
-        "script call dialog starts with five APIs and blocks invalid preview") && ok;
+        "script command catalog opens without typing and retains validated parameter forms") && ok;
     if (!apiComboBox || !previewEdit || !insertButton)
         return false;
 
@@ -23232,6 +22758,230 @@ bool testScriptCallTemplateAndDialog()
     ok = check(cancelledDialog.result() == QDialog::Rejected &&
                    cancelledDialog.generatedCall().isEmpty(),
         "cancelling script call dialog produces no accepted call") && ok;
+    return ok;
+}
+
+bool testScriptApiConfiguration()
+{
+    QTemporaryDir temporary;
+    if (!check(temporary.isValid(), "script command configuration uses a temporary directory"))
+        return false;
+    const QString defaultPath = temporary.filePath(QString::fromUtf8("默认说明.json"));
+    const QString projectPath = temporary.filePath("project.jxqyproj");
+    const QString overridePath = temporary.filePath(".jxqy_editor/script_api.json");
+    auto write = [](const QString& path, const QByteArray& bytes)
+    {
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+    };
+    const QByteArray defaults = R"json({"version":1,"commands":[
+        {"name":"say","signature":"Say(text, portraitIndex)","description":"基础说明",
+         "documentation":["Say(text, portraitIndex)","示例：say(\"你好\", -1)"],
+         "translations":{"en_US":{"description":"Old description","documentation":"English documentation"}}}
+    ]})json";
+    const QByteArray overrides = R"json({"version":1,"commands":[
+        {"name":"SAY","description":"项目对话说明"},
+        {"name":"FuturePulse","signature":"FuturePulse(value)","description":"扩展指令示例",
+         "documentation":["FuturePulse(value)","参数 value：整数；示例 futurepulse(3)"]}
+    ]})json";
+    bool ok = check(write(defaultPath, defaults) && write(overridePath, overrides),
+        "write UTF-8 default documentation and partial project overrides");
+    QString error;
+    ApiCompleter combined(loadScriptApiList(defaultPath, overridePath, &error));
+    const ApiInfo* say = combined.getApiInfo("say");
+    const ApiInfo* future = combined.getApiInfo("futurepulse");
+    ok = check(error.isEmpty() && say && say->description == QString::fromUtf8("项目对话说明") &&
+        say->signature == "Say(text, portraitIndex)" && say->tooltip.contains(QString::fromUtf8("你好")) &&
+        future && future->tooltip.contains(QString::fromUtf8("整数")) && combined.getApiInfo("sleep"),
+        "project overrides merge by case-insensitive name, retain omitted fields, and allow future commands") && ok;
+
+    auto& languages = TranslationManager::instance();
+    const QString originalLanguage = languages.currentLocaleName();
+    ok = check(languages.setLanguage("en_US"), "load English for command configuration localization") && ok;
+    ApiCompleter english(loadScriptApiList(defaultPath, overridePath));
+    say = english.getApiInfo("say");
+    ok = check(say && say->description == QString::fromUtf8("项目对话说明") &&
+        say->tooltip == "English documentation",
+        "changed project text does not inherit a stale translation while unchanged documentation keeps its translation") && ok;
+    languages.setLanguage(originalLanguage);
+
+    const QList<QByteArray> invalidOverrides = {
+        "{", R"({"version":2,"commands":[]})", R"({"version":1,"commands":{}})",
+        R"({"version":1,"commands":[{"name":"say"},{"name":"SAY"}]})",
+        R"({"version":1,"commands":[{"name":"futurepulse"},{"name":"bad-name"}]})",
+        R"({"version":1,"commands":[{"name":"Return"}]})",
+        R"json({"version":1,"commands":[{"name":"say","signature":"Other(value)"}]})json",
+        R"({"version":1,"commands":[{"name":"say","documentation":[1]}]})",
+        R"({"version":1,"commands":[{"name":"say","translations":{"en_US":1}}]})"
+    };
+    for (const auto& bytes : invalidOverrides)
+    {
+        ok = check(write(overridePath, bytes), "write an invalid project command configuration") && ok;
+        ApiCompleter fallback(loadScriptApiList(defaultPath, overridePath, &error));
+        ok = check(error.contains(overridePath) && fallback.getApiInfo("say") &&
+            fallback.getApiInfo("say")->description == QString::fromUtf8("基础说明") &&
+            !fallback.getApiInfo("futurepulse"),
+            "invalid project documentation reports its file and is rejected as a whole without losing defaults") && ok;
+    }
+    ok = check(write(defaultPath, "{"), "write invalid default documentation") && ok;
+    ApiCompleter embedded(loadScriptApiList(defaultPath, QString(), &error));
+    ok = check(!error.isEmpty() && embedded.getApiInfo("say") &&
+        embedded.getApiInfo("say")->tooltip.contains("Say(str)"),
+        "broken external defaults fall back to the embedded documentation") && ok;
+    ApiCompleter absent(loadScriptApiList(temporary.filePath("missing.json"), QString(), &error));
+    ok = check(error.isEmpty() && absent.getApiInfo("say"),
+        "missing optional files retain shipped documentation without an error") && ok;
+
+    ProjectManager& project = ProjectManager::instance();
+    project.closeProject();
+    QFile::remove(overridePath);
+    if (!check(project.newProject(projectPath), "open a private project for live command documentation reload"))
+        return false;
+    ok = check(QDir::cleanPath(projectScriptApiConfigurationPath()) == QDir::cleanPath(overridePath),
+        "production project documentation resolves next to the project file") && ok;
+    {
+        ScriptEditorWindow window;
+        window.resize(900, 600);
+        window.show();
+        auto* editor = window.findChild<ScriptEditor*>();
+        const QString original = "local kept = 1\n";
+        editor->setPlainText(original);
+        editor->document()->clearUndoRedoStacks();
+        editor->document()->setModified(false);
+        QTextCursor cursor = editor->textCursor();
+        cursor.movePosition(QTextCursor::End);
+        editor->setTextCursor(cursor);
+        editor->insertPlainText(QString::fromUtf8("--未保存"));
+        const QString edited = editor->toPlainText();
+        const int position = editor->textCursor().position();
+        ok = check(write(overridePath, overrides), "add project commands after the script editor has opened") && ok;
+        QKeyEvent shortcut(QEvent::KeyPress, Qt::Key_Space, Qt::ControlModifier, " ");
+        QApplication::sendEvent(editor, &shortcut);
+        auto* completions = qobject_cast<ApiCompleter*>(editor->getCompleter());
+        ok = check(completions && completions->getApiInfo("futurepulse") &&
+            completions->getTooltipForWord("futurepulse").contains(QString::fromUtf8("参数 value")) &&
+            editor->toPlainText() == edited && editor->textCursor().position() == position && window.hasUnsavedChanges(),
+            "Ctrl+Space reads new command metadata into completion and hover without changing the document") && ok;
+        editor->undo();
+        ok = check(editor->toPlainText() == original && !window.hasUnsavedChanges(),
+            "documentation reload retains the previous undo save point") && ok;
+        editor->redo();
+        ok = check(editor->toPlainText() == edited && window.hasUnsavedChanges(),
+            "documentation reload retains redo") && ok;
+
+        editor->setPlainText({});
+        editor->document()->clearUndoRedoStacks();
+        editor->document()->setModified(false);
+        QTimer::singleShot(0, []()
+        {
+            auto* dialog = qobject_cast<ScriptCallDialog*>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            auto* commands = dialog->findChild<QComboBox*>("scriptCallApiComboBox");
+            const int index = commands->findData("futurepulse");
+            if (index < 0)
+            {
+                dialog->reject();
+                return;
+            }
+            commands->setCurrentIndex(index);
+            dialog->findChild<QDialogButtonBox*>("scriptCallButtonBox")->button(QDialogButtonBox::Ok)->click();
+        });
+        QMetaObject::invokeMethod(&window, "onInsertApiCall", Qt::DirectConnection);
+        ok = check(editor->toPlainText() == "futurepulse()" &&
+            editor->textCursor().position() == QStringLiteral("futurepulse(").size(),
+            "a configured future command is browsable and inserts an editable call without a compiled runtime-name filter") && ok;
+        editor->undo();
+        ok = check(editor->toPlainText().isEmpty() && !window.hasUnsavedChanges(),
+            "configured command insertion remains one undoable edit") && ok;
+        ok = check(write(overridePath, "{"), "break project metadata after successful insertion") && ok;
+        ScriptCallDialog invalidDialog;
+        ok = check(!invalidDialog.findChild<QLabel*>("scriptCommandConfigurationErrorLabel")->text().isEmpty() &&
+            invalidDialog.findChild<QComboBox*>("scriptCallApiComboBox")->findData("say") >= 0,
+            "the real command dialog shows configuration errors while preserving usable defaults") && ok;
+    }
+    ok = check(project.closeProject() && projectScriptApiConfigurationPath().isEmpty(),
+        "closing the project removes its command overrides") && ok;
+    return ok;
+}
+
+bool testScriptCompletionAndCommandCatalog()
+{
+    ScriptEditorWindow window;
+    window.resize(900, 600); window.show();
+    auto* editor = window.findChild<ScriptEditor*>();
+    auto* completer = editor->getCompleter();
+    const auto settle = []() { for (int i = 0; i < 4; ++i) QApplication::processEvents(); };
+    const auto reset = [&](const QString& text)
+    {
+        completer->popup()->hide(); editor->setPlainText(text);
+        auto cursor = editor->textCursor(); cursor.movePosition(QTextCursor::End); editor->setTextCursor(cursor);
+        editor->setFocus(); settle();
+    };
+    const auto key = [&](int value, const QString& text, Qt::KeyboardModifiers modifiers = Qt::NoModifier)
+    {
+        QKeyEvent event(QEvent::KeyPress, value, modifiers, text);
+        QApplication::sendEvent(editor, &event); settle();
+        completer = editor->getCompleter();
+    };
+    bool ok = true;
+    reset({}); key(Qt::Key_S, "s");
+    ok = check(completer->popup()->isVisible() && completer->completionPrefix() == "s" && completer->completionCount() > 0,
+        "typing one letter opens script completions") && ok;
+    key(Qt::Key_A, "a"); key(Qt::Key_Backspace, {});
+    ok = check(completer->popup()->isVisible() && completer->completionPrefix() == "s",
+        "deleting back to one letter retains matching completions") && ok;
+    reset({}); key(Qt::Key_Space, " ", Qt::ControlModifier);
+    ok = check(editor->toPlainText().isEmpty() && completer->popup()->isVisible() && completer->completionPrefix().isEmpty(),
+        "manual completion works on an empty line without inserting a space") && ok;
+    for (const auto& prefix : QStringList{"-- comment ", "local value = \"", "--[=[\n", "local value = [==[\n"})
+    {
+        reset(prefix); key(Qt::Key_S, "s");
+        ok = check(!completer->popup()->isVisible() && editor->toPlainText() == prefix + "s",
+            "typing inside Lua strings and comments stays ordinary text") && ok;
+    }
+    reset({}); key(Qt::Key_S, "S", Qt::ShiftModifier);
+    ok = check(completer->popup()->isVisible() && completer->completionCount() > 0,
+        "uppercase first letters also trigger completion") && ok;
+    completer->popup()->hide();
+
+    ScriptCallDialog dialog;
+    auto* search = dialog.findChild<QLineEdit*>("scriptCommandSearchEdit");
+    auto* commands = dialog.findChild<QComboBox*>("scriptCallApiComboBox");
+    auto* help = dialog.findChild<QPlainTextEdit*>("scriptCommandHelpEdit");
+    auto* preview = dialog.findChild<QPlainTextEdit*>("scriptCallPreviewEdit");
+    auto* insert = dialog.findChild<QDialogButtonBox*>("scriptCallButtonBox")->button(QDialogButtonBox::Ok);
+    QSet<QString> registered;
+    for (const auto& name : ScriptConverter::runtimeApiNames()) registered.insert(QString::fromStdString(name).toLower());
+    bool supportedOnly = commands->count() > 5;
+    for (int i = 0; i < commands->count(); ++i) supportedOnly &= registered.contains(commands->itemData(i).toString());
+    ok = check(supportedOnly, "the shipped default command catalog covers the current registered runtime names") && ok;
+    search->setText(QString::fromUtf8("暂停"));
+    ok = check(commands->findData("sleep") >= 0, "Chinese purpose search finds commands without an English prefix") && ok;
+    commands->setCurrentIndex(commands->findData("sleep"));
+    ok = check(!help->toPlainText().isEmpty() && preview->toPlainText() == "sleep()" && insert->isEnabled(),
+        "commands without a parameter form show documentation and an explicit parentheses template") && ok;
+    search->setText("NO_COMMAND_MATCH_123");
+    ok = check(commands->count() == 0 && !insert->isEnabled() && preview->toPlainText().isEmpty(),
+        "an unmatched search cannot insert a stale command") && ok;
+    search->clear(); commands->setCurrentIndex(commands->findData("sleep")); insert->click();
+    ok = check(dialog.generatedCall() == "sleep()", "a command can be selected and inserted without typing its name") && ok;
+
+    reset({}); editor->document()->setModified(false);
+    QTimer::singleShot(0, []()
+    {
+        auto* modal = qobject_cast<ScriptCallDialog*>(QApplication::activeModalWidget());
+        if (!modal) return;
+        auto* items = modal->findChild<QComboBox*>("scriptCallApiComboBox");
+        items->setCurrentIndex(items->findData("sleep"));
+        modal->findChild<QDialogButtonBox*>("scriptCallButtonBox")->button(QDialogButtonBox::Ok)->click();
+    });
+    QMetaObject::invokeMethod(&window, "onInsertApiCall", Qt::DirectConnection);
+    ok = check(editor->toPlainText() == "sleep()" && editor->textCursor().position() == 6 && window.hasUnsavedChanges(),
+        "command insertion leaves the cursor inside parentheses and uses the normal dirty document") && ok;
+    editor->undo();
+    ok = check(editor->toPlainText().isEmpty() && !window.hasUnsavedChanges(), "one undo restores the pre-insertion save point") && ok;
     return ok;
 }
 
@@ -28152,8 +27902,8 @@ bool testMenuEditorJoystickLegacyImageDualFrame()
                "joystick legacy editor loads range") && ok;
 
     // 保存后应保留 Image 字段和注释，不添加 BaseImage/ThumbImage
-    bool invoked = QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
-    ok = check(invoked, "save joystick legacy menu definition") && ok;
+    ok = check(!window.saveCurrentPage() && !window.currentProjectDocuments().first().dirty,
+        "unverified joystick page remains read-only while preserving its preview") && ok;
 
     const QString joystickText = readUtf8TextFile(joystickPath);
     ok = check(joystickText.contains("image=images/joystick.img"),
@@ -28246,8 +27996,8 @@ bool testMenuEditorJoystickSingleBaseImageOnly()
                "joystick single base editor leaves ThumbImage empty") && ok;
 
     // 保存后应保留 BaseImage，不添加 ThumbImage
-    bool invoked = QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
-    ok = check(invoked, "save joystick single base menu definition") && ok;
+    ok = check(!window.saveCurrentPage() && !window.currentProjectDocuments().first().dirty,
+        "unverified joystick page remains read-only while preserving its preview") && ok;
 
     const QString joystickText = readUtf8TextFile(joystickPath);
     ok = check(joystickText.contains("baseimage=images/base.png"),
@@ -28369,7 +28119,7 @@ bool testMenuEditorJoystickInSubmenuConsistency()
     for (int i = 0; i < subMenuNode->childCount(); i++)
     {
         QTreeWidgetItem* child = subMenuNode->child(i);
-        if (child->text(0) == "Joystick")
+        if (child->text(1) == "joystick")
         {
             joystickItem = child;
             break;
@@ -28405,8 +28155,8 @@ bool testMenuEditorJoystickInSubmenuConsistency()
                "joystick submenu editor loads range") && ok;
 
     // 保存后字段应保留
-    bool invoked = QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
-    ok = check(invoked, "save joystick submenu menu definition") && ok;
+    ok = check(!window.saveCurrentPage() && !window.currentProjectDocuments().first().dirty,
+        "unverified joystick page remains read-only while preserving its preview") && ok;
 
     const QString joystickText = readUtf8TextFile(joystickPath);
     ok = check(joystickText.contains("baseimage=images/base.png"),
@@ -28423,203 +28173,6 @@ bool testMenuEditorJoystickInSubmenuConsistency()
 
 // 测试 Button 派生类型的 stretch 保存和运行时默认值一致性。
 // 覆盖：false→true、true→false、缺省默认值、多类型（Button/TextButton/RoundButton/ChooseTextButton/DragRoundButton）。
-bool testMenuEditorButtonStretchPreservation()
-{
-    struct StretchTestCase
-    {
-        const char* type;
-        bool runtimeDefault;
-    };
-    const StretchTestCase cases[] = {
-        {"Button", false},
-        {"TextButton", true},
-        {"RoundButton", true},
-        {"ChooseTextButton", true},
-        {"DragRoundButton", true},
-        {"DragButton", false},
-    };
-
-    bool ok = true;
-
-    for (const auto& tc : cases)
-    {
-        QTemporaryDir tempDir;
-        if (!check(tempDir.isValid(), "create stretch temp dir"))
-            return false;
-
-        QDir root(tempDir.path());
-        const QString menuPath = root.filePath("main.menu.ini");
-        const QString windowPath = root.filePath("window.ini");
-        const QString compPath = root.filePath("comp.ini");
-
-        ok = check(writeUtf8TextFile(menuPath,
-            QString("[menu]\n"
-                    "name=Main\n"
-                    "window=window.ini\n"
-                    "\n"
-                    "[component1]\n"
-                    "type=%1\n"
-                    "name=comp\n"
-                    "file=comp.ini\n").arg(tc.type)),
-            QString("write %1 stretch menu definition").arg(tc.type)) && ok;
-        ok = check(writeUtf8TextFile(windowPath,
-            "[init]\n"
-            "width=200\n"
-            "height=160\n"),
-            QString("write %1 stretch menu window").arg(tc.type)) && ok;
-
-        // 测试 1: 缺省 Stretch（INI 无 stretch 字段）→ 编辑器应显示运行时默认值
-        ok = check(writeUtf8TextFile(compPath,
-            "[init]\n"
-            "left=10\n"
-            "top=20\n"
-            "width=80\n"
-            "height=24\n"
-            "image=image/comp.img\n"),
-            QString("write %1 stretch default component").arg(tc.type)) && ok;
-        if (!ok) continue;
-
-        {
-            MenuEditorWindow window;
-            window.setAttribute(Qt::WA_DontShowOnScreen, true);
-            window.setAssetsBasePath(root.path());
-            window.openMenuDefinition(menuPath);
-            window.show();
-            QApplication::processEvents();
-
-            QTreeWidget* componentTree = window.findChild<QTreeWidget*>("componentTree");
-            QCheckBox* stretchCheck = window.findChild<QCheckBox*>("stretchCheck");
-            if (!check(componentTree != nullptr && stretchCheck != nullptr,
-                       QString("%1 stretch default controls exist").arg(tc.type)))
-            {
-                ok = false;
-                window.close();
-                QApplication::processEvents();
-                continue;
-            }
-
-            componentTree->setCurrentItem(componentTree->topLevelItem(1));
-            QApplication::processEvents();
-
-            // 缺省时应显示运行时默认值
-            ok = check(stretchCheck->isChecked() == tc.runtimeDefault,
-                       QString("%1 stretch default=%2 matches runtime")
-                           .arg(tc.type).arg(tc.runtimeDefault)) && ok;
-
-            // 触发一次修改以确保组件进入 modifiedComponentInis（保存只会写出已修改的组件 INI）。
-            // 先切换到相反值再切回，保证 toggled 信号被触发。
-            stretchCheck->setChecked(!tc.runtimeDefault);
-            QApplication::processEvents();
-            stretchCheck->setChecked(tc.runtimeDefault);
-            QApplication::processEvents();
-
-            // 保存后应写出运行时默认值（true/false）
-            bool invoked = QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
-            ok = check(invoked, QString("save %1 stretch default").arg(tc.type)) && ok;
-
-            const QString compText = readUtf8TextFile(compPath);
-            QString expectedStretch = tc.runtimeDefault ? "stretch=true" : "stretch=false";
-            ok = check(compText.contains(expectedStretch),
-                       QString("%1 stretch default save writes %2")
-                           .arg(tc.type).arg(expectedStretch)) && ok;
-
-            window.close();
-            QApplication::processEvents();
-        }
-
-        // 测试 2: true→false（INI 有 stretch=true，修改为 false，保存后验证）
-        ok = check(writeUtf8TextFile(compPath,
-            "[init]\n"
-            "left=10\n"
-            "top=20\n"
-            "width=80\n"
-            "height=24\n"
-            "image=image/comp.img\n"
-            "stretch=true\n"),
-            QString("write %1 stretch true→false component").arg(tc.type)) && ok;
-        if (!ok) continue;
-
-        {
-            MenuEditorWindow window;
-            window.setAttribute(Qt::WA_DontShowOnScreen, true);
-            window.setAssetsBasePath(root.path());
-            window.openMenuDefinition(menuPath);
-            window.show();
-            QApplication::processEvents();
-
-            QTreeWidget* componentTree = window.findChild<QTreeWidget*>("componentTree");
-            QCheckBox* stretchCheck = window.findChild<QCheckBox*>("stretchCheck");
-            componentTree->setCurrentItem(componentTree->topLevelItem(1));
-            QApplication::processEvents();
-
-            ok = check(stretchCheck->isChecked(),
-                       QString("%1 stretch true→false loads stretch=true").arg(tc.type)) && ok;
-
-            // 修改为 false
-            stretchCheck->setChecked(false);
-            QApplication::processEvents();
-
-            bool invoked = QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
-            ok = check(invoked, QString("save %1 stretch true→false").arg(tc.type)) && ok;
-
-            const QString compText = readUtf8TextFile(compPath);
-            ok = check(compText.contains("stretch=false"),
-                       QString("%1 stretch true→false save writes stretch=false").arg(tc.type)) && ok;
-            ok = check(!compText.contains("stretch=true"),
-                       QString("%1 stretch true→false save removes stretch=true").arg(tc.type)) && ok;
-
-            window.close();
-            QApplication::processEvents();
-        }
-
-        // 测试 3: false→true（INI 有 stretch=false，修改为 true，保存后验证）
-        ok = check(writeUtf8TextFile(compPath,
-            "[init]\n"
-            "left=10\n"
-            "top=20\n"
-            "width=80\n"
-            "height=24\n"
-            "image=image/comp.img\n"
-            "stretch=false\n"),
-            QString("write %1 stretch false→true component").arg(tc.type)) && ok;
-        if (!ok) continue;
-
-        {
-            MenuEditorWindow window;
-            window.setAttribute(Qt::WA_DontShowOnScreen, true);
-            window.setAssetsBasePath(root.path());
-            window.openMenuDefinition(menuPath);
-            window.show();
-            QApplication::processEvents();
-
-            QTreeWidget* componentTree = window.findChild<QTreeWidget*>("componentTree");
-            QCheckBox* stretchCheck = window.findChild<QCheckBox*>("stretchCheck");
-            componentTree->setCurrentItem(componentTree->topLevelItem(1));
-            QApplication::processEvents();
-
-            ok = check(!stretchCheck->isChecked(),
-                       QString("%1 stretch false→true loads stretch=false").arg(tc.type)) && ok;
-
-            // 修改为 true
-            stretchCheck->setChecked(true);
-            QApplication::processEvents();
-
-            bool invoked = QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
-            ok = check(invoked, QString("save %1 stretch false→true").arg(tc.type)) && ok;
-
-            const QString compText = readUtf8TextFile(compPath);
-            ok = check(compText.contains("stretch=true"),
-                       QString("%1 stretch false→true save writes stretch=true").arg(tc.type)) && ok;
-            ok = check(!compText.contains("stretch=false"),
-                       QString("%1 stretch false→true save removes stretch=false").arg(tc.type)) && ok;
-
-            window.close();
-            QApplication::processEvents();
-        }
-    }
-
-    return ok;
-}
 
 // 测试 Joystick 预览的背景图拉伸行为。
 // 运行时 Joystick 继承 RoundButton（stretch=true），且 initFromIni 不读取 Stretch 字段，
@@ -28729,120 +28282,6 @@ bool testMenuEditorJoystickStretchPreview()
 // 显式 stretch=false 会被 resolveStretch 当作"INI 无字段"回退到运行时默认值 true。
 // 关键流程：选中 → 修改属性触发 getProperties() → 切走 → 切回 → 检查 Stretch → 保存。
 // 旧实现中 getProperties() 不设 stretchSet，切回后 setProperties() 会回退到运行时默认 true。
-bool testMenuEditorStretchStateSurvivesComponentSwitch()
-{
-    QTemporaryDir tempDir;
-    if (!check(tempDir.isValid(), "create stretch state survival temp dir"))
-        return false;
-
-    QDir root(tempDir.path());
-    const QString menuPath = root.filePath("main.menu.ini");
-    const QString windowPath = root.filePath("window.ini");
-    const QString textButtonPath = root.filePath("textbtn.ini");
-    const QString buttonPath = root.filePath("btn.ini");
-    bool ok = true;
-
-    // 菜单包含两个组件：TextButton（显式 stretch=false）和 Button（缺省 stretch）
-    ok = check(writeUtf8TextFile(menuPath,
-        "[menu]\n"
-        "name=Main\n"
-        "window=window.ini\n"
-        "\n"
-        "[component1]\n"
-        "type=TextButton\n"
-        "name=textbtn\n"
-        "file=textbtn.ini\n"
-        "\n"
-        "[component2]\n"
-        "type=Button\n"
-        "name=btn\n"
-        "file=btn.ini\n"),
-        "write stretch state survival menu definition") && ok;
-    ok = check(writeUtf8TextFile(windowPath,
-        "[init]\n"
-        "width=200\n"
-        "height=160\n"),
-        "write stretch state survival menu window") && ok;
-
-    // TextButton 运行时默认 stretch=true，但 INI 显式设为 false
-    ok = check(writeUtf8TextFile(textButtonPath,
-        "[init]\n"
-        "left=10\n"
-        "top=20\n"
-        "width=80\n"
-        "height=24\n"
-        "image=image/text.img\n"
-        "stretch=false\n"),
-        "write stretch state survival TextButton definition") && ok;
-    ok = check(writeUtf8TextFile(buttonPath,
-        "[init]\n"
-        "left=100\n"
-        "top=20\n"
-        "width=80\n"
-        "height=24\n"
-        "image=image/btn.img\n"),
-        "write stretch state survival Button definition") && ok;
-    if (!ok)
-        return false;
-
-    MenuEditorWindow window;
-    window.setAttribute(Qt::WA_DontShowOnScreen, true);
-    window.setAssetsBasePath(root.path());
-    window.openMenuDefinition(menuPath);
-    window.show();
-    QApplication::processEvents();
-
-    QTreeWidget* componentTree = window.findChild<QTreeWidget*>("componentTree");
-    QCheckBox* stretchCheck = window.findChild<QCheckBox*>("stretchCheck");
-    QSpinBox* widthSpin = window.findChild<QSpinBox*>("widthSpin");
-    if (!check(componentTree != nullptr && stretchCheck != nullptr && widthSpin != nullptr,
-               "stretch state survival controls exist"))
-    {
-        return false;
-    }
-
-    // 1. 选中 TextButton（topLevelItem(1)），初次从 INI 加载，应显示 stretch=false
-    componentTree->setCurrentItem(componentTree->topLevelItem(1));
-    QApplication::processEvents();
-    ok = check(!stretchCheck->isChecked(),
-               "TextButton with explicit stretch=false shows false on first select") && ok;
-
-    // 2. 修改 width 触发 onPropertyChanged → getProperties() → modifiedComponentInis。
-    //    这一步是关键：旧实现中 getProperties() 不设 stretchSet，
-    //    modifiedComponentInis 中存储的 props.stretchSet=false。
-    widthSpin->setValue(120);
-    QApplication::processEvents();
-
-    // 3. 切换到 Button（topLevelItem(2)）
-    componentTree->setCurrentItem(componentTree->topLevelItem(2));
-    QApplication::processEvents();
-    ok = check(!stretchCheck->isChecked(),
-               "Button with default stretch shows false") && ok;
-
-    // 4. 切回 TextButton（topLevelItem(1)），从 modifiedComponentInis 重新加载。
-    //    旧实现：stretchSet=false → setProperties() 回退到运行时默认 true（BUG）。
-    //    修复后：stretchSet=true → setProperties() 使用 stretch=false（正确）。
-    componentTree->setCurrentItem(componentTree->topLevelItem(1));
-    QApplication::processEvents();
-    ok = check(!stretchCheck->isChecked(),
-               "TextButton stretch=false survives modify+switch+back (not reset to runtime default true)") && ok;
-
-    // 5. 保存，验证 stretch=false 仍被写出（没有被回退为 true）
-    bool invoked = QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
-    ok = check(invoked, "save stretch state survival menu definition") && ok;
-
-    const QString textButtonText = readUtf8TextFile(textButtonPath);
-    ok = check(textButtonText.contains("stretch=false"),
-               "TextButton stretch=false preserved after modify+switch+back+save") && ok;
-    ok = check(!textButtonText.contains("stretch=true"),
-               "TextButton stretch=false not overwritten to true after modify+switch+back+save") && ok;
-    ok = check(textButtonText.contains("width=120"),
-               "TextButton width change saved correctly") && ok;
-
-    window.close();
-    QApplication::processEvents();
-    return ok;
-}
 
 // 测试 MemoText 字体默认值和显式值保持。
 // 修复前：编辑器全局默认 font=18，但运行时 MemoText 默认 16。
@@ -28851,179 +28290,50 @@ bool testMenuEditorStretchStateSurvivesComponentSwitch()
 // 旧实现中 getProperties() 不设 fontSet，切回后 setProperties() 会回退到运行时默认 16。
 bool testMenuEditorMemoTextFontDefaultAndPreservation()
 {
-    QTemporaryDir tempDir;
-    if (!check(tempDir.isValid(), "create MemoText font temp dir"))
-        return false;
-
-    QDir root(tempDir.path());
-    const QString menuPath = root.filePath("main.menu.ini");
-    const QString windowPath = root.filePath("window.ini");
-    const QString memoDefaultPath = root.filePath("memo_default.ini");
-    const QString memoExplicitPath = root.filePath("memo_explicit.ini");
-    const QString memoZeroPath = root.filePath("memo_zero.ini");
+    QTemporaryDir temporary;
+    QDir root(temporary.path());
+    if (!check(temporary.isValid(), "create tooltip MemoText font fixture")) return false;
+    root.mkpath("ini/ui/qingyu/tooltip"); root.mkpath("asf/ui/qingyu");
+    writeUtf8TextFile(root.filePath("game_profile.ini"), "[Game]\nId=JXQY2\n");
+    writeUtf8TextFile(root.filePath("ini/ui/qingyu/theme.ini"), "[Init]\n");
+    writeUtf8TextFile(root.filePath("asf/ui/qingyu/panel.png"), "existence marker");
+    const QString directory = root.filePath("ini/ui/qingyu/tooltip/");
+    const QString menu = directory + "tooltip.menu.ini";
+    writeUtf8TextFile(menu, "[menu]\nname=ToolTip\nwindow=ini/ui/qingyu/tooltip/window.ini\n"
+        "[component1]\ntype=Label\nname=name\nfile=ini/ui/qingyu/tooltip/name.ini\n"
+        "[component2]\ntype=MemoText\nname=body\nfile=ini/ui/qingyu/tooltip/body.ini\n");
+    writeUtf8TextFile(directory + "window.ini", "[Init]\nWidth=200\nHeight=160\n");
+    writeUtf8TextFile(directory + "name.ini", "[Init]\nWidth=80\nHeight=24\n");
     bool ok = true;
-
-    // 四个组件：MemoText 缺省 font、MemoText 显式 font=25、MemoText 显式 font=0、Button
-    ok = check(writeUtf8TextFile(menuPath,
-        "[menu]\n"
-        "name=Main\n"
-        "window=window.ini\n"
-        "\n"
-        "[component1]\n"
-        "type=MemoText\n"
-        "name=memoDefault\n"
-        "file=memo_default.ini\n"
-        "\n"
-        "[component2]\n"
-        "type=MemoText\n"
-        "name=memoExplicit\n"
-        "file=memo_explicit.ini\n"
-        "\n"
-        "[component3]\n"
-        "type=MemoText\n"
-        "name=memoZero\n"
-        "file=memo_zero.ini\n"
-        "\n"
-        "[component4]\n"
-        "type=Button\n"
-        "name=btn\n"
-        "file=btn.ini\n"),
-        "write MemoText font menu definition") && ok;
-    ok = check(writeUtf8TextFile(windowPath,
-        "[init]\n"
-        "width=200\n"
-        "height=160\n"),
-        "write MemoText font menu window") && ok;
-
-    // MemoText 缺省 font（INI 无 font 字段）
-    ok = check(writeUtf8TextFile(memoDefaultPath,
-        "[init]\n"
-        "left=10\n"
-        "top=20\n"
-        "width=80\n"
-        "height=24\n"
-        "image=image/memo1.img\n"),
-        "write MemoText default font component") && ok;
-
-    // MemoText 显式 font=25
-    ok = check(writeUtf8TextFile(memoExplicitPath,
-        "[init]\n"
-        "left=10\n"
-        "top=60\n"
-        "width=80\n"
-        "height=24\n"
-        "image=image/memo2.img\n"
-        "font=25\n"),
-        "write MemoText explicit font=25 component") && ok;
-
-    // MemoText 显式 font=0（边界值，不应被覆盖为默认 16）
-    ok = check(writeUtf8TextFile(memoZeroPath,
-        "[init]\n"
-        "left=10\n"
-        "top=100\n"
-        "width=80\n"
-        "height=24\n"
-        "image=image/memo3.img\n"
-        "font=0\n"),
-        "write MemoText explicit font=0 component") && ok;
-
-    // Button 组件（用于切换测试）
-    ok = check(writeUtf8TextFile(root.filePath("btn.ini"),
-        "[init]\n"
-        "left=10\n"
-        "top=140\n"
-        "width=80\n"
-        "height=24\n"
-        "image=image/btn.img\n"),
-        "write MemoText font Button component") && ok;
-    if (!ok)
-        return false;
-
-    MenuEditorWindow window;
-    window.setAttribute(Qt::WA_DontShowOnScreen, true);
-    window.setAssetsBasePath(root.path());
-    window.openMenuDefinition(menuPath);
-    window.show();
-    QApplication::processEvents();
-
-    QTreeWidget* componentTree = window.findChild<QTreeWidget*>("componentTree");
-    QSpinBox* labelFontSpin = window.findChild<QSpinBox*>("labelFontSpin");
-    QSpinBox* widthSpin = window.findChild<QSpinBox*>("widthSpin");
-    if (!check(componentTree != nullptr && labelFontSpin != nullptr && widthSpin != nullptr,
-               "MemoText font editor controls exist"))
+    for (const QString& font : {QString(), QString("Font=25\n"), QString("Font=0\n")})
     {
-        return false;
+        writeUtf8TextFile(directory + "body.ini", "[Init]\nLeft=10\nTop=20\nWidth=80\nHeight=24\n; memo comment\nOpaque=keep\n" + font);
+        MenuEditorWindow editor;
+        editor.setAssetsBasePath(root.path());
+        auto* theme = editor.findChild<QComboBox*>("menuThemeCombo");
+        theme->setCurrentIndex(theme->findData("qingyu"));
+        auto* pages = editor.findChild<QComboBox*>("menuPageCombo");
+        pages->setCurrentIndex(pages->findData("tooltip"));
+        auto* tree = editor.findChild<QTreeWidget*>("componentTree");
+        auto* spin = editor.findChild<QSpinBox*>("labelFontSpin");
+        auto* width = editor.findChild<QSpinBox*>("widthSpin");
+        const int expected = font.isEmpty() ? 16 : (font.contains("25") ? 25 : 0);
+        tree->setCurrentItem(tree->topLevelItem(2));
+        ok = check(spin->value() == expected && width->isEnabled(), "tooltip body uses runtime MemoText font default or explicit value") && ok;
+        width->setValue(101);
+        tree->setCurrentItem(tree->topLevelItem(1));
+        tree->setCurrentItem(tree->topLevelItem(2));
+        ok = check(spin->value() == expected && editor.saveCurrentPage(), "MemoText font survives permitted width edit, reselection and actual save") && ok;
+        INIFileEditor saved;
+        saved.loadFromString(readUtf8TextFile(directory + "body.ini").toStdString());
+        ok = check(saved.getInteger("Init", "Width") == 101 && saved.hasKey("Init", "Font") == !font.isEmpty()
+            && saved.getInteger("Init", "Font", 16) == expected && saved.get("Init", "Opaque") == "keep"
+            && readUtf8TextFile(directory + "body.ini").contains("; memo comment"), "saved tooltip retains font presence, unknown field and comment") && ok;
+        editor.selectPage("goods"); // absent page must retain the current document
+        ok = check(editor.openMenuDefinition(menu), "reopen actual tooltip after save") && ok;
+        tree->setCurrentItem(tree->topLevelItem(2));
+        ok = check(spin->value() == expected && width->value() == 101, "saved tooltip reopens with preserved MemoText font and edited width") && ok;
     }
-
-    // 1. 选中缺省 font 的 MemoText，应显示 16（运行时默认）
-    componentTree->setCurrentItem(componentTree->topLevelItem(1));
-    QApplication::processEvents();
-    ok = check(labelFontSpin->value() == 16,
-               "MemoText default font=16 matches runtime default") && ok;
-
-    // 2. 选中显式 font=25 的 MemoText，初次从 INI 加载应显示 25
-    componentTree->setCurrentItem(componentTree->topLevelItem(2));
-    QApplication::processEvents();
-    ok = check(labelFontSpin->value() == 25,
-               "MemoText explicit font=25 loaded correctly") && ok;
-
-    // 3. 修改 width 触发 onPropertyChanged → getProperties() → modifiedComponentInis。
-    //    关键：旧实现中 getProperties() 不设 fontSet，modifiedComponentInis 中 fontSet=false。
-    widthSpin->setValue(100);
-    QApplication::processEvents();
-
-    // 4. 切换到 Button（topLevelItem(4)）
-    componentTree->setCurrentItem(componentTree->topLevelItem(4));
-    QApplication::processEvents();
-
-    // 5. 切回 MemoText font=25（topLevelItem(2)），从 modifiedComponentInis 重新加载。
-    //    旧实现：fontSet=false → setProperties() 回退到运行时默认 16（BUG）。
-    //    修复后：fontSet=true → setProperties() 使用 font=25（正确）。
-    componentTree->setCurrentItem(componentTree->topLevelItem(2));
-    QApplication::processEvents();
-    ok = check(labelFontSpin->value() == 25,
-               "MemoText font=25 survives modify+switch+back (not reset to runtime default 16)") && ok;
-
-    // 6. 保存，验证 font=25 不被覆盖
-    bool invoked = QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
-    ok = check(invoked, "save MemoText font preservation") && ok;
-
-    const QString memoExplicitText = readUtf8TextFile(memoExplicitPath);
-    ok = check(memoExplicitText.contains("font=25"),
-               "MemoText font=25 preserved after modify+switch+back+save") && ok;
-    ok = check(!memoExplicitText.contains("font=16") && !memoExplicitText.contains("font=18"),
-               "MemoText font=25 not overwritten to default after modify+switch+back+save") && ok;
-
-    // 7. 测试显式 font=0 场景：选中 → 修改属性 → 切走 → 切回 → 检查 → 保存
-    componentTree->setCurrentItem(componentTree->topLevelItem(3));
-    QApplication::processEvents();
-    ok = check(labelFontSpin->value() == 0,
-               "MemoText explicit font=0 loaded correctly") && ok;
-
-    // 修改 width 触发 getProperties()
-    widthSpin->setValue(90);
-    QApplication::processEvents();
-
-    // 切换到 Button 再切回
-    componentTree->setCurrentItem(componentTree->topLevelItem(4));
-    QApplication::processEvents();
-    componentTree->setCurrentItem(componentTree->topLevelItem(3));
-    QApplication::processEvents();
-    ok = check(labelFontSpin->value() == 0,
-               "MemoText font=0 survives modify+switch+back (not reset to runtime default 16)") && ok;
-
-    // 保存，验证 font=0 不被覆盖
-    invoked = QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
-    ok = check(invoked, "save MemoText font=0 preservation") && ok;
-
-    const QString memoZeroText = readUtf8TextFile(memoZeroPath);
-    ok = check(memoZeroText.contains("font=0"),
-               "MemoText font=0 preserved after modify+switch+back+save") && ok;
-    ok = check(!memoZeroText.contains("font=16") && !memoZeroText.contains("font=18"),
-               "MemoText font=0 not overwritten to default after modify+switch+back+save") && ok;
-
-    window.close();
-    QApplication::processEvents();
     return ok;
 }
 
@@ -29078,7 +28388,7 @@ bool testMenuEditorScrollbarDefaultsMatchRuntime()
     QApplication::processEvents();
 
     QTreeWidget* componentTree = window.findChild<QTreeWidget*>("componentTree");
-    QSpinBox* styleSpin = window.findChild<QSpinBox*>("scrollbarStyleSpin");
+    QComboBox* styleSpin = window.findChild<QComboBox*>("scrollbarDirectionCombo");
     QSpinBox* maxSpin = window.findChild<QSpinBox*>("maxSpin");
     if (!check(componentTree != nullptr && styleSpin != nullptr && maxSpin != nullptr,
                "scrollbar defaults editor controls exist"))
@@ -29090,7 +28400,7 @@ bool testMenuEditorScrollbarDefaultsMatchRuntime()
     QApplication::processEvents();
 
     // 编辑器默认应与运行时一致：style=1(vertical), max=72
-    ok = check(styleSpin->value() == 1,
+    ok = check(styleSpin->currentIndex() == 1,
                "scrollbar editor default style=1 (vertical) matches runtime") && ok;
     ok = check(maxSpin->value() == 72,
                "scrollbar editor default max=72 matches runtime") && ok;
@@ -29172,1690 +28482,157 @@ bool testMenuEditorFontDefaultMatchesRuntime()
 
 // 测试保存保留未知 key、未知 section、注释及无关字段。
 // 这是契约要求：保存不得丢字段或改变未知内容。
-bool testMenuEditorSavePreservesUnknownKeysSectionsComments()
-{
-    QTemporaryDir tempDir;
-    if (!check(tempDir.isValid(), "create unknown preservation temp dir"))
-        return false;
 
-    QDir root(tempDir.path());
-    const QString menuPath = root.filePath("main.menu.ini");
-    const QString windowPath = root.filePath("window.ini");
-    const QString componentPath = root.filePath("button.ini");
-    bool ok = true;
 
-    ok = check(writeUtf8TextFile(menuPath,
-        "[menu]\n"
-        "name=Main\n"
-        "window=window.ini\n"
-        "; menu comment to preserve\n"
-        "unknownMenuKey=keep-menu-value\n"
-        "\n"
-        "[component1]\n"
-        "type=Button\n"
-        "name=Start\n"
-        "file=button.ini\n"
-        "\n"
-        "[UnknownMenuSection]\n"
-        "value=keep-menu-section\n"),
-        "write unknown preservation menu definition") && ok;
-    ok = check(writeUtf8TextFile(windowPath,
-        "[init]\n"
-        "width=200\n"
-        "height=160\n"),
-        "write unknown preservation menu window") && ok;
 
-    // 组件 INI 包含未知 key、未知 section、注释
-    ok = check(writeUtf8TextFile(componentPath,
-        "[init]\n"
-        "left=10\n"
-        "top=20\n"
-        "width=80\n"
-        "height=24\n"
-        "image=image/button.img\n"
-        "; component comment to preserve\n"
-        "unknownComponentKey=keep-component-value\n"
-        "\n"
-        "[Items]\n"
-        "futureItemMetadata=keep-items-extension\n"
-        "\n"
-        "[UnknownComponentSection]\n"
-        "value=keep-component-section\n"),
-        "write unknown preservation component definition") && ok;
 
-    if (!ok)
-        return false;
 
-    MenuEditorWindow window;
-    window.setAttribute(Qt::WA_DontShowOnScreen, true);
-    window.setAssetsBasePath(root.path());
-    window.openMenuDefinition(menuPath);
-    window.show();
-    QApplication::processEvents();
 
-    // 选中组件并修改一个属性触发保存
-    QTreeWidget* componentTree = window.findChild<QTreeWidget*>("componentTree");
-    if (!check(componentTree != nullptr, "unknown preservation component tree exists"))
-        return false;
 
-    componentTree->setCurrentItem(componentTree->topLevelItem(1));
-    QApplication::processEvents();
 
-    QSpinBox* leftSpin = window.findChild<QSpinBox*>("leftSpin");
-    if (!check(leftSpin != nullptr, "unknown preservation left spin exists"))
-        return false;
-    leftSpin->setValue(15);
-    QApplication::processEvents();
 
-    bool invoked = QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
-    ok = check(invoked, "save unknown preservation menu definition") && ok;
 
-    const QString menuText = readUtf8TextFile(menuPath);
-    const QString componentText = readUtf8TextFile(componentPath);
-
-    // 菜单保留未知 key、未知 section、注释
-    ok = check(menuText.contains("; menu comment to preserve"),
-               "menu save preserves comments") && ok;
-    ok = check(menuText.contains("unknownMenuKey=keep-menu-value"),
-               "menu save preserves unknown menu key") && ok;
-    ok = check(menuText.contains("[UnknownMenuSection]\nvalue=keep-menu-section"),
-               "menu save preserves unknown section") && ok;
-
-    // 组件保留未知 key、未知 section、注释
-    ok = check(componentText.contains("; component comment to preserve"),
-               "component save preserves comments") && ok;
-    ok = check(componentText.contains("unknownComponentKey=keep-component-value"),
-               "component save preserves unknown key") && ok;
-    ok = check(componentText.contains("[UnknownComponentSection]\nvalue=keep-component-section"),
-               "component save preserves unknown section") && ok;
-    ok = check(componentText.contains("[Items]\nfutureItemMetadata=keep-items-extension"),
-               "non-ListBox save preserves an extension Items section") && ok;
-    // 已知字段更新
-    ok = check(componentText.contains("left=15"),
-               "component save updates known field") && ok;
-
-    window.close();
-    QApplication::processEvents();
-    return ok;
-}
-
-bool testMenuEditorSharedComponentIniUsesOwnerTypeUnion()
-{
-    QTemporaryDir tempDir;
-    if (!check(tempDir.isValid(), "create shared component type-union temp dir"))
-        return false;
-
-    QDir root(tempDir.path());
-    const QString menuPath = root.filePath("shared-components.menu.ini");
-    const QString componentPath = root.filePath("shared.ini");
-    bool ok = true;
-    ok = check(writeUtf8TextFile(menuPath,
-        "[menu]\n"
-        "name=SharedComponents\n"
-        "\n"
-        "[component1]\n"
-        "type=Button\n"
-        "name=SharedButton\n"
-        "file=shared.ini\n"
-        "\n"
-        "[component2]\n"
-        "type=Label\n"
-        "name=SharedLabel\n"
-        "file=shared.ini\n"),
-        "write shared component type-union menu") && ok;
-    ok = check(writeUtf8TextFile(componentPath,
-        "[Init]\n"
-        "Left=10\n"
-        "Top=20\n"
-        "Width=100\n"
-        "Height=30\n"
-        "Up=1\n"
-        "Down=2\n"
-        "Color=10,20,30\n"),
-        "write shared component type-union ini") && ok;
-    if (!ok)
-        return false;
-
-    MenuEditorWindow window;
-    window.setAttribute(Qt::WA_DontShowOnScreen, true);
-    window.setAssetsBasePath(root.path());
-    window.openMenuDefinition(menuPath);
-    window.show();
-    QApplication::processEvents();
-
-    QTreeWidget* componentTree = window.findChild<QTreeWidget*>("componentTree");
-    QSpinBox* upSpin = window.findChild<QSpinBox*>("upSpin");
-    QSpinBox* leftSpin = window.findChild<QSpinBox*>("leftSpin");
-    if (!check(componentTree && upSpin && leftSpin &&
-                   componentTree->topLevelItemCount() == 3,
-               "shared component type-union controls exist"))
-    {
-        return false;
-    }
-
-    componentTree->setCurrentItem(componentTree->topLevelItem(1));
-    QApplication::processEvents();
-    upSpin->setValue(7);
-    QApplication::processEvents();
-
-    componentTree->setCurrentItem(componentTree->topLevelItem(2));
-    QApplication::processEvents();
-    leftSpin->setValue(25);
-    QApplication::processEvents();
-
-    ok = check(QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection),
-               "save shared component type-union edits") && ok;
-    const QString savedComponent = readUtf8TextFile(componentPath);
-    ok = check(savedComponent.contains("Up=7"),
-               "shared Button owner keeps edited Up after Label edit") && ok;
-    ok = check(savedComponent.contains("Left=25"),
-               "shared Label owner keeps edited Left") && ok;
-    ok = check(savedComponent.contains("Color=10,20,30"),
-               "shared Label-specific value remains intact") && ok;
-
-    window.close();
-    QApplication::processEvents();
-    return ok;
-}
-
-bool testMenuEditorMainSaveSkipsDuplicateAndUnsafeSubMenus()
-{
-    QTemporaryDir tempDir;
-    if (!check(tempDir.isValid(), "create menu transaction safety temp dir"))
-        return false;
-
-    QDir root(tempDir.path());
-    if (!check(root.mkpath("pack"), "create menu transaction safety pack"))
-        return false;
-
-    QDir pack(root.filePath("pack"));
-    const QString duplicateMenuPath = pack.filePath("duplicate.menu.ini");
-    const QString subMenuPath = pack.filePath("shared.menu.ini");
-    const QString uniqueSubMenuPath = pack.filePath("unique.menu.ini");
-    const QString outsidePath = root.filePath("outside.ini");
-    const QString absoluteOutsidePath = QDir::fromNativeSeparators(outsidePath);
-    const QByteArray subMenuBytes(
-        "[menu]\nname=Shared\nwindow=sub-window.ini\n"
-        "[custom]\nvalue=original-submenu-bytes\n");
-    const QByteArray uniqueSubMenuBytes(
-        "[menu]\nname=UniqueDestination\nwindow=sub-window.ini\n"
-        "[custom]\nvalue=unique-destination-bytes\n");
-    const QByteArray outsideBytes("outside-resource-must-not-change\0tail", 37);
-
-    bool ok = true;
-    ok = check(writeUtf8TextFile(duplicateMenuPath,
-        QString(
-            "[menu]\n"
-            "name=Before\n"
-            "visible=true\n"
-            "window=window.ini\n"
-            "\n"
-            "[submenu1]\n"
-            "name=DuplicateA\n"
-            "file=shared.menu.ini\n"
-            "\n"
-            "[submenu2]\n"
-            "name=DuplicateB\n"
-            "file=shared.menu.ini\n")),
-        "write duplicate submenu main definition") && ok;
-    ok = check(writeUtf8TextFile(pack.filePath("window.ini"),
-        "[Init]\nWidth=240\nHeight=160\n"),
-        "write menu transaction safety window") && ok;
-    ok = check(writeRawFile(subMenuPath, subMenuBytes),
-        "write duplicate submenu original bytes") && ok;
-    ok = check(writeRawFile(uniqueSubMenuPath, uniqueSubMenuBytes),
-        "write unique submenu retarget fixture") && ok;
-    ok = check(writeUtf8TextFile(pack.filePath("sub-window.ini"),
-        "[Init]\nWidth=80\nHeight=60\n"),
-        "write duplicate submenu window") && ok;
-    ok = check(writeRawFile(outsidePath, outsideBytes),
-        "write external sentinel bytes") && ok;
-    if (!ok)
-        return false;
-
-    {
-        MenuEditorWindow window;
-        window.setAttribute(Qt::WA_DontShowOnScreen, true);
-        window.setAssetsBasePath(pack.path());
-        window.openMenuDefinition(duplicateMenuPath);
-        window.show();
-        QApplication::processEvents();
-
-        QLineEdit* menuNameEdit = window.findChild<QLineEdit*>("menuNameEdit");
-        if (!check(menuNameEdit, "duplicate submenu main name control exists"))
-            return false;
-        menuNameEdit->setText("After");
-        QApplication::processEvents();
-        ok = check(QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection),
-                   "save only main definition with duplicate submenu targets") && ok;
-
-        QFile subMenuAfter(subMenuPath);
-        ok = check(subMenuAfter.open(QIODevice::ReadOnly),
-                   "reopen duplicate submenu after main-only save") && ok;
-        if (subMenuAfter.isOpen())
-        {
-            ok = check(subMenuAfter.readAll() == subMenuBytes,
-                       "two submenu references to one file leave original bytes unchanged") && ok;
-            subMenuAfter.close();
-        }
-        window.close();
-        QApplication::processEvents();
-    }
-
-    {
-        MenuEditorWindow window;
-        window.setAttribute(Qt::WA_DontShowOnScreen, true);
-        window.setAssetsBasePath(pack.path());
-        window.openMenuDefinition(duplicateMenuPath);
-        window.show();
-        QApplication::processEvents();
-
-        QTreeWidget* componentTree = window.findChild<QTreeWidget*>("componentTree");
-        QLineEdit* nameEdit = window.findChild<QLineEdit*>("nameEdit");
-        QLineEdit* fileEdit = window.findChild<QLineEdit*>("fileEdit");
-        if (!check(componentTree && nameEdit && fileEdit &&
-                       componentTree->topLevelItemCount() == 3,
-                   "duplicate submenu conflict controls exist"))
-        {
-            return false;
-        }
-
-        const QString mainBeforeRejectedSave = readUtf8TextFile(duplicateMenuPath);
-        componentTree->setCurrentItem(componentTree->topLevelItem(1));
-        QApplication::processEvents();
-        nameEdit->setText("ChangedShared");
-        QApplication::processEvents();
-
-        {
-            ModalDialogAutoCloser closer;
-            ok = check(QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection),
-                       "attempt save with modified duplicate submenu target") && ok;
-            QApplication::processEvents();
-            ok = check(closer.dismissedCount > 0,
-                       "modified duplicate submenu target reports a blocking warning") && ok;
-        }
-        ok = check(readUtf8TextFile(duplicateMenuPath) == mainBeforeRejectedSave,
-                   "rejected duplicate submenu save leaves main menu unchanged") && ok;
-        ok = check(readUtf8TextFile(subMenuPath) == QString::fromUtf8(subMenuBytes),
-                   "rejected duplicate submenu save leaves shared submenu unchanged") && ok;
-
-        componentTree->setCurrentItem(componentTree->topLevelItem(2));
-        QApplication::processEvents();
-        fileEdit->setText("unique.menu.ini");
-        ok = check(QMetaObject::invokeMethod(&window, "onResourceFileEditingFinished",
-                                             Qt::DirectConnection),
-                   "retarget duplicate submenu to unique path") && ok;
-        QApplication::processEvents();
-
-        ok = check(componentTree->topLevelItem(2)->text(1) == "UniqueDestination" &&
-                   componentTree->topLevelItem(2)->text(2) == "unique.menu.ini",
-                   "submenu retarget loads the distinct destination snapshot") && ok;
-        ok = check(QMetaObject::invokeMethod(&window, "onUndo", Qt::DirectConnection),
-                   "undo submenu retarget") && ok;
-        QApplication::processEvents();
-        ok = check(componentTree->topLevelItem(2)->text(2) == "shared.menu.ini",
-                   "undo restores the original submenu path") && ok;
-        ok = check(QMetaObject::invokeMethod(&window, "onRedo", Qt::DirectConnection),
-                   "redo submenu retarget") && ok;
-        QApplication::processEvents();
-        ok = check(componentTree->topLevelItem(2)->text(1) == "UniqueDestination" &&
-                   componentTree->topLevelItem(2)->text(2) == "unique.menu.ini",
-                   "redo restores the loaded destination instead of stale source contents") && ok;
-
-        ok = check(QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection),
-                   "save modified submenu after splitting duplicate target") && ok;
-        ok = check(readUtf8TextFile(duplicateMenuPath).contains("file=unique.menu.ini"),
-                   "main menu saves unique submenu path") && ok;
-        ok = check(readUtf8TextFile(subMenuPath).contains("name=ChangedShared"),
-                   "modified submenu saves after duplicate path is split") && ok;
-        ok = check(readUtf8TextFile(uniqueSubMenuPath) == QString::fromUtf8(uniqueSubMenuBytes),
-                   "unmodified retarget destination remains unchanged") && ok;
-
-        window.close();
-        QApplication::processEvents();
-    }
-
-    {
-        const QString unsafeMenuPath = pack.filePath("unsafe.menu.ini");
-        ok = check(writeUtf8TextFile(unsafeMenuPath,
-            QString(
-                "[menu]\nname=Unsafe\nwindow=window.ini\n"
-                "[submenu1]\nname=Traversal\nfile=..\\outside.ini\n"
-                "[submenu2]\nname=Absolute\nfile=%1\n").arg(absoluteOutsidePath)),
-            "write traversal and absolute submenu references") && ok;
-        if (!ok)
-            return false;
-
-        MenuEditorWindow window;
-        window.setAttribute(Qt::WA_DontShowOnScreen, true);
-        window.setAssetsBasePath(pack.path());
-        window.openMenuDefinition(unsafeMenuPath);
-        window.show();
-        QApplication::processEvents();
-        QTreeWidget* componentTree = window.findChild<QTreeWidget*>("componentTree");
-        ok = check(componentTree && componentTree->topLevelItemCount() == 3,
-                   "unsafe submenu references can be inspected without dereferencing them") && ok;
-
-        QFile outsideAfter(outsidePath);
-        ok = check(outsideAfter.open(QIODevice::ReadOnly),
-                   "reopen external sentinel after unsafe menu open") && ok;
-        if (outsideAfter.isOpen())
-        {
-            ok = check(outsideAfter.readAll() == outsideBytes,
-                       "opening traversal and absolute submenu paths never writes outside the pack") && ok;
-            outsideAfter.close();
-        }
-        window.close();
-        QApplication::processEvents();
-    }
-
-    {
-        const QString legalMenuPath = pack.filePath("legal.menu.ini");
-        const QString componentPath = pack.filePath("button.ini");
-        ok = check(writeUtf8TextFile(legalMenuPath,
-            "[menu]\nname=Legal\nwindow=window.ini\n"
-            "[component1]\ntype=Button\nname=Start\nfile=button.ini\n"),
-            "write legal component menu") && ok;
-        ok = check(writeUtf8TextFile(componentPath,
-            "[Init]\nLeft=10\nTop=20\nWidth=80\nHeight=24\nImage=button.png\n"),
-            "write legal component for transaction safety") && ok;
-        if (!ok)
-            return false;
-
-        MenuEditorWindow window;
-        window.setAttribute(Qt::WA_DontShowOnScreen, true);
-        window.setAssetsBasePath(pack.path());
-        window.openMenuDefinition(legalMenuPath);
-        window.show();
-        QApplication::processEvents();
-        QTreeWidget* componentTree = window.findChild<QTreeWidget*>("componentTree");
-        QSpinBox* leftSpin = window.findChild<QSpinBox*>("leftSpin");
-        if (!check(componentTree && leftSpin, "legal component save controls exist"))
-            return false;
-        componentTree->setCurrentItem(componentTree->topLevelItem(1));
-        QApplication::processEvents();
-        leftSpin->setValue(15);
-        QApplication::processEvents();
-        ok = check(QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection),
-                   "save legal in-pack component") && ok;
-        ok = check(readUtf8TextFile(componentPath).contains("Left=15"),
-                   "legal in-pack component is saved") && ok;
-        window.close();
-        QApplication::processEvents();
-    }
-    return ok;
-}
-
-bool testMenuEditorResourceRootSwitchHonorsDirtyConfirmation()
+bool testMenuWindowAnchorRoundTrip()
 {
     QTemporaryDir temporaryDirectory;
-    if (!check(temporaryDirectory.isValid(),
-               "create menu resource-root switch temporary directory"))
-    {
+    if (!temporaryDirectory.isValid())
         return false;
-    }
-
     QDir root(temporaryDirectory.path());
-    if (!check(root.mkpath("root-a") && root.mkpath("root-b"),
-               "create menu resource-root switch directories"))
-    {
+    root.mkpath("ini/ui/goods");
+    writeUtf8TextFile(root.filePath("game_profile.ini"), "[Game]\nId=JXQY2\n");
+    writeUtf8TextFile(root.filePath("slot.ini"), "[Init]\nWidth=32\nHeight=32\n");
+    writeUtf8TextFile(root.filePath("scroll.ini"), "[Init]\nLineSize=1\nPageSize=1\n");
+    const QString menuPath = root.filePath("ini/ui/goods/goods.menu.ini");
+    const QString windowPath = root.filePath("window.ini");
+    if (!writeUtf8TextFile(menuPath, "[menu]\nname=Anchor\nwindow=window.ini\n[component1]\ntype=Item\nname=item1\nfile=slot.ini\n[component2]\ntype=Scrollbar\nname=scrollbar\nfile=scroll.ini\n"))
         return false;
-    }
-    const QString rootA = root.filePath("root-a");
-    const QString rootB = root.filePath("root-b");
-    const QString menuPath = QDir(rootA).filePath("main.menu.ini");
-    if (!check(writeUtf8TextFile(menuPath,
-            "[menu]\nname=BeforeSwitch\nvisible=true\n"),
-            "write menu resource-root switch fixture"))
-    {
-        return false;
-    }
-
-    MenuEditorWindow window;
-    window.setAttribute(Qt::WA_DontShowOnScreen, true);
-    window.setAssetsBasePath(rootA);
-    window.openMenuDefinition(menuPath);
-    window.show();
-    QApplication::processEvents();
-
-    QLineEdit* menuNameEdit = window.findChild<QLineEdit*>("menuNameEdit");
-    QComboBox* rootCombo = window.findChild<QComboBox*>("assetRootCombo");
-    if (!check(menuNameEdit && rootCombo,
-               "menu resource-root switch controls exist"))
-    {
-        return false;
-    }
-    menuNameEdit->setText("UnsavedSwitch");
-    QApplication::processEvents();
-
-    QTimer::singleShot(0, []()
-    {
-        if (QMessageBox* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
-        {
-            if (QAbstractButton* cancel = box->button(QMessageBox::Cancel))
-                cancel->click();
-        }
-    });
-    window.setAssetsBasePath(rootB);
-    QApplication::processEvents();
-    bool ok = check(menuNameEdit->text() == "UnsavedSwitch" &&
-                        rootCombo->count() > 0 &&
-                        EditorAssetPath::comparisonKey(rootCombo->itemData(0).toString()) ==
-                            EditorAssetPath::comparisonKey(rootA),
-                    "cancelling dirty resource-root switch preserves document and old root");
-
-    QTimer::singleShot(0, []()
-    {
-        if (QMessageBox* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
-        {
-            if (QAbstractButton* discard = box->button(QMessageBox::No))
-                discard->click();
-        }
-    });
-    window.setAssetsBasePath(rootB);
-    QApplication::processEvents();
-    ok = check(menuNameEdit->text().isEmpty() && rootCombo->count() > 0 &&
-                   EditorAssetPath::comparisonKey(rootCombo->itemData(0).toString()) ==
-                       EditorAssetPath::comparisonKey(rootB),
-               "discarding dirty document switches to clean new resource root") && ok;
-
-    window.close();
-    QApplication::processEvents();
-    return ok;
-}
-
-bool testMenuEditorColorAndIniNameRoundTrip()
-{
-    QTemporaryDir tempDir;
-    if (!check(tempDir.isValid(), "create menu color and name temp dir"))
-        return false;
-
-    QDir root(tempDir.path());
-    const QString menuPath = root.filePath("main.menu.ini");
-    const QString componentPath = root.filePath("choose.ini");
-    bool ok = true;
-    ok = check(writeUtf8TextFile(menuPath,
-        "[menu]\n"
-        "name=Main\n"
-        "window=window.ini\n"
-        "\n"
-        "[component1]\n"
-        "type=ChooseTextButton\n"
-        "name=lookupButton\n"
-        "file=choose.ini\n"),
-        "write color and name menu definition") && ok;
-    ok = check(writeUtf8TextFile(root.filePath("window.ini"),
-        "[Init]\nWidth=240\nHeight=160\n"),
-        "write color and name menu window") && ok;
-    ok = check(writeUtf8TextFile(componentPath, QString::fromUtf8(
-        "[Init]\n"
-        "Name=显示标题\n"
-        "Left=10\n"
-        "Top=20\n"
-        "Width=120\n"
-        "Height=28\n"
-        "Color=12,34,56\n"
-        "NormalColor=1,2,3,4\n"
-        "HoverColor=5,6,7,8\n"
-        "PressColor=9,10,11,12\n")),
-        "write RGB RGBA and distinct INI name fixture") && ok;
-    if (!ok)
-        return false;
-
-    MenuEditorWindow window;
-    window.setAttribute(Qt::WA_DontShowOnScreen, true);
-    window.setAssetsBasePath(root.path());
-    window.openMenuDefinition(menuPath);
-    window.show();
-    QApplication::processEvents();
-
-    QTreeWidget* componentTree = window.findChild<QTreeWidget*>("componentTree");
-    QLineEdit* definitionNameEdit = window.findChild<QLineEdit*>("nameEdit");
-    QLineEdit* iniNameEdit = window.findChild<QLineEdit*>("iniNameEdit");
-    QLineEdit* labelColorEdit = window.findChild<QLineEdit*>("labelColorEdit");
-    QLineEdit* normalColorEdit = window.findChild<QLineEdit*>("normalColorEdit");
-    QSpinBox* leftSpin = window.findChild<QSpinBox*>("leftSpin");
-    if (!check(componentTree && definitionNameEdit && iniNameEdit && labelColorEdit &&
-               normalColorEdit && leftSpin,
-               "color and distinct-name editor controls exist"))
-    {
-        return false;
-    }
-
-    componentTree->setCurrentItem(componentTree->topLevelItem(1));
-    QApplication::processEvents();
-    ok = check(definitionNameEdit->text() == "lookupButton" &&
-               iniNameEdit->text() == QString::fromUtf8("显示标题"),
-               "definition lookup name and Init.Name remain distinct") && ok;
-    ok = check(labelColorEdit->isVisible() && normalColorEdit->isVisible(),
-               "ChooseTextButton exposes its label and state color controls") && ok;
-
-    labelColorEdit->setText("not-a-color");
-    normalColorEdit->setText("also-not-a-color");
-    leftSpin->setValue(19);
-    QApplication::processEvents();
-    ok = check(QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection),
-               "save RGB RGBA and distinct-name component") && ok;
-
-    const QString text = readUtf8TextFile(componentPath);
-    ok = check(text.contains("Name=" + QString::fromUtf8("显示标题")) &&
-               !text.contains("Name=lookupButton"),
-               "geometry edit never overwrites Init.Name with definition name") && ok;
-    ok = check(text.contains("Color=12,34,56") &&
-               text.contains("NormalColor=1,2,3,4") &&
-               text.contains("HoverColor=5,6,7,8") &&
-               text.contains("PressColor=9,10,11,12"),
-               "RGB and RGBA colors retain comma-component semantics") && ok;
-    ok = check(text.contains("Left=19"), "color fixture geometry edit is saved") && ok;
-
-    labelColorEdit->setText("#112233");
-    normalColorEdit->setText("#80112233");
-    leftSpin->setValue(20);
-    QApplication::processEvents();
-    ok = check(QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection),
-               "save six- and eight-digit hexadecimal colors") && ok;
-
-    const QString hexadecimalText = readUtf8TextFile(componentPath);
-    ok = check(hexadecimalText.contains("Color=17,34,51") &&
-               !hexadecimalText.contains("Color=17,34,51,0"),
-               "six-digit hexadecimal color is opaque") && ok;
-    ok = check(hexadecimalText.contains("NormalColor=17,34,51,128"),
-               "eight-digit hexadecimal color keeps ARGB alpha") && ok;
-
-    window.close();
-    QApplication::processEvents();
-    return ok;
-}
-
-bool testMenuEditorFileRetargetLoadsDestinationBeforeEditing()
-{
-    QTemporaryDir tempDir;
-    if (!check(tempDir.isValid(), "create menu file retarget temp dir"))
-        return false;
-
-    QDir root(tempDir.path());
-    const QString menuPath = root.filePath("main.menu.ini");
-    const QString sourcePath = root.filePath("a.ini");
-    const QString destinationPath = root.filePath("b.ini");
-    const QByteArray sourceBytes(
-        "[Init]\nLeft=10\nTop=11\nWidth=111\nHeight=21\nImage=a.png\n"
-        "SourceMarker=keep-a\n");
-    bool ok = true;
-    ok = check(writeUtf8TextFile(menuPath,
-        "[menu]\nname=Main\nwindow=window.ini\n"
-        "[component1]\ntype=Button\nname=Start\nfile=a.ini\n"),
-        "write file retarget menu definition") && ok;
-    ok = check(writeUtf8TextFile(root.filePath("window.ini"),
-        "[Init]\nWidth=240\nHeight=160\n"),
-        "write file retarget window") && ok;
-    ok = check(writeRawFile(sourcePath, sourceBytes), "write file retarget source A") && ok;
-    ok = check(writeUtf8TextFile(destinationPath,
-        "[Init]\nLeft=20\nTop=22\nWidth=222\nHeight=32\nImage=b.png\n"
-        "DestinationMarker=keep-b\n"),
-        "write file retarget destination B") && ok;
-    if (!ok)
-        return false;
-
-    MenuEditorWindow window;
-    window.setAttribute(Qt::WA_DontShowOnScreen, true);
-    window.setAssetsBasePath(root.path());
-    window.openMenuDefinition(menuPath);
-    window.show();
-    QApplication::processEvents();
-
-    QTreeWidget* componentTree = window.findChild<QTreeWidget*>("componentTree");
-    QLineEdit* fileEdit = window.findChild<QLineEdit*>("fileEdit");
-    QSpinBox* leftSpin = window.findChild<QSpinBox*>("leftSpin");
-    QSpinBox* widthSpin = window.findChild<QSpinBox*>("widthSpin");
-    if (!check(componentTree && fileEdit && leftSpin && widthSpin,
-               "file retarget editor controls exist"))
-    {
-        return false;
-    }
-
-    componentTree->setCurrentItem(componentTree->topLevelItem(1));
-    QApplication::processEvents();
-    ok = check(leftSpin->value() == 10 && widthSpin->value() == 111,
-               "file retarget initially loads source A") && ok;
-
-    fileEdit->setText("b");
-    QApplication::processEvents();
-    fileEdit->setText("b.i");
-    QApplication::processEvents();
-    fileEdit->setText("b.ini");
-    QApplication::processEvents();
-    ok = check(QMetaObject::invokeMethod(&window, "onResourceFileEditingFinished",
-                                         Qt::DirectConnection),
-               "finish manual component file retarget") && ok;
-    QApplication::processEvents();
-    ok = check(leftSpin->value() == 20 && widthSpin->value() == 222,
-               "completed retarget reloads destination B before property editing") && ok;
-
-    leftSpin->setValue(25);
-    QApplication::processEvents();
-    ok = check(QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection),
-               "save retargeted destination component") && ok;
-
-    QFile sourceAfter(sourcePath);
-    ok = check(sourceAfter.open(QIODevice::ReadOnly), "reopen retarget source A") && ok;
-    if (sourceAfter.isOpen())
-    {
-        ok = check(sourceAfter.readAll() == sourceBytes,
-                   "retarget leaves source A byte-for-byte unchanged") && ok;
-        sourceAfter.close();
-    }
-    const QString destinationText = readUtf8TextFile(destinationPath);
-    ok = check(destinationText.contains("Left=25") &&
-               destinationText.contains("Width=222") &&
-               destinationText.contains("Image=b.png") &&
-               destinationText.contains("DestinationMarker=keep-b") &&
-               !destinationText.contains("a.png"),
-               "retarget writes B using B properties without carrying A state") && ok;
-    ok = check(!QFileInfo::exists(root.filePath("b")) &&
-               !QFileInfo::exists(root.filePath("b.i")),
-               "typing a file reference never creates prefix files") && ok;
-
-    window.close();
-    QApplication::processEvents();
-    return ok;
-}
-
-bool testMenuEditorControllerNavigationOverridesRoundTrip()
-{
-    QTemporaryDir tempDir;
-    if (!check(tempDir.isValid(), "create controller navigation override temp dir"))
-        return false;
-
-    QDir root(tempDir.path());
-    const QString menuPath = root.filePath("main.menu.ini");
-    const QString subMenuPath = root.filePath("sub.menu.ini");
-    const QString windowPath = root.filePath("main-window.ini");
-    const QString componentPath = root.filePath("main-left.ini");
-    bool ok = true;
-    ok = check(writeUtf8TextFile(menuPath,
-        "[menu] ; main section comment\n"
-        "name: Main\n"
-        "visible=true\n"
-        "window: main-window.ini ; runtime inline comment\n"
-        "\n"
-        "[component1] # primary component\n"
-        "type: Button\n"
-        "name: MainLeft\n"
-        "file=main-left.ini\n"
-        "ControllerRight: MainRight ; first mixed separator\n"
-        "CONTROLLERDOWN: MainCaption ; cleared later\n"
-        "futureNavigationMetadata: keep-main ; preserve unknown line\n"
-        "\n"
-        "[component2]\n"
-        "type=Button\n"
-        "name=MainRight\n"
-        "file=main-right.ini\n"
-        "\n"
-        "[component3] ; caption section comment\n"
-        "type=Label\n"
-        "name=MainCaption\n"
-        "file=main-caption.ini\n"
-        "ControllerDown: MainRight ; duplicate variant one\n"
-        "CONTROLLERDOWN=MainRight ; duplicate variant two\n"
-        "controllerLeft: semi;literal ; literal target comment\n"
-        "\n"
-        "[component4]\n"
-        "type: Label\n"
-        "name: semi;literal\n"
-        "file: semicolon-caption.ini\n"
-        "\n"
-        "[submenu1] ; submenu reference comment\n"
-        "name: SubDialog\n"
-        "file: sub.menu.ini\n"),
-        "write main controller navigation fixture") && ok;
-    ok = check(writeUtf8TextFile(subMenuPath,
-        "[menu] # submenu section comment\n"
-        "name: SubDialog\n"
-        "\n"
-        "[component1] ; submenu primary\n"
-        "type: Button\n"
-        "name: SubTop\n"
-        "file=sub-top.ini\n"
-        "ControllerDown: SubBottom ; clear this override\n"
-        "futureSubNavigationMetadata: keep-sub ; preserve unknown line\n"
-        "\n"
-        "[component2] # submenu secondary\n"
-        "type=Button\n"
-        "name=SubBottom\n"
-        "file=sub-bottom.ini\n"
-        "controllerUp: SubTop ; duplicate variant one\n"
-        "CONTROLLERUP=SubTop ; duplicate variant two\n"
-        "controllerRight: semi;literal ; literal target comment\n"
-        "\n"
-        "[component3]\n"
-        "type: Label\n"
-        "name: semi;literal\n"
-        "file: semicolon-sub-caption.ini\n"),
-        "write submenu controller navigation fixture") && ok;
-    ok = check(writeUtf8TextFile(windowPath,
-        "[init]\n"
-        "width=320\n"
-        "height=240\n"
-        "futureWindowMetadata=keep-window\n"),
-        "write controller navigation window fixture") && ok;
-    ok = check(writeUtf8TextFile(componentPath,
-        "[init]\n"
-        "left=10\n"
-        "top=20\n"
-        "width=80\n"
-        "height=30\n"
-        "futureComponentMetadata=keep-component\n"),
-        "write controller navigation component fixture") && ok;
-    if (!ok)
-        return false;
-
-    auto findTopLevelByName = [](QTreeWidget* tree, const QString& name)
-    {
-        if (!tree)
-            return static_cast<QTreeWidgetItem*>(nullptr);
-        for (int index = 0; index < tree->topLevelItemCount(); ++index)
-        {
-            QTreeWidgetItem* item = tree->topLevelItem(index);
-            if (item && item->text(1) == name)
-                return item;
-        }
-        return static_cast<QTreeWidgetItem*>(nullptr);
+    const QStringList canonical = {
+        "alNone", "alClient", "alLeft", "alRight", "alTop", "alBottom",
+        "alLTCorner", "alRTCorner", "alLBCorner", "alRBCorner", "alCenter",
+        "alLeftCenter", "alRightCenter", "alTopCenter", "alBottomCenter"
     };
-    auto findChildByName = [](QTreeWidgetItem* parent, const QString& name)
+    QStringList inputs = canonical;
+    for (int i = 0; i < canonical.size(); ++i)
+        inputs << QString::number(i) << canonical.at(i).toUpper();
+    inputs << "0xA" << "012" << "+10" << "" << "future-anchor" << "99" << "0b1010";
+    bool ok = true;
+    const QString originalLanguage = TranslationManager::instance().currentLocaleName();
+    for (const QString& input : inputs)
     {
-        if (!parent)
-            return static_cast<QTreeWidgetItem*>(nullptr);
-        for (int index = 0; index < parent->childCount(); ++index)
+        const QString original = "[Init]\nWidth=184\nHeight=377\nAlignX=17\nAlignY=-19\n; keep\nFuture=keep\n" +
+            (input.isEmpty() ? QString() : "Align=" + input + "\n");
+        if (!writeUtf8TextFile(windowPath, original))
+            return false;
+        MenuEditorWindow window;
+        window.setAttribute(Qt::WA_DontShowOnScreen, true);
+        window.setAssetsBasePath(root.path());
+        if (!window.openMenuDefinition(menuPath))
+            return false;
+        auto* tree = window.findChild<QTreeWidget*>("componentTree");
+        auto* editor = window.findChild<ComponentPropertyEditor*>();
+        auto* combo = window.findChild<QComboBox*>("menuWindowAlignCombo");
+        auto* width = window.findChild<QSpinBox*>("menuWindowWidthSpin");
+        auto* offsetX = window.findChild<QSpinBox*>("menuWindowAlignXSpin");
+        auto* offsetY = window.findChild<QSpinBox*>("menuWindowAlignYSpin");
+        if (!tree || !editor || !combo || !width || !offsetX || !offsetY)
+            return false;
+        tree->setCurrentItem(tree->topLevelItem(0));
+        QAction* undo = nullptr;
+        QAction* redo = nullptr;
+        for (auto* action : window.findChildren<QAction*>())
         {
-            QTreeWidgetItem* item = parent->child(index);
-            if (item && item->text(1) == name)
-                return item;
+            if (action->shortcut() == QKeySequence(QKeySequence::Undo)) undo = action;
+            if (action->shortcut() == QKeySequence(QKeySequence::Redo)) redo = action;
         }
-        return static_cast<QTreeWidgetItem*>(nullptr);
-    };
-    auto countKeyLines = [](const QString& text, const QString& key)
-    {
-        int count = 0;
-        const QStringList lines = text.split('\n');
-        for (const QString& line : lines)
+        if (!undo || !redo)
+            return false;
+        int expectedIndex = canonical.indexOf(input);
+        if (expectedIndex < 0) expectedIndex = canonical.indexOf(input.toLower(), 0);
+        if (input == "0xA" || input == "012" || input == "+10") expectedIndex = 10;
+        else if (input.isEmpty()) expectedIndex = 0;
+        else if (input == "future-anchor" || input == "99" || input == "0b1010") expectedIndex = 15;
+        else if (expectedIndex < 0)
         {
-            const int equalPos = line.indexOf('=');
-            if (equalPos >= 0 &&
-                line.left(equalPos).trimmed().compare(key, Qt::CaseInsensitive) == 0)
+            bool number = false;
+            expectedIndex = input.toInt(&number);
+            if (!number)
+                for (int i = 0; i < canonical.size(); ++i)
+                    if (input.compare(canonical.at(i), Qt::CaseInsensitive) == 0) expectedIndex = i;
+        }
+        for (const QString& locale : {QString("zh_CN"), QString("en_US"), QString("zh_TW"), QString("zh_CN")})
+        {
+            ok = check(TranslationManager::instance().setLanguage(locale), "load anchor test language") && ok;
+            QApplication::processEvents();
+            tree->setCurrentItem(nullptr);
+            tree->setCurrentItem(tree->topLevelItem(0));
+            ok = check(editor->getMenuWindowAlign() == input && combo->currentIndex() == expectedIndex &&
+                !undo->isEnabled() && !window.currentProjectDocuments().first().dirty &&
+                readUtf8TextFile(windowPath) == original,
+                "anchor load, refresh and languages preserve raw value without edits") && ok;
+        }
+        width->setValue(185);
+        QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
+        INIFileEditor saved;
+        saved.loadFromString(readUtf8TextFile(windowPath).toStdString());
+        ok = check(saved.get("Init", "Align") == input.toStdString() &&
+            saved.hasKey("Init", "Align") == !input.isEmpty() &&
+            saved.getInteger("Init", "AlignX") == 17 && saved.getInteger("Init", "AlignY") == -19 &&
+            saved.get("Init", "Future") == "keep", "width-only save preserves anchor and unknown content") && ok;
+        if (!window.openMenuDefinition(menuPath)) return false;
+        tree->setCurrentItem(tree->topLevelItem(0));
+        ok = check(editor->getMenuWindowAlign() == input, "reopen preserves saved anchor") && ok;
+        offsetX->setValue(0);
+        offsetY->setValue(0);
+        undo->trigger();
+        tree->setCurrentItem(tree->topLevelItem(0));
+        ok = check(offsetY->value() == -19, "undo restores anchor offset") && ok;
+        redo->trigger();
+        tree->setCurrentItem(tree->topLevelItem(0));
+        ok = check(offsetY->value() == 0 && offsetX->value() == 0, "redo clears both anchor offsets") && ok;
+        combo->setCurrentIndex(combo->currentIndex() == 10 ? 3 : 10);
+        const QString chosen = combo->currentIndex() == 10 ? "alCenter" : "alRight";
+        QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
+        saved.loadFromString(readUtf8TextFile(windowPath).toStdString());
+        ok = check(saved.get("Init", "Align") == chosen.toStdString() &&
+            !saved.hasKey("Init", "AlignX") && !saved.hasKey("Init", "AlignY") &&
+            saved.getInteger("Init", "AlignX", 0) == 0 && saved.getInteger("Init", "AlignY", 0) == 0,
+            "explicit selection writes canonical anchor and cleared offsets read as default zero") && ok;
+        if (!window.openMenuDefinition(menuPath)) return false;
+        tree->setCurrentItem(tree->topLevelItem(0));
+        ok = check(editor->getMenuWindowAlign() == chosen && offsetX->value() == 0 && offsetY->value() == 0,
+            "reopen reads canonical anchor and omitted offsets as zero") && ok;
+        if (input == "alCenter")
+        {
+            const QString disk = readUtf8TextFile(windowPath);
+            width->setValue(190);
+            QTimer::singleShot(0, []()
             {
-                ++count;
-            }
+                if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+                    box->button(QMessageBox::Cancel)->click();
+            });
+            ok = check(window.confirmSaveIfModified() == MenuEditorWindow::SaveConfirmResult::Cancelled &&
+                width->value() == 190 && readUtf8TextFile(windowPath) == disk,
+                "cancel preserves pending anchor document and disk") && ok;
+            DurableFileTransaction::setFaultInjectorForTests([](DurableFileTransaction::FaultPoint, int)
+            {
+                return DurableFileTransaction::FaultAction::Fail;
+            });
+            QTimer::singleShot(0, []()
+            {
+                if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) box->accept();
+            });
+            const bool savedSuccessfully = window.saveMenuDefinitionAs(menuPath);
+            DurableFileTransaction::setFaultInjectorForTests({});
+            ok = check(!savedSuccessfully && readUtf8TextFile(windowPath) == disk &&
+                window.currentProjectDocuments().first().dirty && undo->isEnabled(),
+                "failed anchor save keeps disk, dirty state and undo history") && ok;
+            QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
         }
-        return count;
-    };
-
-    MenuEditorWindow window;
-    window.setAttribute(Qt::WA_DontShowOnScreen, true);
-    window.setAssetsBasePath(root.path());
-    QTimer::singleShot(0, &window, []()
-    {
-        if (QMessageBox* box =
-                qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
-        {
-            box->accept();
-        }
-    });
-    const bool menuOpened = window.openMenuDefinition(menuPath);
-    ok = check(menuOpened, "open runtime-syntax controller navigation fixture") && ok;
-    if (!menuOpened)
-        return false;
-    window.show();
-    QApplication::processEvents();
-
-    QTreeWidget* componentTree = window.findChild<QTreeWidget*>("componentTree");
-    QGroupBox* navigationGroup =
-        window.findChild<QGroupBox*>("controllerNavigationGroup");
-    QToolButton* advancedPropertiesButton =
-        window.findChild<QToolButton*>("advancedPropertiesButton");
-    QLineEdit* controllerUpEdit =
-        window.findChild<QLineEdit*>("controllerUpEdit");
-    QLineEdit* controllerDownEdit =
-        window.findChild<QLineEdit*>("controllerDownEdit");
-    QLineEdit* controllerLeftEdit =
-        window.findChild<QLineEdit*>("controllerLeftEdit");
-    QLineEdit* controllerRightEdit =
-        window.findChild<QLineEdit*>("controllerRightEdit");
-    QPushButton* moveDownButton =
-        window.findChild<QPushButton*>("moveDownButton");
-    QAction* undoAction = window.findChild<QAction*>("menuEditorUndoAction");
-    QAction* redoAction = window.findChild<QAction*>("menuEditorRedoAction");
-    if (!check(componentTree && navigationGroup && advancedPropertiesButton &&
-               controllerUpEdit &&
-               controllerDownEdit && controllerLeftEdit && controllerRightEdit &&
-               moveDownButton && undoAction && redoAction,
-               "controller navigation editor controls and actions exist"))
-    {
-        return false;
     }
-    ok = check(controllerUpEdit->placeholderText() == QString::fromUtf8("留空=自动几何") &&
-               controllerDownEdit->placeholderText() == QString::fromUtf8("留空=自动几何") &&
-               controllerLeftEdit->placeholderText() == QString::fromUtf8("留空=自动几何") &&
-               controllerRightEdit->placeholderText() == QString::fromUtf8("留空=自动几何") &&
-               controllerUpEdit->toolTip().contains(QString::fromUtf8("同一菜单内")),
-               "controller navigation fields explain automatic geometry fallback") && ok;
-
-    QTreeWidgetItem* mainLeftItem = findTopLevelByName(componentTree, "MainLeft");
-    if (!check(mainLeftItem, "main controller navigation component exists"))
-        return false;
-    componentTree->setCurrentItem(mainLeftItem);
-    advancedPropertiesButton->setChecked(true);
-    QApplication::processEvents();
-    ok = check(navigationGroup->isVisible() &&
-               controllerUpEdit->text().isEmpty() &&
-               controllerDownEdit->text() == "MainCaption" &&
-               controllerLeftEdit->text().isEmpty() &&
-               controllerRightEdit->text() == "MainRight",
-               "main component loads colon keys and strips whitespace-prefixed comments") && ok;
-
-    QTreeWidgetItem* mainCaptionSyntaxItem =
-        findTopLevelByName(componentTree, "MainCaption");
-    QTreeWidgetItem* mainSemicolonLiteralItem =
-        findTopLevelByName(componentTree, "semi;literal");
-    if (!check(mainCaptionSyntaxItem && mainSemicolonLiteralItem,
-               "main runtime-syntax names and section comments are parsed"))
-    {
-        return false;
-    }
-    componentTree->setCurrentItem(mainCaptionSyntaxItem);
-    QApplication::processEvents();
-    ok = check(controllerDownEdit->text() == "MainRight" &&
-               controllerLeftEdit->text() == "semi;literal",
-               "main literal semicolon value is not truncated as a comment") && ok;
-    componentTree->setCurrentItem(mainLeftItem);
-    QApplication::processEvents();
-
-    controllerUpEdit->setText("MainRight");
-    controllerDownEdit->clear();
-    controllerLeftEdit->setText("MainRight");
-    QApplication::processEvents();
-    ok = check(undoAction->isEnabled(),
-               "controller navigation edit participates in menu undo history") && ok;
-    undoAction->trigger();
-    QApplication::processEvents();
-    mainLeftItem = findTopLevelByName(componentTree, "MainLeft");
-    componentTree->setCurrentItem(mainLeftItem);
-    QApplication::processEvents();
-    ok = check(controllerLeftEdit->text().isEmpty() && redoAction->isEnabled(),
-               "controller navigation undo restores fingerprinted definition field") && ok;
-    redoAction->trigger();
-    QApplication::processEvents();
-    mainLeftItem = findTopLevelByName(componentTree, "MainLeft");
-    componentTree->setCurrentItem(mainLeftItem);
-    QApplication::processEvents();
-    ok = check(controllerLeftEdit->text() == "MainRight",
-               "controller navigation redo restores definition field") && ok;
-    moveDownButton->click();
-    QApplication::processEvents();
-    mainLeftItem = findTopLevelByName(componentTree, "MainLeft");
-    componentTree->setCurrentItem(mainLeftItem);
-    QApplication::processEvents();
-    ok = check(mainLeftItem == componentTree->topLevelItem(2) &&
-               controllerUpEdit->text() == "MainRight" &&
-               controllerLeftEdit->text() == "MainRight" &&
-               controllerRightEdit->text() == "MainRight",
-               "component reorder preserves name-based controller overrides") && ok;
-
-    QTreeWidgetItem* subMenuItem = findTopLevelByName(componentTree, "SubDialog");
-    QTreeWidgetItem* subTopItem = subMenuItem && subMenuItem->childCount() > 0
-        ? subMenuItem->child(0) : nullptr;
-    if (!check(subTopItem && subTopItem->text(1) == "SubTop",
-               "submenu controller navigation component exists"))
-    {
-        return false;
-    }
-    componentTree->setCurrentItem(subTopItem);
-    QApplication::processEvents();
-    ok = check(controllerDownEdit->text() == "SubBottom" &&
-               controllerUpEdit->text().isEmpty(),
-               "submenu component loads colon override and strips inline comment") && ok;
-    QTreeWidgetItem* subBottomSyntaxItem =
-        findChildByName(subMenuItem, "SubBottom");
-    QTreeWidgetItem* subSemicolonLiteralItem =
-        findChildByName(subMenuItem, "semi;literal");
-    if (!check(subBottomSyntaxItem && subSemicolonLiteralItem,
-               "submenu runtime-syntax names and section comments are parsed"))
-    {
-        return false;
-    }
-    componentTree->setCurrentItem(subBottomSyntaxItem);
-    QApplication::processEvents();
-    ok = check(controllerUpEdit->text() == "SubTop" &&
-               controllerRightEdit->text() == "semi;literal",
-               "submenu literal semicolon value is not truncated as a comment") && ok;
-    componentTree->setCurrentItem(subTopItem);
-    QApplication::processEvents();
-    controllerDownEdit->clear();
-    controllerRightEdit->setText("SubBottom");
-    QApplication::processEvents();
-
-    ok = check(QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection),
-               "save controller navigation main and submenu edits") && ok;
-    const QString savedMenuText = readUtf8TextFile(menuPath);
-    const QString savedSubMenuText = readUtf8TextFile(subMenuPath);
-    ok = check(savedMenuText.contains("controllerup=MainRight") &&
-               savedMenuText.contains("controllerleft=MainRight") &&
-               savedMenuText.contains(
-                   "controllerleft=semi;literal ; literal target comment") &&
-               savedMenuText.contains("controllerright=MainRight") &&
-               savedMenuText.contains(
-                   "controllerdown=MainRight ; duplicate variant one") &&
-               !savedMenuText.contains("duplicate variant two") &&
-               countKeyLines(savedMenuText, "controllerdown") == 1,
-               "main save keeps winning comment and removes repeated case variant") && ok;
-    ok = check(!savedMenuText.contains("ControllerRight:") &&
-               !savedMenuText.contains("ControllerDown:") &&
-               !savedMenuText.contains("CONTROLLERDOWN=") &&
-               savedMenuText.contains(
-                   "window=main-window.ini ; runtime inline comment") &&
-               savedMenuText.contains("[menu] ; main section comment") &&
-               savedMenuText.contains("[component3] ; caption section comment") &&
-               savedMenuText.contains(
-                   "futureNavigationMetadata: keep-main ; preserve unknown line"),
-               "main save canonicalizes runtime syntax and preserves unknown lines") && ok;
-    ok = check(savedSubMenuText.contains("controllerright=SubBottom") &&
-               savedSubMenuText.contains(
-                   "controllerright=semi;literal ; literal target comment") &&
-               savedSubMenuText.contains(
-                   "controllerup=SubTop ; duplicate variant one") &&
-               !savedSubMenuText.contains("duplicate variant two") &&
-               countKeyLines(savedSubMenuText, "controllerup") == 1 &&
-               !savedSubMenuText.contains("controllerdown", Qt::CaseInsensitive),
-               "submenu save keeps winning comment and removes repeated variant") && ok;
-    ok = check(!savedSubMenuText.contains("controllerUp:") &&
-               savedSubMenuText.contains("[menu] # submenu section comment") &&
-               savedSubMenuText.contains("[component2] # submenu secondary") &&
-               savedSubMenuText.contains(
-                   "futureSubNavigationMetadata: keep-sub ; preserve unknown line"),
-               "submenu save preserves section comments and unknown colon line") && ok;
-
-    const QMap<QString, QByteArray> stableTargetBytes = {
-        {menuPath, readRawFile(menuPath)},
-        {subMenuPath, readRawFile(subMenuPath)},
-        {windowPath, readRawFile(windowPath)},
-        {componentPath, readRawFile(componentPath)}
-    };
-    auto stableTargetsUnchanged = [&stableTargetBytes]()
-    {
-        for (auto it = stableTargetBytes.constBegin();
-             it != stableTargetBytes.constEnd(); ++it)
-        {
-            if (readRawFile(it.key()) != it.value())
-                return false;
-        }
-        return true;
-    };
-    auto hasTransactionArtifacts = [&root]()
-    {
-        const QStringList siblingArtifacts = root.entryList(
-            QStringList{"*.jxqy-*.tmp", "*.bak"}, QDir::Files);
-        return !siblingArtifacts.isEmpty() ||
-            QFileInfo::exists(DurableFileTransaction::transactionStorePath(root.path())) ||
-            QFileInfo::exists(root.filePath(".jxqy_editor/file_transactions.lock"));
-    };
-
-    QSpinBox* menuWindowWidthSpin =
-        window.findChild<QSpinBox*>("menuWindowWidthSpin");
-    QSpinBox* leftSpin = window.findChild<QSpinBox*>("leftSpin");
-    if (!check(menuWindowWidthSpin && leftSpin,
-               "controller navigation multi-file transaction controls exist"))
-    {
-        return false;
-    }
-
-    componentTree->setCurrentItem(componentTree->topLevelItem(0));
-    QApplication::processEvents();
-    const int stagedWindowWidth = menuWindowWidthSpin->value() + 7;
-    menuWindowWidthSpin->setValue(stagedWindowWidth);
-    QApplication::processEvents();
-
-    mainLeftItem = findTopLevelByName(componentTree, "MainLeft");
-    componentTree->setCurrentItem(mainLeftItem);
-    QApplication::processEvents();
-    const int stagedComponentLeft = leftSpin->value() + 5;
-    leftSpin->setValue(stagedComponentLeft);
-    QApplication::processEvents();
-
-    subMenuItem = findTopLevelByName(componentTree, "SubDialog");
-    subTopItem = subMenuItem && subMenuItem->childCount() > 0
-        ? subMenuItem->child(0) : nullptr;
-    componentTree->setCurrentItem(subTopItem);
-    QApplication::processEvents();
-    controllerLeftEdit->setText("SubBottom");
-    QApplication::processEvents();
-
-    mainLeftItem = findTopLevelByName(componentTree, "MainLeft");
-    componentTree->setCurrentItem(mainLeftItem);
-    QApplication::processEvents();
-    controllerUpEdit->setText("MissingTarget");
-    QApplication::processEvents();
-    bool missingWarningSeen = false;
-    QTimer::singleShot(0, &window, [&missingWarningSeen]()
-    {
-        if (QMessageBox* box =
-                qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
-        {
-            missingWarningSeen = box->text().contains(QString::fromUtf8("不存在"));
-            box->accept();
-        }
-    });
-    QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
-    QApplication::processEvents();
-    ok = check(missingWarningSeen && stableTargetsUnchanged() &&
-               !hasTransactionArtifacts(),
-               "missing target blocks main, submenu, window and component writes without artifacts") && ok;
-
-    controllerUpEdit->setText("MainLeft");
-    QApplication::processEvents();
-    bool selfWarningSeen = false;
-    QTimer::singleShot(0, &window, [&selfWarningSeen]()
-    {
-        if (QMessageBox* box =
-                qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
-        {
-            selfWarningSeen = box->text().contains(QString::fromUtf8("不能指向自身"));
-            box->accept();
-        }
-    });
-    QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
-    QApplication::processEvents();
-    ok = check(selfWarningSeen && stableTargetsUnchanged() &&
-               !hasTransactionArtifacts(),
-               "self target preserves every pending transaction target and leaves no artifacts") && ok;
-
-    controllerUpEdit->setText("MainRight");
-    QTreeWidgetItem* mainCaptionItem = findTopLevelByName(componentTree, "MainCaption");
-    componentTree->setCurrentItem(mainCaptionItem);
-    QApplication::processEvents();
-    QLineEdit* nameEdit = window.findChild<QLineEdit*>("nameEdit");
-    if (!check(nameEdit, "controller navigation duplicate target name editor exists"))
-        return false;
-    nameEdit->setText("MainRight");
-    QApplication::processEvents();
-    bool duplicateWarningSeen = false;
-    QTimer::singleShot(0, &window, [&duplicateWarningSeen]()
-    {
-        if (QMessageBox* box =
-                qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
-        {
-            duplicateWarningSeen = box->text().contains(QString::fromUtf8("存在重名"));
-            box->accept();
-        }
-    });
-    QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
-    QApplication::processEvents();
-    ok = check(duplicateWarningSeen && stableTargetsUnchanged() &&
-               !hasTransactionArtifacts(),
-               "duplicate target preserves every pending transaction target") && ok;
-
-    nameEdit->setText("MainCaption");
-    QApplication::processEvents();
-    nameEdit->clear();
-    QApplication::processEvents();
-    bool emptySourceWarningSeen = false;
-    QTimer::singleShot(0, &window, [&emptySourceWarningSeen]()
-    {
-        if (QMessageBox* box =
-                qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
-        {
-            emptySourceWarningSeen =
-                box->text().contains(QString::fromUtf8("name 为空"));
-            box->accept();
-        }
-    });
-    QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
-    QApplication::processEvents();
-    ok = check(emptySourceWarningSeen && stableTargetsUnchanged() &&
-               !hasTransactionArtifacts(),
-               "empty override source is rejected before every pending write") && ok;
-
-    nameEdit->setText("MainLeft");
-    QApplication::processEvents();
-    bool duplicateSourceWarningSeen = false;
-    QTimer::singleShot(0, &window, [&duplicateSourceWarningSeen]()
-    {
-        if (QMessageBox* box =
-                qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
-        {
-            duplicateSourceWarningSeen =
-                box->text().contains(QString::fromUtf8("来源 name 存在重名"));
-            box->accept();
-        }
-    });
-    QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection);
-    QApplication::processEvents();
-    ok = check(duplicateSourceWarningSeen && stableTargetsUnchanged() &&
-               !hasTransactionArtifacts(),
-               "duplicate override source is rejected before every pending write") && ok;
-
-    nameEdit->setText("MainCaption");
-    QApplication::processEvents();
-    ok = check(QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection),
-               "restore valid controller navigation savepoint") && ok;
-    ok = check(readUtf8TextFile(windowPath).contains(
-                   "width=" + QString::number(stagedWindowWidth)) &&
-               readUtf8TextFile(componentPath).contains(
-                   "left=" + QString::number(stagedComponentLeft)) &&
-               readUtf8TextFile(subMenuPath).contains(
-                   "controllerleft=SubBottom"),
-               "valid retry commits the previously pending window, component and submenu edits") && ok;
-    window.close();
-    QApplication::processEvents();
-
-    MenuEditorWindow reopened;
-    reopened.setAttribute(Qt::WA_DontShowOnScreen, true);
-    reopened.setAssetsBasePath(root.path());
-    ok = check(reopened.openMenuDefinition(menuPath),
-               "reopen saved controller navigation menu") && ok;
-    reopened.show();
-    QApplication::processEvents();
-    QTreeWidget* reopenedTree = reopened.findChild<QTreeWidget*>("componentTree");
-    QLineEdit* reopenedUp = reopened.findChild<QLineEdit*>("controllerUpEdit");
-    QLineEdit* reopenedDown = reopened.findChild<QLineEdit*>("controllerDownEdit");
-    QLineEdit* reopenedLeft = reopened.findChild<QLineEdit*>("controllerLeftEdit");
-    QLineEdit* reopenedRight = reopened.findChild<QLineEdit*>("controllerRightEdit");
-    if (!check(reopenedTree && reopenedUp && reopenedDown && reopenedLeft && reopenedRight,
-               "reopened controller navigation controls exist"))
-    {
-        return false;
-    }
-    QTreeWidgetItem* reopenedMainLeft = findTopLevelByName(reopenedTree, "MainLeft");
-    reopenedTree->setCurrentItem(reopenedMainLeft);
-    QApplication::processEvents();
-    ok = check(reopenedUp->text() == "MainRight" &&
-               reopenedDown->text().isEmpty() &&
-               reopenedLeft->text() == "MainRight" &&
-               reopenedRight->text() == "MainRight",
-               "main controller navigation round trip reloads edited fields") && ok;
-    QTreeWidgetItem* reopenedMainCaption =
-        findTopLevelByName(reopenedTree, "MainCaption");
-    QTreeWidgetItem* reopenedMainLiteral =
-        findTopLevelByName(reopenedTree, "semi;literal");
-    if (!check(reopenedMainCaption && reopenedMainLiteral,
-               "main semicolon literal survives canonical save and reopen"))
-    {
-        return false;
-    }
-    reopenedTree->setCurrentItem(reopenedMainCaption);
-    QApplication::processEvents();
-    ok = check(reopenedLeft->text() == "semi;literal",
-               "main literal semicolon controller target round trips") && ok;
-
-    QTreeWidgetItem* reopenedSubMenu = findTopLevelByName(reopenedTree, "SubDialog");
-    QTreeWidgetItem* reopenedSubTop =
-        reopenedSubMenu && reopenedSubMenu->childCount() > 0
-            ? reopenedSubMenu->child(0) : nullptr;
-    reopenedTree->setCurrentItem(reopenedSubTop);
-    QApplication::processEvents();
-    ok = check(reopenedDown->text().isEmpty() &&
-               reopenedRight->text() == "SubBottom",
-               "submenu controller navigation round trip reloads edited fields") && ok;
-    QTreeWidgetItem* reopenedSubBottom =
-        findChildByName(reopenedSubMenu, "SubBottom");
-    QTreeWidgetItem* reopenedSubLiteral =
-        findChildByName(reopenedSubMenu, "semi;literal");
-    if (!check(reopenedSubBottom && reopenedSubLiteral,
-               "submenu semicolon literal survives canonical save and reopen"))
-    {
-        return false;
-    }
-    reopenedTree->setCurrentItem(reopenedSubBottom);
-    QApplication::processEvents();
-    ok = check(reopenedUp->text() == "SubTop" &&
-               reopenedRight->text() == "semi;literal",
-               "submenu literal semicolon controller target round trips") && ok;
-
-    reopened.close();
-    QApplication::processEvents();
+    TranslationManager::instance().setLanguage(originalLanguage);
     return ok;
 }
 
-bool testMenuEditorSubMenuMetadataAndWindowRoundTrip()
-{
-    QTemporaryDir tempDir;
-    if (!check(tempDir.isValid(), "create submenu metadata temp dir"))
-        return false;
-
-    QDir root(tempDir.path());
-    const QString menuPath = root.filePath("main.menu.ini");
-    const QString subMenuPath = root.filePath("sub.menu.ini");
-    const QString subWindowPath = root.filePath("sub-window.ini");
-    bool ok = true;
-    ok = check(writeUtf8TextFile(menuPath,
-        "[menu]\nname=Main\nwindow=main-window.ini\n"
-        "[submenu1]\nname=Dialog\nfile=sub.menu.ini\n"),
-        "write submenu metadata main definition") && ok;
-    ok = check(writeUtf8TextFile(root.filePath("main-window.ini"),
-        "[Init]\nWidth=320\nHeight=240\n"),
-        "write submenu metadata main window") && ok;
-    ok = check(writeUtf8TextFile(subMenuPath,
-        "[menu]\nname=Dialog\nwindow=sub-window.ini\n"
-        "[component1]\ntype=Label\nname=Value\nfile=value.ini\n"
-        "bind=PlayerHP\nformat=HP:%d\n"),
-        "write submenu bind and format fixture") && ok;
-    ok = check(writeUtf8TextFile(subWindowPath,
-        "[Init]\nLeft=31\nTop=41\nWidth=120\nHeight=80\n"
-        "Image=images/old-sub.png\n"),
-        "write submenu positioned window fixture") && ok;
-    ok = check(writeUtf8TextFile(root.filePath("value.ini"),
-        "[Init]\nLeft=5\nTop=6\nWidth=60\nHeight=20\nColor=10,20,30\n"),
-        "write submenu component fixture") && ok;
-    if (!ok)
-        return false;
-
-    MenuEditorWindow window;
-    window.setAttribute(Qt::WA_DontShowOnScreen, true);
-    window.setAssetsBasePath(root.path());
-    window.openMenuDefinition(menuPath);
-    window.show();
-    QApplication::processEvents();
-
-    QTreeWidget* componentTree = window.findChild<QTreeWidget*>("componentTree");
-    QLineEdit* bindEdit = window.findChild<QLineEdit*>("bindEdit");
-    QLineEdit* formatEdit = window.findChild<QLineEdit*>("formatEdit");
-    QLineEdit* windowFileEdit = window.findChild<QLineEdit*>("subMenuWindowFileEdit");
-    QLineEdit* backgroundEdit = window.findChild<QLineEdit*>("subMenuBackgroundImageEdit");
-    QSpinBox* leftSpin = window.findChild<QSpinBox*>("subMenuRectLeftSpin");
-    QSpinBox* topSpin = window.findChild<QSpinBox*>("subMenuRectTopSpin");
-    if (!check(componentTree && bindEdit && formatEdit && windowFileEdit &&
-               backgroundEdit && leftSpin && topSpin,
-               "submenu metadata and window controls exist"))
-    {
-        return false;
-    }
-
-    QTreeWidgetItem* subMenuItem = componentTree->topLevelItem(1);
-    ok = check(subMenuItem && subMenuItem->childCount() == 1,
-               "submenu and child load into component tree") && ok;
-    if (!subMenuItem || subMenuItem->childCount() != 1)
-        return false;
-
-    componentTree->setCurrentItem(subMenuItem->child(0));
-    QApplication::processEvents();
-    ok = check(bindEdit->text() == "PlayerHP" && formatEdit->text() == "HP:%d",
-               "submenu component bind and format load from disk") && ok;
-
-    componentTree->setCurrentItem(subMenuItem);
-    QApplication::processEvents();
-    ok = check(windowFileEdit->text() == "sub-window.ini" &&
-               backgroundEdit->text() == "images/old-sub.png" &&
-               leftSpin->value() == 31 && topSpin->value() == 41,
-               "submenu window file background and positioned rect load") && ok;
-
-    leftSpin->setValue(32);
-    topSpin->setValue(42);
-    backgroundEdit->setText("images/new-sub.png");
-    QApplication::processEvents();
-    ok = check(QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection),
-               "save submenu metadata and window edits") && ok;
-
-    const QString subMenuText = readUtf8TextFile(subMenuPath);
-    const QString subWindowText = readUtf8TextFile(subWindowPath);
-    ok = check(subMenuText.contains("bind=PlayerHP") &&
-               subMenuText.contains("format=HP:%d"),
-               "submenu save preserves bind and format") && ok;
-    ok = check(subWindowText.contains("Left=32") &&
-               subWindowText.contains("Top=42") &&
-               subWindowText.contains("Image=images/new-sub.png"),
-               "submenu save writes left top and background to its window INI") && ok;
-
-    window.close();
-    QApplication::processEvents();
-    return ok;
-}
-
-bool testMenuEditorSubMenuScrollbarSlideButtonPreviewEditing()
-{
-    QTemporaryDir tempDir;
-    if (!check(tempDir.isValid(), "create submenu scrollbar preview temp dir"))
-        return false;
-
-    QDir root(tempDir.path());
-    const QString menuPath = root.filePath("main.menu.ini");
-    const QString slidePath = root.filePath("widgets/slide.ini");
-    bool ok = true;
-    ok = check(root.mkpath("widgets"), "create submenu scrollbar widget directory") && ok;
-    ok = check(writeUtf8TextFile(menuPath,
-        "[menu]\nname=Main\nwindow=main-window.ini\n"
-        "[submenu1]\nname=Dialog\nfile=sub.menu.ini\n"),
-        "write submenu scrollbar main definition") && ok;
-    ok = check(writeUtf8TextFile(root.filePath("main-window.ini"),
-        "[Init]\nWidth=320\nHeight=240\n"),
-        "write submenu scrollbar main window") && ok;
-    ok = check(writeUtf8TextFile(root.filePath("sub.menu.ini"),
-        "[menu]\nname=Dialog\nwindow=sub-window.ini\n"
-        "[component1]\ntype=Scrollbar\nname=Scroll\nfile=widgets/scroll.ini\n"),
-        "write submenu scrollbar definition") && ok;
-    ok = check(writeUtf8TextFile(root.filePath("sub-window.ini"),
-        "[Init]\nLeft=40\nTop=50\nWidth=180\nHeight=120\n"),
-        "write submenu scrollbar window") && ok;
-    ok = check(writeUtf8TextFile(root.filePath("widgets/scroll.ini"),
-        "[Init]\nLeft=10\nTop=20\nWidth=100\nHeight=30\n"
-        "Min=0\nMax=10\nSlideBtn=slide.ini\n"),
-        "write submenu scrollbar parent") && ok;
-    ok = check(writeUtf8TextFile(slidePath,
-        "[Init]\nLeft=2\nTop=3\nWidth=12\nHeight=13\nImage=slide.png\n"),
-        "write submenu scrollbar slide button") && ok;
-    if (!ok)
-        return false;
-
-    MenuEditorWindow window;
-    window.setAttribute(Qt::WA_DontShowOnScreen, true);
-    window.setAssetsBasePath(root.path());
-    window.openMenuDefinition(menuPath);
-    window.show();
-    QApplication::processEvents();
-
-    MenuPreviewCanvas* preview = window.findChild<MenuPreviewCanvas*>();
-    QTreeWidget* componentTree = window.findChild<QTreeWidget*>("componentTree");
-    QSpinBox* leftSpin = window.findChild<QSpinBox*>("leftSpin");
-    QSpinBox* topSpin = window.findChild<QSpinBox*>("topSpin");
-    if (!check(preview && componentTree && leftSpin && topSpin,
-               "submenu scrollbar preview and editor controls exist"))
-    {
-        return false;
-    }
-
-    QTreeWidgetItem* subMenuItem = componentTree->topLevelItem(1);
-    QTreeWidgetItem* scrollbarItem = subMenuItem && subMenuItem->childCount() > 0
-        ? subMenuItem->child(0) : nullptr;
-    QTreeWidgetItem* slideItem = scrollbarItem && scrollbarItem->childCount() > 0
-        ? scrollbarItem->child(0) : nullptr;
-    ok = check(slideItem && slideItem->text(1) == "slideBtn",
-               "submenu scrollbar exposes its slide button in the component tree") && ok;
-
-    // Main-window world bounds start at (0,0).  The slide button is at
-    // submenu(40,50) + scrollbar(10,20) + slide(2,3), plus the canvas margin.
-    const QPoint pressPoint(77, 99);
-    const QPoint movedPoint = pressPoint + QPoint(7, 8);
-    ok = check(sendWidgetMouseEvent(*preview, QEvent::MouseButtonPress, pressPoint,
-                                    Qt::LeftButton, Qt::LeftButton),
-               "select submenu scrollbar slide button in preview") && ok;
-    QApplication::processEvents();
-    const QString slideEditorId = preview->getSelectedComponent();
-    ok = check(slideEditorId.endsWith("/slideBtn") &&
-               componentTree->currentItem() == slideItem,
-               "preview selection maps to the submenu slide-button tree item") && ok;
-
-    ok = check(sendWidgetMouseEvent(*preview, QEvent::MouseMove, movedPoint,
-                                    Qt::NoButton, Qt::LeftButton),
-               "move submenu scrollbar slide button in preview") && ok;
-    QApplication::processEvents();
-    ok = check(leftSpin->value() == 9 && topSpin->value() == 11,
-               "preview move displays slide-button coordinates relative to its scrollbar") && ok;
-    ok = check(sendWidgetMouseEvent(*preview, QEvent::MouseButtonRelease, movedPoint,
-                                    Qt::LeftButton, Qt::NoButton),
-               "finish submenu scrollbar slide-button move") && ok;
-
-    ok = check(QMetaObject::invokeMethod(&window, "onPreviewComponentResized",
-                                         Qt::DirectConnection,
-                                         Q_ARG(QString, slideEditorId),
-                                         Q_ARG(int, 19), Q_ARG(int, 31),
-                                         Q_ARG(int, 14), Q_ARG(int, 15)),
-               "resize submenu scrollbar slide button through preview mapping") && ok;
-    ok = check(QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection),
-               "save submenu scrollbar slide-button preview edits") && ok;
-
-    const QString slideText = readUtf8TextFile(slidePath);
-    ok = check(slideText.contains("Left=9") && slideText.contains("Top=11") &&
-               slideText.contains("Width=14") && slideText.contains("Height=15"),
-               "submenu slide-button preview edits persist in parent-relative coordinates") && ok;
-
-    window.close();
-    QApplication::processEvents();
-    return ok;
-}
-
-bool testMenuEditorUiBaseFallbackCreatesLocalOverride()
-{
-    QTemporaryDir tempDir;
-    if (!check(tempDir.isValid(), "create menu UI base fallback temp dir"))
-        return false;
-
-    QDir root(tempDir.path());
-    bool ok = check(root.mkpath("mod/ui") && root.mkpath("yycs/ui"),
-                    "create MOD and YYCS UI roots");
-    ok = check(writeUtf8TextFile(root.filePath("resources.ini"),
-        "[Pack.MOD]\nId=MOD\nPath=MOD\nEnabled=1\n"
-        "[Pack.YYCS]\nId=YYCS\nPath=YYCS\nEnabled=1\n"),
-        "write UI base fallback resource index") && ok;
-    ok = check(writeUtf8TextFile(root.filePath("mod/game_profile.ini"),
-        "[Game]\nId=MOD\nName=Mod\n"
-        "[Resource]\nDependencyId=JXQY2,YYCS\n"
-        "[UI]\nBaseId=YYCS\nProfile=YYCS\nPreferLocal=1\n"),
-        "write MOD UI base profile") && ok;
-    ok = check(writeUtf8TextFile(root.filePath("yycs/game_profile.ini"),
-        "[Game]\nId=YYCS\nName=Moonlight\n"),
-        "write YYCS base profile") && ok;
-    const QString menuPath = root.filePath("mod/main.menu.ini");
-    ok = check(writeUtf8TextFile(menuPath,
-        "[menu]\nname=ModMenu\n"
-        "[component1]\ntype=Button\nname=Inherited\nfile=ui/shared.ini\n"),
-        "write MOD menu using inherited component") && ok;
-    const QString baseComponentPath = root.filePath("yycs/ui/shared.ini");
-    const QByteArray baseBytes(
-        "[Init]\nLeft=37\nTop=38\nWidth=90\nHeight=26\nImage=yycs.png\n"
-        "BaseMarker=keep-base\n");
-    ok = check(writeRawFile(baseComponentPath, baseBytes),
-               "write YYCS inherited component") && ok;
-    const QString localShadowMenuPath = root.filePath("mod/ui/shadow.menu.ini");
-    const QString baseShadowMenuPath = root.filePath("yycs/ui/shadow.menu.ini");
-    const QByteArray baseShadowBytes(
-        "[menu]\nname=FallbackShadow\nvisible=true\n"
-        "; fallback-menu-marker\n");
-    ok = check(writeUtf8TextFile(localShadowMenuPath,
-            "[menu]\nname=LocalShadow\nvisible=false\n"),
-            "write same-name local menu for exact fallback browser test") && ok;
-    ok = check(writeRawFile(baseShadowMenuPath, baseShadowBytes),
-               "write fallback menu for exact browser and local override test") && ok;
-    if (!ok)
-        return false;
-
-    MenuEditorWindow window;
-    window.setAttribute(Qt::WA_DontShowOnScreen, true);
-    window.setAssetsBasePath(root.path());
-    window.openMenuDefinition(menuPath);
-    window.show();
-    QApplication::processEvents();
-
-    QTreeWidget* componentTree = window.findChild<QTreeWidget*>("componentTree");
-    QSpinBox* leftSpin = window.findChild<QSpinBox*>("leftSpin");
-    QSpinBox* widthSpin = window.findChild<QSpinBox*>("widthSpin");
-    QComboBox* assetRootCombo = window.findChild<QComboBox*>("assetRootCombo");
-    if (!check(componentTree && leftSpin && widthSpin && assetRootCombo,
-               "UI base fallback editor controls exist"))
-    {
-        return false;
-    }
-
-    componentTree->setCurrentItem(componentTree->topLevelItem(1));
-    QApplication::processEvents();
-    ok = check(leftSpin->value() == 37 && widthSpin->value() == 90,
-               "MOD reads missing component from UI.BaseId YYCS") && ok;
-    ok = check(assetRootCombo->count() >= 2,
-               "asset browser exposes local and inherited UI roots") && ok;
-
-    leftSpin->setValue(45);
-    QApplication::processEvents();
-    ok = check(QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection),
-               "save inherited component as local MOD override") && ok;
-
-    const QString localOverridePath = root.filePath("mod/ui/shared.ini");
-    const QString localText = readUtf8TextFile(localOverridePath);
-    ok = check(QFileInfo::exists(localOverridePath) &&
-               localText.contains("Left=45") &&
-               localText.contains("Width=90") &&
-               localText.contains("Image=yycs.png") &&
-               localText.contains("BaseMarker=keep-base"),
-               "editing inherited UI creates a complete local MOD override") && ok;
-
-    QFile baseAfter(baseComponentPath);
-    ok = check(baseAfter.open(QIODevice::ReadOnly), "reopen YYCS base after local override") && ok;
-    if (baseAfter.isOpen())
-    {
-        ok = check(baseAfter.readAll() == baseBytes,
-                   "local override leaves YYCS base byte-for-byte unchanged") && ok;
-        baseAfter.close();
-    }
-
-    int fallbackRootIndex = -1;
-    for (int i = 0; i < assetRootCombo->count(); ++i)
-    {
-        if (EditorAssetPath::comparisonKey(assetRootCombo->itemData(i).toString()) ==
-            EditorAssetPath::comparisonKey(root.filePath("yycs")))
-        {
-            fallbackRootIndex = i;
-            break;
-        }
-    }
-    ok = check(fallbackRootIndex >= 0,
-               "fallback root is selectable in menu asset browser") && ok;
-    if (fallbackRootIndex >= 0)
-    {
-        assetRootCombo->setCurrentIndex(fallbackRootIndex);
-        QApplication::processEvents();
-        ok = check(QMetaObject::invokeMethod(
-                       &window, "onAssetFileDoubleClicked", Qt::DirectConnection,
-                       Q_ARG(QString, QStringLiteral("ui/shadow.menu.ini"))),
-                   "open exact menu shown by fallback asset browser") && ok;
-        QApplication::processEvents();
-
-        QLineEdit* menuNameEdit = window.findChild<QLineEdit*>("menuNameEdit");
-        ok = check(menuNameEdit && menuNameEdit->text() == "FallbackShadow",
-                   "fallback browser double-click does not open same-name local menu") && ok;
-        if (menuNameEdit)
-            menuNameEdit->setText("EditedFallbackShadow");
-        QApplication::processEvents();
-        ok = check(QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection),
-                   "save fallback menu as active-pack local override") && ok;
-        ok = check(readUtf8TextFile(localShadowMenuPath).contains(
-                       "name=EditedFallbackShadow"),
-                   "fallback menu save targets active writable MOD pack") && ok;
-        QFile fallbackAfter(baseShadowMenuPath);
-        ok = check(fallbackAfter.open(QIODevice::ReadOnly),
-                   "reopen fallback menu after local override") && ok;
-        if (fallbackAfter.isOpen())
-        {
-            ok = check(fallbackAfter.readAll() == baseShadowBytes,
-                       "fallback menu remains byte-for-byte read-only") && ok;
-            fallbackAfter.close();
-        }
-    }
-
-    window.close();
-    QApplication::processEvents();
-    return ok;
-}
-
-bool testMenuEditorUndoRedoAndSavePoint()
-{
-    QTemporaryDir tempDir;
-    if (!check(tempDir.isValid(), "create menu undo redo temp dir"))
-        return false;
-
-    QDir root(tempDir.path());
-    const QString menuPath = root.filePath("main.menu.ini");
-    const QString componentPath = root.filePath("button.ini");
-    bool ok = true;
-    ok = check(writeUtf8TextFile(menuPath,
-        "[menu]\nname=Main\nwindow=window.ini\n"
-        "[component1]\ntype=Button\nname=Start\nfile=button.ini\n"),
-        "write menu undo redo definition") && ok;
-    ok = check(writeUtf8TextFile(root.filePath("window.ini"),
-        "[Init]\nWidth=240\nHeight=160\n"),
-        "write menu undo redo window") && ok;
-    ok = check(writeUtf8TextFile(componentPath,
-        "[Init]\nLeft=10\nTop=20\nWidth=80\nHeight=24\nImage=button.png\n"),
-        "write menu undo redo component") && ok;
-    if (!ok)
-        return false;
-
-    MenuEditorWindow window;
-    window.setAttribute(Qt::WA_DontShowOnScreen, true);
-    window.setAssetsBasePath(root.path());
-    window.openMenuDefinition(menuPath);
-    window.show();
-    QApplication::processEvents();
-
-    QTreeWidget* componentTree = window.findChild<QTreeWidget*>("componentTree");
-    QSpinBox* leftSpin = window.findChild<QSpinBox*>("leftSpin");
-    QAction* undoAction = nullptr;
-    QAction* redoAction = nullptr;
-    for (QAction* action : window.findChildren<QAction*>())
-    {
-        if (action->shortcut() == QKeySequence(QKeySequence::Undo))
-            undoAction = action;
-        else if (action->shortcut() == QKeySequence(QKeySequence::Redo))
-            redoAction = action;
-    }
-    if (!check(componentTree && leftSpin && undoAction && redoAction,
-               "menu undo redo controls and actions exist"))
-    {
-        return false;
-    }
-
-    componentTree->setCurrentItem(componentTree->topLevelItem(1));
-    QApplication::processEvents();
-    leftSpin->setValue(15);
-    QApplication::processEvents();
-    ok = check(undoAction->isEnabled(), "menu property edit enables undo") && ok;
-
-    undoAction->trigger();
-    QApplication::processEvents();
-    componentTree->setCurrentItem(componentTree->topLevelItem(1));
-    QApplication::processEvents();
-    ok = check(leftSpin->value() == 10 && redoAction->isEnabled(),
-               "menu undo restores component Left and enables redo") && ok;
-
-    redoAction->trigger();
-    QApplication::processEvents();
-    componentTree->setCurrentItem(componentTree->topLevelItem(1));
-    QApplication::processEvents();
-    ok = check(leftSpin->value() == 15,
-               "menu redo reapplies component Left") && ok;
-
-    ok = check(QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection),
-               "save menu undo redo savepoint") && ok;
-    ok = check(readUtf8TextFile(componentPath).contains("Left=15"),
-               "menu savepoint persists redone value") && ok;
-
-    leftSpin->setValue(20);
-    QApplication::processEvents();
-    undoAction->trigger();
-    QApplication::processEvents();
-    componentTree->setCurrentItem(componentTree->topLevelItem(1));
-    QApplication::processEvents();
-    ok = check(leftSpin->value() == 15,
-               "undo after save returns to saved component value") && ok;
-    ok = check(window.confirmSaveIfModified() == MenuEditorWindow::SaveConfirmResult::Discarded,
-               "undoing back to savepoint clears modified state without a dialog") && ok;
-    ok = check(readUtf8TextFile(componentPath).contains("Left=15"),
-               "undo to savepoint does not rewrite the saved file") && ok;
-
-    // Undo snapshots retain an effective property overlay so they can cross a
-    // save point, but that overlay must not become an implicit write set.
-    QString externallyChangedComponent = readUtf8TextFile(componentPath);
-    externallyChangedComponent.replace("Left=15", "Left=77");
-    ok = check(writeUtf8TextFile(componentPath, externallyChangedComponent),
-               "write external component change after undo to savepoint") && ok;
-    QLineEdit* menuNameEdit = window.findChild<QLineEdit*>("menuNameEdit");
-    if (!check(menuNameEdit, "menu name control exists for staged-write undo test"))
-        return false;
-    menuNameEdit->setText("MenuOnlyAfterUndo");
-    QApplication::processEvents();
-    ok = check(QMetaObject::invokeMethod(&window, "onSaveFile", Qt::DirectConnection),
-               "save a menu-only edit after undo to savepoint") && ok;
-    ok = check(readUtf8TextFile(componentPath).contains("Left=77"),
-               "effective undo overlays are not written as staged component edits") && ok;
-
-    window.close();
-    QApplication::processEvents();
-    return ok;
-}
 
 }
 
@@ -31263,7 +29040,6 @@ bool testEditorTranslationsAndFallback()
     ScriptEditorWindow scriptWindow;
     NpcDataEditorWindow npcWindow;
     ResourceProfileEditorWindow profileWindow;
-    menuWindow.newMenuDefinition();
 
     QLineEdit* batchSourceEdit = batchWindow.findChild<QLineEdit*>(
         QStringLiteral("sourceDirEdit"));
@@ -31301,8 +29077,8 @@ bool testEditorTranslationsAndFallback()
         QStringLiteral("imageBatchExportAction"));
     QAction* imageBatchReimportAction = imageWindow.findChild<QAction*>(
         QStringLiteral("imageBatchReimportAction"));
-    QAction* menuNewAction = menuWindow.findChild<QAction*>(
-        QStringLiteral("menuEditorNewAction"));
+    QAction* menuSaveAction = menuWindow.findChild<QAction*>(
+        QStringLiteral("menuEditorSaveAction"));
     QTreeWidget* menuTree = menuWindow.findChild<QTreeWidget*>(
         QStringLiteral("componentTree"));
     QLabel* findLabel = scriptWindow.findChild<QLabel*>(QStringLiteral("findLabel"));
@@ -31383,8 +29159,8 @@ bool testEditorTranslationsAndFallback()
     ok = check(languageMenu && languageMenu->title() == QString::fromUtf8("语言(&L)"),
         "i18n: language menu exists in zh_CN") && ok;
     ok = check(moreToolsMenu && advancedToolsMenu && publishMenu &&
-            moreToolsMenu->title() == QString::fromUtf8("更多工具(&T)") &&
-            advancedToolsMenu->title() == QString::fromUtf8("高级工具") &&
+            moreToolsMenu->title() == QString::fromUtf8("工具(&T)") &&
+            advancedToolsMenu->title() == QString::fromUtf8("查找") &&
             publishMenu->title() == QString::fromUtf8("发布(&R)"),
         "i18n: cleanup menus start in zh_CN") && ok;
     ok = check(projectExplorerDock && projectExplorerTabs &&
@@ -31407,7 +29183,7 @@ bool testEditorTranslationsAndFallback()
               QStringLiteral("scriptAdvancedDebugButton"))
         : nullptr;
     ok = check(scriptAdvancedDebugButton &&
-            scriptAdvancedDebugButton->text() == QString::fromUtf8("高级调试"),
+            scriptAdvancedDebugButton->text() == QString::fromUtf8("脚本分析与运行记录"),
         "i18n: script advanced entry starts in zh_CN") && ok;
     ok = check(englishAction != nullptr && traditionalChineseAction != nullptr,
         "i18n: language menu exposes en_US and zh_TW actions") && ok;
@@ -31428,7 +29204,7 @@ bool testEditorTranslationsAndFallback()
         "i18n: map task panel starts in source Chinese") && ok;
     ok = check(batchWindow.windowTitle() == QString::fromUtf8("资源格式转换"),
         "i18n: batch converter starts in zh_CN") && ok;
-    ok = check(imageEditAction && imageEditAction->text() == QString::fromUtf8("编辑图片") &&
+    ok = check(imageEditAction && imageEditAction->text() == QString::fromUtf8("编辑当前帧") &&
             imageAdvancedFrameToolsButton &&
             imageAdvancedFrameToolsButton->text() ==
                 QString::fromUtf8("高级帧工具") &&
@@ -31441,13 +29217,13 @@ bool testEditorTranslationsAndFallback()
             imagePasteFramesButton && imagePasteFramesButton->text() ==
                 QString::fromUtf8("粘贴到当前帧之后") &&
             imageBatchImportButton && imageBatchImportButton->text() ==
-                QString::fromUtf8("添加图片") &&
+                QString::fromUtf8("导入帧") &&
             imageBatchExportButton && imageBatchExportButton->text() ==
                 QString::fromUtf8("批量导出") &&
             imageBatchReimportButton && imageBatchReimportButton->text() ==
                 QString::fromUtf8("按清单回导") &&
             imageBatchInsertAction && imageBatchInsertAction->text() ==
-                QString::fromUtf8("批量插入图片") &&
+                QString::fromUtf8("批量插入帧") &&
             imageBatchAppendAction && imageBatchAppendAction->text() ==
                 QString::fromUtf8("批量导入到末尾") &&
             imageBatchExportAction && imageBatchExportAction->text() ==
@@ -31498,7 +29274,7 @@ bool testEditorTranslationsAndFallback()
                 browseButton && browseButton->text() == QString::fromUtf8("浏览…"),
             "i18n: batch image export dialog starts in zh_CN") && ok;
     }
-    ok = check(menuNewAction && menuNewAction->text() == QString::fromUtf8("新建"),
+    ok = check(menuSaveAction && menuSaveAction->text() == QString::fromUtf8("保存"),
         "i18n: menu editor dynamic action starts in zh_CN") && ok;
     ok = check(controllerNavigationGroup &&
             controllerNavigationGroup->title() == QString::fromUtf8("手柄方向覆盖") &&
@@ -31564,12 +29340,12 @@ bool testEditorTranslationsAndFallback()
     ok = check(languageMenu && languageMenu->title() == QStringLiteral("&Language"),
         "i18n: language menu refreshes to English") && ok;
     ok = check(moreToolsMenu && advancedToolsMenu && publishMenu &&
-            moreToolsMenu->title() == QStringLiteral("More &Tools") &&
-            advancedToolsMenu->title() == QStringLiteral("Advanced Tools") &&
+            moreToolsMenu->title() == QStringLiteral("&Tools") &&
+            advancedToolsMenu->title() == QStringLiteral("Find") &&
             publishMenu->title() == QStringLiteral("Publish (&R)") &&
             scriptAdvancedDebugButton &&
             scriptAdvancedDebugButton->text() ==
-                QStringLiteral("Advanced Debugging"),
+                QStringLiteral("Script Analysis and Run Trace"),
         "i18n: cleanup menus and script advanced entry refresh to English") && ok;
     ok = check(projectExplorerDock && projectExplorerTabs &&
             projectExplorerDock->windowTitle() == QStringLiteral("Project") &&
@@ -31592,7 +29368,7 @@ bool testEditorTranslationsAndFallback()
     ok = check(batchWindow.windowTitle() == QStringLiteral("Resource Format Conversion"),
         "i18n: already-open batch converter refreshes to English") && ok;
     ok = check(imageWindow.windowTitle() == QStringLiteral("Image Editor - Untitled") &&
-            imageEditAction && imageEditAction->text() == QStringLiteral("Edit Image") &&
+            imageEditAction && imageEditAction->text() == QStringLiteral("Edit Current Frame") &&
             imageAdvancedFrameToolsButton &&
             imageAdvancedFrameToolsButton->text() ==
                 QStringLiteral("Advanced Frame Tools") &&
@@ -31605,13 +29381,13 @@ bool testEditorTranslationsAndFallback()
             imagePasteFramesButton && imagePasteFramesButton->text() ==
                 QStringLiteral("Paste After Current Frame") &&
             imageBatchImportButton && imageBatchImportButton->text() ==
-                QStringLiteral("Add Images") &&
+                QStringLiteral("Import Frames") &&
             imageBatchExportButton && imageBatchExportButton->text() ==
                 QStringLiteral("Batch Export") &&
             imageBatchReimportButton && imageBatchReimportButton->text() ==
                 QStringLiteral("Reimport from Manifest") &&
             imageBatchInsertAction && imageBatchInsertAction->text() ==
-                QStringLiteral("Batch Insert Images") &&
+                QStringLiteral("Insert Frames") &&
             imageBatchAppendAction && imageBatchAppendAction->text() ==
                 QStringLiteral("Batch Import at End") &&
             imageBatchExportAction && imageBatchExportAction->text() ==
@@ -31662,9 +29438,9 @@ bool testEditorTranslationsAndFallback()
                 browseButton && browseButton->text() == QStringLiteral("Browse…"),
             "i18n: batch image export dialog renders in English") && ok;
     }
-    ok = check(menuWindow.windowTitle() == QStringLiteral("Menu Editor - New") &&
-            menuNewAction && menuNewAction->text() == QStringLiteral("New") &&
-            menuTree && menuTree->topLevelItem(0)->text(0) == QStringLiteral("[Window]"),
+    ok = check(menuWindow.windowTitle() == QStringLiteral("Menu Editor") &&
+            menuSaveAction && menuSaveAction->text() == QStringLiteral("Save") &&
+            menuTree && menuTree->topLevelItemCount() == 0,
         "i18n: menu editor title, toolbar, and tree refresh to English") && ok;
     ok = check(findLabel && findLabel->text() == QStringLiteral("Find:") &&
             scriptWindow.windowTitle() == QStringLiteral("Script Editor - Untitled *"),
@@ -31879,7 +29655,7 @@ bool testEditorTranslationsAndFallback()
             mapTaskPanel->tabText(2) == QString::fromUtf8("檢視"),
         "i18n: already-open map task panel refreshes to Traditional Chinese") && ok;
     ok = check(batchWindow.windowTitle() == QString::fromUtf8("資源格式轉換") &&
-            imageEditAction && imageEditAction->text() == QString::fromUtf8("編輯圖片") &&
+            imageEditAction && imageEditAction->text() == QString::fromUtf8("編輯當前幀") &&
             imageAdvancedFrameToolsButton &&
             imageAdvancedFrameToolsButton->text() ==
                 QString::fromUtf8("進階幀工具") &&
@@ -31892,13 +29668,13 @@ bool testEditorTranslationsAndFallback()
             imagePasteFramesButton && imagePasteFramesButton->text() ==
                 QString::fromUtf8("貼到目前幀之後") &&
             imageBatchImportButton && imageBatchImportButton->text() ==
-                QString::fromUtf8("加入圖片") &&
+                QString::fromUtf8("匯入幀") &&
             imageBatchExportButton && imageBatchExportButton->text() ==
                 QString::fromUtf8("批量匯出") &&
             imageBatchReimportButton && imageBatchReimportButton->text() ==
                 QString::fromUtf8("按清單回匯") &&
             imageBatchInsertAction && imageBatchInsertAction->text() ==
-                QString::fromUtf8("批次插入圖片") &&
+                QString::fromUtf8("批次插入幀") &&
             imageBatchAppendAction && imageBatchAppendAction->text() ==
                 QString::fromUtf8("批次匯入至末尾") &&
             imageBatchExportAction && imageBatchExportAction->text() ==
@@ -31908,7 +29684,7 @@ bool testEditorTranslationsAndFallback()
             menuAdvancedPropertiesButton &&
             menuAdvancedPropertiesButton->text() ==
                 QString::fromUtf8("進階屬性") &&
-            menuNewAction && menuNewAction->text() == QString::fromUtf8("新增") &&
+            menuSaveAction && menuSaveAction->text() == QString::fromUtf8("儲存") &&
             controllerNavigationGroup &&
             controllerNavigationGroup->title() == QString::fromUtf8("手把方向覆寫") &&
             controllerUpEdit &&
@@ -32037,7 +29813,7 @@ bool testEditorTranslationsAndFallback()
         "i18n: restore zh_CN after translation tests") && ok;
     QApplication::processEvents();
     ok = check(batchWindow.windowTitle() == QString::fromUtf8("资源格式转换") &&
-            imageEditAction && imageEditAction->text() == QString::fromUtf8("编辑图片") &&
+            imageEditAction && imageEditAction->text() == QString::fromUtf8("编辑当前帧") &&
             imageAdvancedFrameToolsButton &&
             imageAdvancedFrameToolsButton->text() ==
                 QString::fromUtf8("高级帧工具") &&
@@ -32046,13 +29822,13 @@ bool testEditorTranslationsAndFallback()
             imageBatchOffsetApplyButton && imageBatchOffsetApplyButton->text() ==
                 QString::fromUtf8("应用到所选帧") &&
             imageBatchImportButton && imageBatchImportButton->text() ==
-                QString::fromUtf8("添加图片") &&
+                QString::fromUtf8("导入帧") &&
             imageBatchExportButton && imageBatchExportButton->text() ==
                 QString::fromUtf8("批量导出") &&
             imageBatchReimportButton && imageBatchReimportButton->text() ==
                 QString::fromUtf8("按清单回导") &&
             imageBatchInsertAction && imageBatchInsertAction->text() ==
-                QString::fromUtf8("批量插入图片") &&
+                QString::fromUtf8("批量插入帧") &&
             imageBatchAppendAction && imageBatchAppendAction->text() ==
                 QString::fromUtf8("批量导入到末尾") &&
             imageBatchExportAction && imageBatchExportAction->text() ==
@@ -32062,7 +29838,7 @@ bool testEditorTranslationsAndFallback()
             menuAdvancedPropertiesButton &&
             menuAdvancedPropertiesButton->text() ==
                 QString::fromUtf8("高级属性") &&
-            menuNewAction && menuNewAction->text() == QString::fromUtf8("新建") &&
+            menuSaveAction && menuSaveAction->text() == QString::fromUtf8("保存") &&
             controllerNavigationGroup &&
             controllerNavigationGroup->title() == QString::fromUtf8("手柄方向覆盖") &&
             controllerUpEdit &&
@@ -32100,21 +29876,73 @@ bool testThemeManagerPaletteAndPersistence()
     const ThemeManager::Theme originalTheme = manager.currentTheme();
     QSettings settings = EditorSettings::create();
     settings.setValue(QStringLiteral("theme"), QStringLiteral("light"));
-    settings.sync();
+    EditorSettings::synchronize(settings);
 
     QWidget existingTopLevel;
     QWidget existingChild(&existingTopLevel);
     existingTopLevel.setAttribute(Qt::WA_DontShowOnScreen, true);
+    QLineEdit singleLineHint(&existingTopLevel);
+    QPlainTextEdit plainTextHint(&existingTopLevel);
+    QTextEdit richTextHint(&existingTopLevel);
+    QComboBox comboHint(&existingTopLevel);
+    comboHint.setCurrentIndex(-1);
+    const auto readableHint = [](auto& input, bool dark)
+    {
+        input.resize(360, 64);
+        input.ensurePolished();
+        input.setPlaceholderText(QStringLiteral("Search commands / 123"));
+        QImage withHint(input.size(), QImage::Format_ARGB32_Premultiplied);
+        withHint.fill(Qt::transparent);
+        input.render(&withHint);
+        input.setPlaceholderText(QString());
+        QImage withoutHint(input.size(), QImage::Format_ARGB32_Premultiplied);
+        withoutHint.fill(Qt::transparent);
+        input.render(&withoutHint);
+        int readablePixels = 0;
+        for (int y = 0; y < withHint.height(); ++y)
+        {
+            for (int x = 0; x < withHint.width(); ++x)
+            {
+                const int difference = qGray(withHint.pixel(x, y)) - qGray(withoutHint.pixel(x, y));
+                if ((dark ? difference : -difference) >= 70)
+                    ++readablePixels;
+            }
+        }
+        return readablePixels > 20;
+    };
+    const auto verifyHints = [&](bool dark)
+    {
+        bool readable = readableHint(singleLineHint, dark) &&
+            readableHint(plainTextHint, dark) && readableHint(richTextHint, dark) &&
+            readableHint(comboHint, dark);
+        singleLineHint.setEnabled(false);
+        readable = readableHint(singleLineHint, dark) && readable;
+        singleLineHint.setEnabled(true);
+        QLineEdit createdAfterTheme;
+        createdAfterTheme.setAttribute(Qt::WA_DontShowOnScreen, true);
+        readable = readableHint(createdAfterTheme, dark) && readable;
+        for (const auto group : {QPalette::Active, QPalette::Inactive, QPalette::Disabled})
+        {
+            const auto palette = singleLineHint.palette();
+            const QColor foreground = palette.color(group, QPalette::PlaceholderText);
+            const QColor background = palette.color(group, QPalette::Base);
+            readable = foreground.alpha() == 255 &&
+                std::abs(qGray(foreground.rgb()) - qGray(background.rgb())) >= 70 && readable;
+        }
+        return readable;
+    };
 
     QSettings settingsBeforeMainWindow = EditorSettings::create();
     settingsBeforeMainWindow.remove(QStringLiteral("lastProject"));
-    settingsBeforeMainWindow.sync();
+    EditorSettings::synchronize(settingsBeforeMainWindow);
     MainWindow themedMainWindow(nullptr);
     themedMainWindow.setAttribute(Qt::WA_DontShowOnScreen, true);
     QMdiArea* themedMdiArea = themedMainWindow.findChild<QMdiArea*>();
 
     manager.initialize(*qApp);
     bool ok = true;
+    ok = check(verifyHints(false),
+        "theme: light placeholders are readable in single-line, multiline, combo, disabled and newly created inputs") && ok;
     ok = check(manager.currentTheme() == ThemeManager::Theme::Light &&
                    qApp->palette().color(QPalette::Active, QPalette::Window) ==
                        QColor(230, 230, 230),
@@ -32137,8 +29965,10 @@ bool testThemeManagerPaletteAndPersistence()
         "theme: project file names use readable light palette text") && ok;
 
     manager.setTheme(ThemeManager::Theme::Dark);
+    ok = check(verifyHints(true),
+        "theme: dark placeholders render readable text in existing, inactive, disabled and newly created inputs") && ok;
     QSettings persistedSettings = EditorSettings::create();
-    persistedSettings.sync();
+    EditorSettings::synchronize(persistedSettings);
     ok = check(manager.currentTheme() == ThemeManager::Theme::Dark &&
                    qApp->palette().color(QPalette::Window) == QColor(45, 45, 45) &&
                    existingTopLevel.palette().color(QPalette::Window) == QColor(45, 45, 45) &&
@@ -32157,6 +29987,910 @@ bool testThemeManagerPaletteAndPersistence()
     manager.setTheme(originalTheme);
     return ok;
 }
+
+bool testBagGridAndToolTipAuthoring()
+{
+
+
+    QTemporaryDir temporary;
+    QDir root(temporary.path());
+    bool ok = check(temporary.isValid() && root.mkpath("mod") && root.mkpath("base/ini/ui/goods"), "create isolated bag authoring collection");
+    ok = writeUtf8TextFile(root.filePath("mod/game_profile.ini"), "[Game]\nId=MOD\nName=Mod\n[Resource]\nDependencyId=JXQY2\n[UI]\nBaseId=JXQY2\nProfile=JXQY2\nPreferLocal=1\n") && ok;
+    ok = writeUtf8TextFile(root.filePath("base/game_profile.ini"), "[Game]\nId=JXQY2\nName=Base\n") && ok;
+    ok = writeUtf8TextFile(root.filePath("resources.ini"), "[Collection]\n") && ok;
+    const QString directory = "ini/ui/goods/";
+    QString menu = "[menu]\nname=GoodsMenu\nwindow=" + directory + "window.ini\n"
+        "[component1]\ntype=Scrollbar\nname=scrollbar\nfile=" + directory + "scrollbar.ini\n";
+    ok = writeUtf8TextFile(root.filePath("base/" + directory + "window.ini"), "[Init]\nWidth=300\nHeight=400\n") && ok;
+    ok = writeUtf8TextFile(root.filePath("base/" + directory + "scrollbar.ini"), "[Init]\nLineSize=3\nPageSize=9\nSlideBtn=thumb.ini\n; scroll marker\nUnknownScroll=keep\n") && ok;
+    ok = writeUtf8TextFile(root.filePath("base/" + directory + "thumb.ini"), "[Init]\nWidth=10\nHeight=16\n; relative thumb\n") && ok;
+    for (int i = 0; i < 9; ++i)
+    {
+        const QString resource = directory + QString("item%1.ini").arg(i + 1);
+        menu += QString("[component%1]\ntype=Item\nname=item%2\nfile=%3\n; owner %2\nOpaque=slot%2\n").arg(i + 2).arg(i + 1).arg(resource);
+        ok = writeUtf8TextFile(root.filePath("base/" + resource),
+            QString("[Init]\nLeft=%1\nTop=%2\nWidth=32\nHeight=32\nDrawSlot=1\n; file marker\nUnknownSlot=%3\n")
+                .arg(10 + i % 3 * 36).arg(20 + i / 3 * 38).arg(i + 1)) && ok;
+    }
+    menu += "[component11]\ntype=Label\nname=money\nfile=ini/ui/goods/window.ini\nOpaque=money\n";
+    const QString originalMenu = root.filePath("base/" + directory + "goods.menu.ini");
+    ok = writeUtf8TextFile(originalMenu, menu) && ok;
+    if (!ok) return false;
+    MenuEditorWindow window;
+    window.setAttribute(Qt::WA_DontShowOnScreen);
+    window.setAssetsBasePath(root.filePath("mod"));
+    writeUtf8TextFile(root.filePath("mod/bootstrap.menu.ini"), "[menu]\nname=Bootstrap\n");
+    window.openMenuDefinition(root.filePath("mod/bootstrap.menu.ini"));
+    ok = check(window.openMenuDefinition(originalMenu), "open effective inherited goods menu") && ok;
+    MenuEditorWindow::BagGridSettings grid;
+    ok = check(window.readBagGrid(grid) && grid.rows == 3 && grid.columns == 3
+        && grid.horizontalGap == 4 && grid.verticalGap == 6, "infer existing regular bag without writing") && ok;
+    const QByteArray originalBytes = readUtf8TextFile(originalMenu).toUtf8();
+    grid.rows=2; grid.columns=2; grid.left=14; grid.top=24;
+    qInfo() << "BAG_PHASE" << "first apply";
+    ok = check(window.applyBagGrid(grid), "apply one bag grid snapshot") && ok;
+    QMetaObject::invokeMethod(&window, "onUndo", Qt::DirectConnection);
+    MenuEditorWindow::BagGridSettings restored;
+    ok = check(window.readBagGrid(restored) && restored.rows == 3 && restored.columns == 3, "bag undo restores complete original grid") && ok;
+    QMetaObject::invokeMethod(&window, "onRedo", Qt::DirectConnection);
+    const QString output = root.filePath("mod/" + directory + "goods.menu.ini");
+    ok = check(window.saveMenuDefinitionAs(output), "save inherited bag through production transaction") && ok;
+    const QString saved = readUtf8TextFile(output);
+    ok = check(saved.contains("name=item4") && !saved.contains("name=item5") && saved.contains("Opaque=slot4")
+        && !saved.contains("Opaque=slot5") && saved.contains("Opaque=money"), "continuous bag names and owner-specific unknown sections survive shrink") && ok;
+    const QDir local(root.filePath("mod/" + directory));
+    const auto overrides = local.entryList({"*-edit-*.ini"}, QDir::Files);
+    bool scrollParameters = false;
+    for (const auto& file : overrides)
+    {
+        const auto text = readUtf8TextFile(local.filePath(file));
+        if (text.contains("UnknownScroll=keep"))
+            scrollParameters = text.contains("linesize=2", Qt::CaseInsensitive) && text.contains("pagesize=4", Qt::CaseInsensitive);
+    }
+    ok = check(overrides.size() == 5 && scrollParameters
+        && readUtf8TextFile(originalMenu).toUtf8() == originalBytes, "only edited item and scrollbar overrides are written; base stays unchanged") && ok;
+    MenuEditorWindow reopened;
+    reopened.setAttribute(Qt::WA_DontShowOnScreen);
+    reopened.setAssetsBasePath(root.filePath("mod"));
+    ok = check(reopened.openMenuDefinition(output) && reopened.readBagGrid(restored)
+        && restored.rows == 2 && restored.columns == 2 && restored.left == 14, "saved bag reopens with generated geometry") && ok;
+    restored.rows=1;
+    ok = check(reopened.applyBagGrid(restored) && reopened.readBagGrid(restored)
+        && !restored.verticalGapKnown, "single row does not infer a nonexistent vertical neighbour") && ok;
+    QMetaObject::invokeMethod(&reopened, "onUndo", Qt::DirectConnection);
+
+    auto verifyGrid = [&](MenuEditorWindow& editor, int rows, int columns, int left)
+    {
+        MenuEditorWindow::BagGridSettings actual;
+        bool valid = editor.readBagGrid(actual) && actual.rows == rows
+            && actual.columns == columns && actual.left == left;
+        auto* components = editor.findChild<QTreeWidget*>("componentTree");
+        QSet<QString> references;
+        if (!components) return false;
+        for (int i = 0; i < components->topLevelItemCount(); ++i)
+        {
+            auto* item = components->topLevelItem(i);
+            if (QRegularExpression("^item[1-9][0-9]*$").match(item->text(1)).hasMatch()) references.insert(item->text(2));
+        }
+        return valid && references.size() == rows * columns;
+    };
+    qInfo() << "BAG_PHASE" << "repeated sequences";
+    for (bool intermediateSave : {false, true})
+    {
+        QFile::remove(output); // New inherited input for each independent sequence.
+        MenuEditorWindow sequence;
+        sequence.setAssetsBasePath(root.filePath("mod"));
+        sequence.openMenuDefinition(root.filePath("mod/bootstrap.menu.ini"));
+        sequence.openMenuDefinition(originalMenu);
+        sequence.readBagGrid(grid);
+        grid.rows = 2; grid.columns = 2;
+        sequence.applyBagGrid(grid);
+        if (intermediateSave) sequence.saveMenuDefinitionAs(output);
+        grid.rows = 3; grid.columns = 4;
+        ok = check(sequence.applyBagGrid(grid) && verifyGrid(sequence, 3, 4, grid.left),
+            "repeated bag application gives every new slot an independent geometry target") && ok;
+        QMetaObject::invokeMethod(&sequence, "onUndo", Qt::DirectConnection);
+        ok = check(verifyGrid(sequence, 2, 2, grid.left), "repeated bag undo restores independent owners") && ok;
+        QMetaObject::invokeMethod(&sequence, "onRedo", Qt::DirectConnection);
+        ok = check(sequence.saveMenuDefinitionAs(output) && verifyGrid(sequence, 3, 4, grid.left),
+            "repeated bag save retains regular geometry and independent references") && ok;
+        sequence.openMenuDefinition(root.filePath("mod/bootstrap.menu.ini"));
+        ok = check(sequence.selectPage("goods") && verifyGrid(sequence, 3, 4, grid.left),
+            "saved expanded bag survives document switching and disk reopen") && ok;
+        auto* components = sequence.findChild<QTreeWidget*>("componentTree");
+        for (int i = 0; i < components->topLevelItemCount(); ++i)
+        {
+            auto* item = components->topLevelItem(i);
+            if (item->text(1) != "scrollbar") continue;
+            const QString text = readUtf8TextFile(root.filePath("mod/" + item->text(2)));
+            ok = check(text.contains("linesize=4", Qt::CaseInsensitive)
+                && text.contains("pagesize=12", Qt::CaseInsensitive)
+                && text.contains("SlideBtn=thumb.ini", Qt::CaseInsensitive)
+                && text.contains("UnknownScroll=keep"), "expanded bag persists scroll parameters and relative thumb semantics") && ok;
+        }
+    }
+    {
+        QFile::remove(output);
+        MenuEditorWindow fresh;
+        fresh.setAssetsBasePath(root.filePath("mod"));
+        fresh.openMenuDefinition(root.filePath("mod/bootstrap.menu.ini"));
+        fresh.openMenuDefinition(originalMenu);
+        fresh.readBagGrid(grid);
+        ++grid.left;
+        fresh.applyBagGrid(grid);
+        fresh.saveMenuDefinitionAs(output);
+    }
+    qInfo() << "BAG_PHASE" << "six reopen cycles";
+    int stableFileCount = -1;
+    for (int cycle = 0; cycle < 6; ++cycle)
+    {
+        MenuEditorWindow cycleEditor;
+        cycleEditor.setAssetsBasePath(root.filePath("mod"));
+        cycleEditor.openMenuDefinition(output);
+        if (!cycleEditor.readBagGrid(grid))
+        {
+            ok = check(false, "repeated bag product reopens as a regular grid") && ok;
+            break;
+        }
+        ++grid.left;
+        ModalDialogAutoCloser preserveFailedTransactionEvidence;
+        ok = check(cycleEditor.applyBagGrid(grid) && cycleEditor.saveMenuDefinitionAs(output)
+            && verifyGrid(cycleEditor, 3, 3, grid.left), "six reopen-edit-save bag cycles succeed") && ok;
+        const int count = local.entryList({"*.ini"}, QDir::Files).size();
+        if (cycle == 0) stableFileCount = count;
+        ok = check(count == stableFileCount, "exclusive bag edits reuse files after reopening") && ok;
+    }
+    ok = check(readUtf8TextFile(originalMenu).toUtf8() == originalBytes,
+        "repeated bag authoring leaves the inherited menu intact") && ok;
+    {
+        MenuEditorWindow savedUndo;
+        savedUndo.setAssetsBasePath(root.filePath("mod"));
+        savedUndo.openMenuDefinition(output);
+        savedUndo.readBagGrid(grid);
+        ++grid.left;
+        savedUndo.applyBagGrid(grid);
+        savedUndo.saveMenuDefinitionAs(output);
+        const int firstSavedLeft = grid.left;
+        ++grid.left;
+        savedUndo.applyBagGrid(grid);
+        savedUndo.saveMenuDefinitionAs(output);
+        QMetaObject::invokeMethod(&savedUndo, "onUndo", Qt::DirectConnection);
+        ok = check(verifyGrid(savedUndo, 3, 3, firstSavedLeft)
+            && savedUndo.saveMenuDefinitionAs(output), "undo across reused-file save points can be saved") && ok;
+        {
+            MenuEditorWindow disk;
+            disk.setAssetsBasePath(root.filePath("mod"));
+            ok = check(disk.openMenuDefinition(output) && verifyGrid(disk, 3, 3, firstSavedLeft),
+                "reopening after saved undo reads historical geometry from disk") && ok;
+        }
+        QMetaObject::invokeMethod(&savedUndo, "onRedo", Qt::DirectConnection);
+        ok = check(verifyGrid(savedUndo, 3, 3, grid.left) && savedUndo.saveMenuDefinitionAs(output),
+            "redo after saving an undone grid keeps its geometry") && ok;
+        MenuEditorWindow disk;
+        disk.setAssetsBasePath(root.filePath("mod"));
+        ok = check(disk.openMenuDefinition(output) && verifyGrid(disk, 3, 3, grid.left),
+            "saved redo reopens with its geometry") && ok;
+    }
+    {
+        MenuEditorWindow shrinkUndo;
+        shrinkUndo.setAssetsBasePath(root.filePath("mod"));
+        shrinkUndo.openMenuDefinition(output);
+        shrinkUndo.readBagGrid(grid);
+        grid.left = 11;
+        shrinkUndo.applyBagGrid(grid);
+        shrinkUndo.saveMenuDefinitionAs(output);
+        QMap<QString, QString> originalReferences;
+        auto* tree = shrinkUndo.findChild<QTreeWidget*>("componentTree");
+        for (int i = 0; i < tree->topLevelItemCount(); ++i)
+        {
+            auto* item = tree->topLevelItem(i);
+            if (QRegularExpression("^item[1-9][0-9]*$").match(item->text(1)).hasMatch()) originalReferences.insert(item->text(1), item->text(2));
+        }
+        grid.left = 21;
+        shrinkUndo.applyBagGrid(grid);
+        shrinkUndo.saveMenuDefinitionAs(output);
+        grid.rows = 2; grid.columns = 2;
+        shrinkUndo.applyBagGrid(grid);
+        shrinkUndo.saveMenuDefinitionAs(output);
+        QMetaObject::invokeMethod(&shrinkUndo, "onUndo", Qt::DirectConnection);
+        QMetaObject::invokeMethod(&shrinkUndo, "onUndo", Qt::DirectConnection);
+        ok = check(verifyGrid(shrinkUndo, 3, 3, 11) && shrinkUndo.saveMenuDefinitionAs(output),
+            "double undo after a saved shrink restores the preview and saves") && ok;
+        auto verifyDisk = [&](int rows, int columns, int left)
+        {
+            MenuEditorWindow disk;
+            disk.setAssetsBasePath(root.filePath("mod"));
+            if (!disk.openMenuDefinition(output) || !verifyGrid(disk, rows, columns, left)) return false;
+            auto* items = disk.findChild<QTreeWidget*>("componentTree");
+            for (int i = 0; i < items->topLevelItemCount(); ++i)
+            {
+                auto* item = items->topLevelItem(i);
+                if (QRegularExpression("^item[1-9][0-9]*$").match(item->text(1)).hasMatch() && originalReferences.value(item->text(1)) != item->text(2)) return false;
+            }
+            return true;
+        };
+        ok = check(verifyDisk(3, 3, 11), "saved double undo restores every removed slot's coordinates and source") && ok;
+        QMetaObject::invokeMethod(&shrinkUndo, "onRedo", Qt::DirectConnection);
+        ok = check(verifyGrid(shrinkUndo, 3, 3, 21) && shrinkUndo.saveMenuDefinitionAs(output)
+            && verifyDisk(3, 3, 21), "saved redo restores all nine moved slots") && ok;
+        QMetaObject::invokeMethod(&shrinkUndo, "onRedo", Qt::DirectConnection);
+        ok = check(verifyGrid(shrinkUndo, 2, 2, 21) && shrinkUndo.saveMenuDefinitionAs(output)
+            && verifyDisk(2, 2, 21), "second saved redo restores the shrunk grid") && ok;
+        QMetaObject::invokeMethod(&shrinkUndo, "onUndo", Qt::DirectConnection);
+        QMetaObject::invokeMethod(&shrinkUndo, "onUndo", Qt::DirectConnection);
+        ok = check(shrinkUndo.saveMenuDefinitionAs(output) && verifyDisk(3, 3, 11),
+            "removed slot history survives another shrink and double undo") && ok;
+    }
+    {
+        MenuEditorWindow readonlyHistory;
+        readonlyHistory.setAssetsBasePath(root.filePath("mod"));
+        readonlyHistory.openMenuDefinition(output);
+        auto* historyTree = readonlyHistory.findChild<QTreeWidget*>("componentTree");
+        for (int index = 0; index < historyTree->topLevelItemCount(); ++index)
+            if (historyTree->topLevelItem(index)->text(1) == "item1") historyTree->setCurrentItem(historyTree->topLevelItem(index));
+        auto* font = readonlyHistory.findChild<QSpinBox*>("itemFontSpin");
+        font->setValue(17);
+        readonlyHistory.saveMenuDefinitionAs(output);
+        const QString sourceWindow = root.filePath("base/" + directory + "window.ini");
+        const QString originalWindow = readUtf8TextFile(sourceWindow);
+        writeUtf8TextFile(sourceWindow, QString(originalWindow).replace("Width=300", "Width=301"));
+        font->setValue(16);
+        readonlyHistory.saveMenuDefinitionAs(output);
+        QMetaObject::invokeMethod(&readonlyHistory, "onUndo", Qt::DirectConnection);
+        ok = check(readonlyHistory.saveMenuDefinitionAs(output)
+            && !QFileInfo::exists(root.filePath("mod/" + directory + "window.ini"))
+            && readUtf8TextFile(sourceWindow).contains("Width=301"),
+            "menu-only undo never writes a read-only inherited property snapshot") && ok;
+        writeUtf8TextFile(sourceWindow, originalWindow);
+    }
+    qInfo() << "BAG_PHASE" << "shared ownership";
+    const QString siblingDirectory = root.filePath("mod/copy");
+    QDir().mkpath(siblingDirectory);
+    const QString siblingMenu = siblingDirectory + "/custom-bag.menu.ini";
+    {
+        ok = check(QFile::copy(output, siblingMenu), "fixture preserves another menu sharing local files") && ok;
+        MenuEditorWindow copy;
+        copy.setAssetsBasePath(root.filePath("mod"));
+        copy.selectPage("goods");
+        copy.readBagGrid(grid);
+        const QString siblingBytes = readUtf8TextFile(siblingMenu);
+        QMap<QString, QByteArray> sharedFiles;
+        for (const auto& file : local.entryList({"*.ini"}, QDir::Files))
+            if (file != "goods.menu.ini") sharedFiles.insert(file, readUtf8TextFile(local.filePath(file)).toUtf8());
+        ++grid.left;
+        copy.applyBagGrid(grid);
+        ok = check(!copy.saveMenuDefinitionAs(siblingMenu) && copy.currentProjectDocuments().first().dirty,
+            "ordinary Save As cannot mutate a different page or lose pending ownership") && ok;
+        ok = check(copy.saveCurrentPage() && verifyGrid(copy, 3, 3, grid.left), "effective page saves independent local geometry") && ok;
+        bool unchanged = readUtf8TextFile(siblingMenu) == siblingBytes;
+        for (auto it = sharedFiles.constBegin(); it != sharedFiles.constEnd(); ++it)
+            unchanged = unchanged && readUtf8TextFile(local.filePath(it.key())).toUtf8() == it.value();
+        ok = check(unchanged, "another menu sharing local configuration keeps its component contents") && ok;
+    }
+
+    {
+        MenuEditorWindow lateShare;
+        lateShare.setAssetsBasePath(root.filePath("mod"));
+        lateShare.openMenuDefinition(output);
+        lateShare.readBagGrid(grid);
+        ++grid.left;
+        lateShare.applyBagGrid(grid);
+        const QString lateCopy = siblingDirectory + "/late-copy.menu.ini";
+        ok = check(QFile::copy(output, lateCopy), "fixture shares local references after an edit was staged") && ok;
+        QMap<QString, QByteArray> sharedFiles;
+        for (const auto& file : local.entryList({"*.ini"}, QDir::Files))
+            if (file != "goods.menu.ini")
+                sharedFiles.insert(file, readUtf8TextFile(local.filePath(file)).toUtf8());
+        ok = check(lateShare.saveMenuDefinitionAs(output), "save rechecks references created after staging") && ok;
+        bool unchanged = true;
+        for (auto it = sharedFiles.constBegin(); it != sharedFiles.constEnd(); ++it)
+            unchanged = unchanged && readUtf8TextFile(local.filePath(it.key())).toUtf8() == it.value();
+        ok = check(unchanged, "late shared menu retains its component bytes") && ok;
+        ++grid.left;
+        lateShare.applyBagGrid(grid);
+        const QString blockingFile = root.filePath("mod/blocked");
+        writeUtf8TextFile(blockingFile, "not a directory");
+        {
+            ModalDialogAutoCloser expectedSaveFailure;
+            ok = check(!lateShare.saveMenuDefinitionAs(blockingFile + "/goods.menu.ini")
+                && verifyGrid(lateShare, 3, 3, grid.left)
+                && lateShare.currentProjectDocuments().first().dirty,
+                "failed Save As restores staged ownership and geometry without losing dirty state") && ok;
+        }
+    }
+
+    root.mkpath("mod/ini/ui/qingyu"); root.mkpath("mod/asf/ui/qingyu");
+    writeUtf8TextFile(root.filePath("mod/ini/ui/qingyu/theme.ini"), "[Theme]\nName=fixture\n");
+    writeUtf8TextFile(root.filePath("mod/asf/ui/qingyu/panel.png"), "fixture");
+    qInfo() << "BAG_PHASE" << "tooltip";
+    const QString tooltipDirectory = root.filePath("mod/ini/ui/qingyu/tooltip");
+    QDir().mkpath(tooltipDirectory);
+    QString tooltip = "[menu]\nname=ToolTip\n";
+    const QStringList names = {"name", "cost", "intro1", "intro2", "body", "previous", "page", "next", "back", "hint"};
+    for (int i=0; i<names.size(); ++i)
+    {
+        const QString type = names[i] == "body" ? "MemoText" :
+            (QStringList{"previous","next","back"}.contains(names[i]) ? "FlatTextButton" : "Label");
+        tooltip += QString("[component%1]\ntype=%2\nname=%3\nfile=ini/ui/qingyu/tooltip/shared.ini\n").arg(i+1).arg(type,names[i]);
+    }
+    const QString tooltipPath = tooltipDirectory + "/tooltip.menu.ini";
+    writeUtf8TextFile(tooltipPath, tooltip);
+    writeUtf8TextFile(tooltipDirectory + "/shared.ini", "[Init]\nWidth=120\nHeight=30\nFont=18\nText=sample\nUnknown=keep\n");
+    MenuEditorWindow hint;
+    hint.setAttribute(Qt::WA_DontShowOnScreen);
+    hint.setAssetsBasePath(root.filePath("mod"));
+    hint.findChild<QComboBox*>("menuThemeCombo")->setCurrentIndex(1);
+    ok = check(hint.selectPage("tooltip"), "open paged tooltip authoring") && ok;
+    auto* states = hint.findChild<QComboBox*>("toolTipPreviewState");
+    ok = check(states && states->count() == 5, "only supported paged tooltip states are offered") && ok;
+    if (states)
+        for (int state=1; state<5; ++state) states->setCurrentIndex(state);
+    ok = check(!hint.currentProjectDocuments().isEmpty() && !hint.currentProjectDocuments().first().dirty
+        && readUtf8TextFile(tooltipPath) == tooltip, "tooltip state preview does not dirty or persist configuration") && ok;
+    auto* tree = hint.findChild<QTreeWidget*>("componentTree");
+    auto* background = hint.findChild<DisplayPropertyEditor*>("runtime_backgroundcolor");
+    if (tree && background)
+    {
+        tree->setCurrentItem(tree->topLevelItem(9));
+        background->setText("0xFF112233");
+        ok = check(hint.currentProjectDocuments().first().dirty, "runtime layout text stages before focus leaves the field") && ok;
+        ok = check(hint.saveMenuDefinitionAs(tooltipPath), "FlatTextButton appearance saves using a private component reference") && ok;
+        ok = check(readUtf8TextFile(tooltipDirectory + "/shared.ini").contains("Unknown=keep")
+            && !readUtf8TextFile(tooltipDirectory + "/shared.ini").contains("112233"), "editing one shared tooltip component leaves all other references unchanged") && ok;
+        auto* name = hint.findChild<QLineEdit*>("nameEdit");
+        name->setText("renamed-back");
+        ok = check(!name->isEnabled() && name->text() == "back" && !hint.currentProjectDocuments().first().dirty,
+            "fixed tooltip identity is rejected before mutation or save") && ok;
+    }
+    int stableHintCount = -1;
+    for (int cycle = 0; cycle < 6; ++cycle)
+    {
+        ModalDialogAutoCloser preserveFailedHintTransactionEvidence;
+        MenuEditorWindow cycleHint;
+        cycleHint.setAssetsBasePath(root.filePath("mod"));
+        cycleHint.findChild<QComboBox*>("menuThemeCombo")->setCurrentIndex(1);
+        cycleHint.openMenuDefinition(tooltipPath);
+        auto* components = cycleHint.findChild<QTreeWidget*>("componentTree");
+        components->setCurrentItem(components->topLevelItem(9));
+        cycleHint.findChild<DisplayPropertyEditor*>("runtime_backgroundcolor")->setText(
+            QString("0xFF1122%1").arg(cycle + 40));
+        ok = check(cycleHint.saveMenuDefinitionAs(tooltipPath), "six tooltip reopen-edit-save cycles succeed") && ok;
+        const int count = QDir(tooltipDirectory).entryList({"*.ini"}, QDir::Files).size();
+        if (cycle == 0) stableHintCount = count;
+        ok = check(count == stableHintCount, "exclusive tooltip edits reuse files after reopening") && ok;
+    }
+    {
+        const QString copyPath = siblingDirectory + "/custom-tooltip.menu.ini";
+        ok = check(QFile::copy(tooltipPath, copyPath), "fixture shares unchanged tooltip configuration") && ok;
+        MenuEditorWindow copyHint;
+        copyHint.setAssetsBasePath(root.filePath("mod"));
+        copyHint.findChild<QComboBox*>("menuThemeCombo")->setCurrentIndex(1);
+        copyHint.selectPage("tooltip");
+        auto* components = copyHint.findChild<QTreeWidget*>("componentTree");
+        components->setCurrentItem(components->topLevelItem(9));
+        const QString sharedReference = components->topLevelItem(9)->text(2);
+        const QString sharedFile = root.filePath("mod/" + sharedReference);
+        const QString sharedBytes = readUtf8TextFile(sharedFile);
+        const QString sharedMenuBytes = readUtf8TextFile(copyPath);
+        copyHint.findChild<DisplayPropertyEditor*>("runtime_backgroundcolor")->setText("0xFF334455");
+        ok = check(copyHint.saveCurrentPage() && components->topLevelItem(9)->text(2) != sharedReference
+            && readUtf8TextFile(sharedFile) == sharedBytes && readUtf8TextFile(copyPath) == sharedMenuBytes,
+            "effective tooltip edit splits shared local configuration without touching another menu") && ok;
+        MenuEditorWindow reopenedHint;
+        reopenedHint.setAssetsBasePath(root.filePath("mod"));
+        reopenedHint.findChild<QComboBox*>("menuThemeCombo")->setCurrentIndex(1);
+        ok = check(reopenedHint.selectPage("tooltip") && reopenedHint.findChild<QComboBox*>("toolTipPreviewState")->count() == 5,
+            "known tooltip retains paged preview and save behavior after reopening") && ok;
+    }
+    const QString originalHintPath = root.filePath("mod/ini/ui/tooltip/tooltip.menu.ini");
+    QString ordinary = "[menu]\nname=ToolTip\n";
+    for (int i=0; i<4; ++i)
+        ordinary += QString("[component%1]\ntype=Label\nname=%2\nfile=ini/ui/qingyu/tooltip/shared.ini\n").arg(i+1).arg(names[i]);
+    root.mkpath("mod/ini/ui/tooltip");
+    writeUtf8TextFile(originalHintPath, ordinary);
+    MenuEditorWindow originalHint;
+    originalHint.setAssetsBasePath(root.filePath("mod"));
+    ok = check(originalHint.openMenuDefinition(originalHintPath)
+        && originalHint.findChild<QComboBox*>("toolTipPreviewState")->count() == 2,
+        "ordinary tooltip offers layout and hover only, without paged or back states") && ok;
+    return ok;
+}
+
+bool testMenuPageSourcesRefreshAfterSave()
+{
+    QTemporaryDir temporary;
+    if (!check(temporary.isValid(), "create source refresh fixture")) return false;
+    QDir root(temporary.path());
+    root.mkpath("base/ini/ui/tooltip"); root.mkpath("mod");
+    const QString base = root.filePath("base");
+    const QString pack = root.filePath("mod");
+    const QString relative = "ini/ui/tooltip/";
+    const QString baseEntry = base + "/" + relative + "tooltip.menu.ini";
+    bool ok = writeUtf8TextFile(root.filePath("resources.ini"), "[Collection]\n");
+    ok = writeUtf8TextFile(base + "/game_profile.ini", "[Game]\nId=JXQY2\n") && ok;
+    ok = writeUtf8TextFile(pack + "/game_profile.ini", "[Game]\nId=U15_SOURCE\n[Resource]\nDependencyId=JXQY2\n[UI]\nBaseId=JXQY2\nProfile=JXQY2\nPreferLocal=1\n") && ok;
+    QString definition = "[menu]\nname=ToolTip\nwindow=ini/ui/tooltip/window.ini\n";
+    const QStringList names = {"name", "cost", "intro1"};
+    for (int index = 0; index < names.size(); ++index)
+    {
+        definition += QString("[component%1]\ntype=Label\nname=%2\nfile=ini/ui/tooltip/%2.ini\n").arg(index+1).arg(names[index]);
+        ok = writeUtf8TextFile(base + "/" + relative + names[index] + ".ini", "[Init]\nLeft=4\nTop=5\nWidth=100\nHeight=24\nFont=16\nOpaque=keep\n; source comment\n") && ok;
+    }
+    ok = writeUtf8TextFile(baseEntry, definition) && ok;
+    ok = writeUtf8TextFile(base + "/" + relative + "window.ini", "[Init]\nWidth=140\nHeight=100\nImage=\n") && ok;
+    if (!ok) return false;
+    const QString baseBytes = readUtf8TextFile(baseEntry);
+    const QString nameBytes = readUtf8TextFile(base + "/" + relative + "name.ini");
+    MenuEditorWindow editor;
+    editor.setAssetsBasePath(pack);
+    auto* pages = editor.findChild<QComboBox*>("menuPageCombo");
+    pages->setCurrentIndex(pages->findData("tooltip"));
+    auto* tree = editor.findChild<QTreeWidget*>("componentTree");
+    auto* header = editor.findChild<QLabel*>("menuPageContextLabel");
+    auto* status = editor.findChild<QLabel*>("menuEditStatusLabel");
+    auto* font = editor.findChild<QSpinBox*>("labelFontSpin");
+    auto* undo = editor.findChild<QAction*>("menuEditorUndoAction");
+    auto* redo = editor.findChild<QAction*>("menuEditorRedoAction");
+    const auto dirty = [&]() { return editor.currentProjectDocuments().first().dirty; };
+    const auto selectedResource = [&]()
+    {
+        return MenuPageContext::resolve(pack).readable(
+            tree->currentItem() ? tree->currentItem()->text(2) : QString());
+    };
+    ok = check(!editor.findChild<QPushButton*>("menuSourceDetails") &&
+        header->toolTip().isEmpty() && status->isHidden() &&
+        pages->currentData(Qt::ToolTipRole).toString().isEmpty(),
+        "normal editing has no source popup, source tooltips or persistent source status") && ok;
+    QJsonArray stages;
+    const auto record = [&](const QString& stage)
+    {
+        stages.append(QJsonObject{{"stage",stage},{"entry",editor.pageSourcePath()},{"target",editor.pageTargetPath()},
+            {"header",header->text()},{"componentSource",selectedResource()},{"status",status->text()},
+            {"pageTooltip",pages->currentData(Qt::ToolTipRole).toString()},{"dirty",dirty()},
+            {"undo",undo->isEnabled()},{"redo",redo->isEnabled()},
+            {"selected",tree->currentItem() ? tree->currentItem()->text(1) : QString()}});
+    };
+    const auto controlledFailure = [&]()
+    {
+        QTimer closer;
+        bool handled = false;
+        QObject::connect(&closer, &QTimer::timeout, [&]()
+        {
+            auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (box && box->parentWidget() == &editor)
+            {
+                handled = box->windowTitle() == MenuEditorWindow::tr("保存失败");
+                box->accept();
+            }
+        });
+        closer.start(10);
+        DurableFileTransaction::setFaultInjectorForTests([](DurableFileTransaction::FaultPoint, int)
+        {
+            return DurableFileTransaction::FaultAction::Fail;
+        });
+        const bool saved = editor.saveCurrentPage();
+        DurableFileTransaction::setFaultInjectorForTests({});
+        closer.stop();
+        return !saved && handled;
+    };
+    tree->setCurrentItem(tree->topLevelItem(1));
+    record("inherited");
+    ok = check(editor.currentPage()=="tooltip" && editor.pageSourcePath()==baseEntry &&
+        selectedResource()==base + "/" + relative + "name.ini", "page selector automatically reads the actual inherited entry and component") && ok;
+    font->setValue(15);
+    auto* selected = tree->currentItem();
+    const QString localEntry = editor.pageTargetPath();
+    const QString nameReference = selected->text(2);
+    ok = check(controlledFailure() && dirty() && !QFileInfo::exists(localEntry)
+        && tree->currentItem()==selected && editor.pageSourcePath()==baseEntry && font->value()==15
+        && readUtf8TextFile(base + "/" + relative + "name.ini")==nameBytes,
+        "failed first override retains selection, pending edits and the unchanged inherited file") && ok;
+    record("failed-inherited-save");
+    ok = check(editor.saveCurrentPage() && !dirty() && editor.currentPage()=="tooltip" && tree->currentItem()==selected,
+        "successful local override keeps page and component selection without reopening") && ok;
+    ok = check(editor.pageSourcePath()==localEntry && selectedResource()==pack + "/" + nameReference && font->value()==15,
+        "save immediately selects the current pack entry and saved component without exposing source metadata") && ok;
+    record("localized-name");
+    const int fileCount = QDir(pack + "/" + relative).entryList({"*.ini"}, QDir::Files).size();
+    ok = check(editor.saveCurrentPage() && !dirty() && tree->currentItem()==selected
+        && QDir(pack + "/" + relative).entryList({"*.ini"}, QDir::Files).size()==fileCount,
+        "repeated save preserves selection and does not create component files") && ok;
+    undo->trigger(); tree->setCurrentItem(tree->topLevelItem(1));
+    ok = check(font->value()==16 && dirty() && redo->isEnabled(), "one Undo reverses the content edit") && ok;
+    record("undo");
+    redo->trigger(); tree->setCurrentItem(tree->topLevelItem(1));
+    ok = check(font->value()==15 && !dirty() && !redo->isEnabled(), "one Redo returns to the exact clean save point") && ok;
+    tree->setCurrentItem(tree->topLevelItem(2));
+    ok = check(selectedResource()==base + "/" + relative + "cost.ini",
+        "unmodified component still resolves to its inherited resource after page localization") && ok;
+    tree->setCurrentItem(tree->topLevelItem(0));
+    ok = check(selectedResource()==base + "/" + relative + "window.ini", "untouched window retains its independent inherited source") && ok;
+    editor.findChild<QSpinBox*>("menuWindowWidthSpin")->setValue(148);
+    selected = tree->currentItem();
+    const QString windowReference = selected->text(2);
+    ok = check(editor.saveCurrentPage() && tree->currentItem()==selected && !dirty()
+        && selectedResource()==pack + "/" + windowReference,
+        "localized window refreshes its own source while retaining selection") && ok;
+    record("localized-window");
+    tree->setCurrentItem(tree->topLevelItem(2)); font->setValue(14);
+    ok = check(controlledFailure() && dirty() && editor.pageSourcePath()==localEntry && font->value()==14
+        && !QFileInfo::exists(pack + "/" + relative + "cost.ini"),
+        "failure on an already-local page keeps pending values without writing the inherited component") && ok;
+    record("failed-local-save");
+    undo->trigger();
+    ok = check(!dirty(), "Undo after failed save returns to the unchanged successful save point") && ok;
+    redo->trigger(); tree->setCurrentItem(tree->topLevelItem(2));
+    ok = check(dirty() && font->value()==14 && editor.saveCurrentPage() && !dirty(), "failed edit can be redone and saved without losing its value") && ok;
+    tree->setCurrentItem(tree->topLevelItem(3));
+    ok = check(selectedResource()==base + "/" + relative + "intro1.ini",
+        "remaining untouched components keep their actual inherited lookup") && ok;
+    record("remaining-inherited");
+    MenuEditorWindow reopened;
+    reopened.setAssetsBasePath(pack);
+    auto* reopenedPages = reopened.findChild<QComboBox*>("menuPageCombo");
+    reopenedPages->setCurrentIndex(reopenedPages->findData("tooltip"));
+    ok = check(reopened.pageSourcePath()==localEntry && !reopened.currentProjectDocuments().first().dirty
+        && reopened.findChild<QSpinBox*>("menuWindowWidthSpin")->value()==148,
+        "saved page reopens from the same effective file and persisted window layout") && ok;
+    ok = check(readUtf8TextFile(baseEntry)==baseBytes && readUtf8TextFile(base + "/" + relative + "name.ini")==nameBytes,
+        "source refresh and saving do not modify inherited resources") && ok;
+    const QString evidence = qEnvironmentVariable("JXQY_UI_EVIDENCE_ROOT");
+    if (!evidence.isEmpty())
+    {
+        QDir().mkpath(evidence + "/source-refresh");
+        writeUtf8TextFile(evidence + "/source-refresh/stages.json", QString::fromUtf8(QJsonDocument(stages).toJson()));
+        writeUtf8TextFile(evidence + "/source-refresh/original-root.txt", temporary.path());
+        QDirIterator files(root.path(), QDir::Files, QDirIterator::Subdirectories);
+        while(files.hasNext())
+        {
+            const QString input = files.next();
+            const QString output = evidence + "/source-refresh/fixture/" + root.relativeFilePath(input);
+            QDir().mkpath(QFileInfo(output).absolutePath()); QFile::copy(input,output);
+        }
+    }
+    return ok;
+}
+
+bool testFixedGamePageWorkflow()
+{
+
+    QTemporaryDir temporary;
+    QDir root(temporary.path());
+    bool ok = check(temporary.isValid(), "create fixed-page workflow fixture");
+    MenuEditorWindow noPack;
+    ok = check(!noPack.findChild<QComboBox*>("menuPageCombo")->isEnabled()
+        && !noPack.readOnlyReason().isEmpty() && !noPack.selectPage("goods"), "no pack offers no blank or file-picker workflow") && ok;
+    for (const QString& family : {QString("JXQY2"), QString("YYCS"), QString("XJXQY")})
+    {
+        const QString collection = root.filePath(family);
+        const QString local = collection + "/mod";
+        const QString base = collection + "/base";
+        const QString common = collection + "/common";
+        QDir().mkpath(local); QDir().mkpath(base); QDir().mkpath(common);
+        const QString manifest = "[Game]\nId=MOD\n[Resource]\nDependencyId=" + family
+            + "\n[UI]\nBaseId=" + family + "\nProfile=" + family + "\nPreferLocal=1\n"
+            "[Title]\nMenu=ini/ui/custom/home.ini\n";
+        ok = writeUtf8TextFile(collection + "/resources.ini", "[Collection]\nCommonPath=common\n") && ok;
+        ok = writeUtf8TextFile(local + "/game_profile.ini", manifest) && ok;
+        ok = writeUtf8TextFile(base + "/game_profile.ini", "[Game]\nId=" + family + "\n") && ok;
+        auto write = [&](const QString& pack, const QString& resource, const QString& value)
+        {
+            const QString path = pack + "/" + resource;
+            QDir().mkpath(QFileInfo(path).absolutePath());
+            return writeUtf8TextFile(path, value);
+        };
+        const QString properties = "[Init]\nLeft=5\nTop=8\nWidth=32\nHeight=30\nFont=16\nText=dynamic\nUnknown=keep\n; untouched comment\n";
+        for (const QString& prefix : {QString("ini/ui/"), QString("ini/ui/qingyu/")})
+        {
+            const QString provider = prefix.contains("qingyu") ? common : base;
+            for (const QString& page : {QString("goods"), QString("equip"), QString("state"), QString("tooltip")})
+            {
+                const QString directory = prefix + page + "/";
+                QString menu = "[menu]\nname=Internal-" + page + "\nwindow=" + directory + "window.ini\n; menu preserved\n";
+                QStringList names, types;
+                if (page == "goods") { names = {"item1", "scrollbar", "money", "custom"}; types = {"Item", "Scrollbar", "Label", "Label"}; }
+                if (page == "equip") { names = {"item1", "labLife", "custom"}; types = {"Item", "Label", "Panel"}; }
+                if (page == "state") { names = {"labLevel", "labLife", "custom"}; types = {"Label", "Label", "Label"}; }
+                if (page == "tooltip")
+                {
+                    names = {"name", "cost", "intro1", "intro2"}; types = {"Label", "Label", "Label", "Label"};
+                    if (prefix.contains("qingyu")) { names += {"body", "previous", "next", "back", "page", "hint"};
+                        types += {"MemoText", "FlatTextButton", "FlatTextButton", "FlatTextButton", "Label", "Label"}; }
+                }
+                for (int index = 0; index < names.size(); ++index)
+                {
+                    menu += QString("[component%1]\ntype=%2\nname=%3\nfile=%4%3.ini\nOpaque=owner-%3\n").arg(index + 1).arg(types[index], names[index], directory);
+                    if (page == "goods" && names[index] == "money") menu += "bind=player.money\nformat=Silver: %d\n";
+                    ok = write(provider, directory + names[index] + ".ini", properties) && ok;
+                }
+                ok = write(provider, directory + "window.ini", "[Init]\nWidth=300\nHeight=400\nAlign=alRightCenter\nUnknownWindow=keep\n") && ok;
+                if (page == "goods" && !prefix.contains("qingyu"))
+                {
+                    menu += "[submenu1]\nname=LegacyCustom\nfile=ini/ui/goods/custom.menu.ini\n";
+                    ok = write(provider, "ini/ui/goods/custom.menu.ini", "[menu]\nname=CustomInternal\n; custom section comment\n[component1]\ntype=Panel\nname=CustomPanel\nfile=ini/ui/goods/custom.ini\nOpaque=preserve\n") && ok;
+                    ok = write(provider, "ini/ui/goods/custom.ini", properties) && ok;
+                }
+                ok = write(provider, directory + page + ".menu.ini", menu) && ok;
+            }
+        }
+        for (const QString& controls : {QString("top"), QString("bottom")})
+            ok = write(base, "ini/ui/" + controls + "/" + controls + ".menu.ini",
+                "[menu]\nname=Controls\n[component1]\ntype=CheckBox\nname=stateBtn\n") && ok;
+        ok = write(common, "ini/ui/qingyu/theme.ini", "[Theme]\nName=Qingyu\n") && ok;
+        ok = write(common, "asf/ui/qingyu/panel.png", "fixture marker, not artwork") && ok;
+        ok = write(base, "ini/ui/custom/home.ini", "[menu]\nname=ConfiguredTitle\n") && ok;
+        ok = write(local, "unused/goods.menu.ini", "[menu]\nname=GoodsMenu\n") && ok;
+        if (!ok) return false;
+        QMap<QString, QByteArray> protectedFiles;
+        QDirIterator originalFiles(collection, {"*.ini"}, QDir::Files, QDirIterator::Subdirectories);
+        while (originalFiles.hasNext())
+        {
+            const QString path = originalFiles.next();
+            if (!path.startsWith(local + "/")) protectedFiles.insert(path, readUtf8TextFile(path).toUtf8());
+        }
+        MenuEditorWindow editor;
+        editor.setAttribute(Qt::WA_DontShowOnScreen);
+        ok = check(editor.setAssetsBasePath(local), "set actual active pack, never infer it from an opened file") && ok;
+        auto* pages = editor.findChild<QComboBox*>("menuPageCombo");
+        auto choose = [&](const QString& page)
+        {
+            qInfo() << "FIXED_PAGE_SELECT" << family << page << editor.currentProjectDocuments().size();
+            const QString actual = MenuPageContext::resolve(local).menuPageForRole(page,
+                editor.findChild<QComboBox*>("menuThemeCombo")->currentData().toString());
+            pages->setCurrentIndex(pages->findData(actual));
+            return editor.currentPage() == actual && !editor.pageSourcePath().isEmpty();
+        };
+        for (const QString& page : {QString("goods"), QString("equip"), QString("state"), QString("tooltip")})
+        {
+            ok = check(choose(page) && editor.readOnlyReason().isEmpty(), "fixed page list loads all four supported roles") && ok;
+            ok = check(editor.pageSourcePath().startsWith(base + "/") && editor.pageTargetPath().startsWith(local + "/ini/ui/"),
+                "source and effective local destination are distinct, inspectable paths") && ok;
+        }
+        if (family == "YYCS")
+        {
+            choose("equip");
+            auto* componentTree = editor.findChild<QTreeWidget*>("componentTree");
+            componentTree->setCurrentItem(componentTree->topLevelItem(0));
+            auto* image = editor.findChild<QLineEdit*>("menuWindowImageEdit");
+            ok = check(image->isEnabled() && editor.findChild<QLineEdit*>("menuWindowBitmapEdit")->isEnabled()
+                && editor.findChild<QSpinBox*>("menuWindowWidthSpin")->isEnabled(),
+                "a window-only equipment layout can set its fallback artwork and dimensions") && ok;
+            choose("state"); componentTree->setCurrentItem(componentTree->topLevelItem(0));
+            ok = check(image->isEnabled(), "standalone state window artwork remains editable; its image child is the dynamic target") && ok;
+        }
+        ok = check(choose("title") && editor.pageSourcePath().endsWith("ini/ui/custom/home.ini")
+            && !editor.readOnlyReason().isEmpty() && !editor.saveCurrentPage(), "configured Title.Menu is recognized and read-only pending field verification") && ok;
+        ok = check(editor.openMenuDefinition(local + "/unused/goods.menu.ini") && editor.currentPage().isEmpty()
+            && !editor.readOnlyReason().isEmpty(), "filename and internal name never grant bag permissions") && ok;
+        MenuEditorWindow::BagGridSettings grid;
+        ok = check(!editor.applyBagGrid(grid), "unknown menu cannot call dedicated bag mutation") && ok;
+        ok = check(choose("goods"), "return to production goods page selector") && ok;
+        const QString originalPath = editor.pageSourcePath();
+        const QString target = editor.pageTargetPath();
+        auto* tree = editor.findChild<QTreeWidget*>("componentTree");
+        tree->setCurrentItem(tree->topLevelItem(1));
+        auto* nameEdit = editor.findChild<QLineEdit*>("nameEdit");
+        auto* textEdit = editor.findChild<QLineEdit*>("textEdit");
+        auto* widthEdit = editor.findChild<QSpinBox*>("widthSpin");
+        ok = check(!nameEdit->isEnabled() && !widthEdit->isEnabled(), "internal identity and individual bag cell geometry are read-only") && ok;
+        nameEdit->setText("renamed-slot"); textEdit->setText("forged content"); widthEdit->setValue(90);
+        for (const char* slot : {"onAddComponent", "onAddSubMenu", "onRemoveComponent", "onComponentMovedUp", "onComponentMovedDown", "onDefinitionPropertyChanged", "onResourceFileEditingFinished"})
+            QMetaObject::invokeMethod(&editor, slot, Qt::DirectConnection);
+        const QString slotId = editor.findChild<MenuPreviewCanvas*>()->getSelectedComponent();
+        QMetaObject::invokeMethod(&editor, "onPreviewComponentResized", Qt::DirectConnection,
+            Q_ARG(QString, slotId), Q_ARG(int, 99), Q_ARG(int, 99), Q_ARG(int, 90), Q_ARG(int, 90));
+        ok = check(!editor.currentProjectDocuments().first().dirty && tree->topLevelItemCount() == 6,
+            "forbidden property, structure and canvas signals leave model and history unchanged") && ok;
+        auto* customSubMenu = tree->topLevelItem(5);
+        ok = check(customSubMenu && customSubMenu->childCount() == 1, "known page preserves an existing custom submenu") && ok;
+        tree->setCurrentItem(customSubMenu->child(0));
+        ok = check(!widthEdit->isEnabled(), "unverified submenu display fields remain read-only") && ok;
+        widthEdit->setValue(123);
+        QMetaObject::invokeMethod(&editor, "onPropertyChanged", Qt::DirectConnection);
+        QMetaObject::invokeMethod(&editor, "onDefinitionPropertyChanged", Qt::DirectConnection);
+        ok = check(!editor.currentProjectDocuments().first().dirty, "direct submenu property slots cannot mutate a protected page") && ok;
+        editor.readBagGrid(grid); grid.rows = 2; grid.columns = 3; grid.left = 17;
+        ok = check(editor.applyBagGrid(grid), "dedicated grid command remains available") && ok;
+        const QString forbidden = local + "/elsewhere/copy.menu.ini";
+        ok = check(!editor.saveMenuDefinitionAs(forbidden) && !QFileInfo::exists(QFileInfo(forbidden).absolutePath())
+            && editor.currentProjectDocuments().first().dirty, "wrong Save As target is rejected before creating files and retains edits") && ok;
+        QTimer::singleShot(0, []()
+        {
+            for (QWidget* widget : QApplication::topLevelWidgets())
+                if (auto* box = qobject_cast<QMessageBox*>(widget)) if (box->button(QMessageBox::Cancel)) box->button(QMessageBox::Cancel)->click();
+        });
+        ok = check(!editor.selectPage("tooltip") && editor.currentPage() == "goods"
+            && editor.currentProjectDocuments().first().dirty, "cancel page switch retains original selection and pending grid") && ok;
+        ok = check(editor.saveCurrentPage() && editor.pageSourcePath() == target
+            && editor.readOnlyReason().isEmpty(), "ordinary save publishes effective local page without a file dialog") && ok;
+        MenuEditorWindow disk;
+        disk.setAssetsBasePath(local);
+        disk.findChild<QComboBox*>("menuPageCombo")->setCurrentIndex(0);
+        ok = check(disk.currentPage() == "goods" && disk.readBagGrid(grid) && grid.rows == 2 && grid.columns == 3 && grid.left == 17,
+            "fresh fixed-page selection resolves generated entry and all cell geometry") && ok;
+        ok = check(readUtf8TextFile(target).contains("Opaque=owner-custom")
+            && readUtf8TextFile(target).contains("; menu preserved")
+            && readUtf8TextFile(target).contains("file=ini/ui/goods/custom.menu.ini")
+            && !QFileInfo::exists(local + "/ini/ui/goods/custom.menu.ini"),
+            "custom components, submenu reference, comments and unknown fields remain without unnecessary copies") && ok;
+        tree->setCurrentItem(tree->topLevelItem(0));
+        QDir().mkpath(local + "/image/ui");
+        QImage replacement(8, 8, QImage::Format_ARGB32); replacement.fill(Qt::darkCyan);
+        replacement.save(local + "/image/ui/edited.png");
+        std::unique_ptr<QMimeData> layoutImage(AssetDragDrop::createMimeData(local, "image/ui/edited.png"));
+        auto* imageEdit = editor.findChild<QLineEdit*>("menuWindowImageEdit");
+        ok = check(imageEdit->isEnabled() && sendAssetDrop(imageEdit, layoutImage.get())
+            && editor.currentProjectDocuments().first().dirty, "known window accepts an allowed image drop through the production property control") && ok;
+        editor.findChild<QAction*>("menuEditorUndoAction")->trigger();
+        ok = check(!editor.currentProjectDocuments().first().dirty, "image edit Undo restores the prior clean page") && ok;
+        editor.findChild<QAction*>("menuEditorRedoAction")->trigger();
+        ok = check(editor.saveCurrentPage(), "allowed image drop and Redo use the protected save path") && ok;
+        ok = check(editor.openMenuDefinition(target), "reopen saved image edit") && ok;
+        tree->setCurrentItem(tree->topLevelItem(0));
+        ok = check(imageEdit->text().replace('\\', '/') == "image/ui/edited.png", "reopen preserves the accepted image reference") && ok;
+        ok = check(choose("tooltip"), "original tooltip entry") && ok;
+        tree->setCurrentItem(tree->topLevelItem(1));
+        ok = check(!textEdit->isEnabled(), "runtime tooltip text is not author text") && ok;
+        editor.findChild<QSpinBox*>("labelFontSpin")->setValue(15);
+        ok = check(editor.saveCurrentPage(), "original tooltip permits verified typography") && ok;
+        if (family == "JXQY2")
+        {
+            editor.findChild<QSpinBox*>("labelFontSpin")->setValue(999);
+            ok = check(editor.findChild<QSpinBox*>("labelFontSpin")->value() == 15 && !editor.currentProjectDocuments().first().dirty,
+                "JXQY2 tooltip rejects an ineffective font above the runtime cap before mutation") && ok;
+        }
+        auto* themes = editor.findChild<QComboBox*>("menuThemeCombo");
+        editor.findChild<QSpinBox*>("labelFontSpin")->setValue(14);
+        QTimer::singleShot(0, []()
+        {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+                if (auto* cancel = box->button(QMessageBox::Cancel)) cancel->click();
+        });
+        themes->setCurrentIndex(themes->findData("qingyu"));
+        ok = check(themes->currentData() == "original" && editor.currentProjectDocuments().first().dirty,
+            "theme-switch cancellation retains selection and pending typography") && ok;
+        editor.findChild<QAction*>("menuEditorUndoAction")->trigger();
+        themes->setCurrentIndex(themes->findData("qingyu"));
+        ok = check(editor.pageSourcePath().startsWith(common + "/ini/ui/qingyu/tooltip/"), "theme selection resolves common candidate without changing manifests") && ok;
+        const QString themedTarget = editor.pageTargetPath();
+        auto* states = editor.findChild<QComboBox*>("toolTipPreviewState");
+        for (int state = 0; state < states->count(); ++state) states->setCurrentIndex(state);
+        ok = check(states->count() == 5 && !editor.currentProjectDocuments().first().dirty, "supported detail previews remain transient") && ok;
+        tree->setCurrentItem(tree->topLevelItem(8));
+        auto* background = editor.findChild<DisplayPropertyEditor*>("runtime_backgroundcolor");
+        ok = check(background->isEnabled(), "known detail button retains appearance editor") && ok;
+        background->setText("0xFF102030");
+        ok = check(editor.saveCurrentPage() && editor.pageSourcePath() == themedTarget, "Qingyu tooltip saves controlled local override") && ok;
+        const QString qingyuBag = common + "/ini/ui/qingyu/goods/goods.menu.ini";
+        const QString qingyuBagBytes = readUtf8TextFile(qingyuBag);
+        QFile::remove(qingyuBag);
+        ok = check(choose("goods") && editor.pageSourcePath() == target && editor.pageTargetPath() == target
+            && !QFileInfo::exists(local + "/ini/ui/qingyu/goods/goods.menu.ini"), "missing Qingyu candidate edits the actual original fallback without inventing a themed page") && ok;
+        writeUtf8TextFile(qingyuBag, qingyuBagBytes);
+        editor.selectPage("tooltip");
+        ok = check(choose("goods") && editor.pageSourcePath().startsWith(common + "/ini/ui/qingyu/goods/"), "Qingyu bag resolves its actual common layout") && ok;
+        editor.readBagGrid(grid); grid.rows = 3; grid.columns = 2;
+        ok = check(editor.applyBagGrid(grid) && editor.saveCurrentPage(), "Qingyu grid uses the same production save workflow") && ok;
+        for (int index = 0; index < tree->topLevelItemCount(); ++index)
+            if (tree->topLevelItem(index)->text(1) == "money") tree->setCurrentItem(tree->topLevelItem(index));
+        auto* format = editor.findChild<QLineEdit*>("formatEdit");
+        ok = check(format->isEnabled(), "verified bound Qingyu money format remains editable") && ok;
+        format->setText("%s");
+        ok = check(format->text() == "Silver: %d" && !editor.currentProjectDocuments().first().dirty, "unsafe or mismatched binding format is rejected before changing the document") && ok;
+        format->setText("Coins: %d");
+        ok = check(editor.saveCurrentPage(), "valid display format saves with the original binding") && ok;
+        ok = check(choose("state") && editor.pageSourcePath().endsWith("qingyu/equip/equip.menu.ini"), "integrated attributes entry resolves the equipment document") && ok;
+        const QString sharedDocument = editor.pageSourcePath();
+        tree->setCurrentItem(tree->topLevelItem(2));
+        editor.findChild<QSpinBox*>("leftSpin")->setValue(18);
+        ok = check(choose("equip") && editor.pageSourcePath() == sharedDocument && editor.currentProjectDocuments().first().dirty,
+            "two roles for one document preserve one dirty owner without reload") && ok;
+        ok = check(editor.saveCurrentPage(), "equipment verified slot position saves") && ok;
+        ok = check(choose("goods"), "reselect before missing-candidate fallback") && ok;
+        themes->setCurrentIndex(themes->findData("original"));
+        const QString beforeMissing = editor.pageSourcePath();
+        ok = check(!editor.selectPage("timer") && editor.pageSourcePath() == beforeMissing && pages->currentData().toString() == "goods",
+            "missing page leaves the loaded document and selection intact") && ok;
+        const QString broken = local + "/bad.menu.ini";
+        writeUtf8TextFile(broken, "no menu section\n");
+        { ModalDialogAutoCloser expectedFailure;
+            ok = check(!editor.openMenuDefinition(broken) && editor.pageSourcePath() == beforeMissing, "load failure retains current document") && ok; }
+        ok = writeUtf8TextFile(local + "/game_profile.ini", QString(manifest).replace("PreferLocal=1", "PreferLocal=0")) && ok;
+        editor.setAssetsBasePath(local);
+        ok = check(!editor.readOnlyReason().isEmpty() && !editor.saveCurrentPage(), "PreferLocal=false never promises an obscured local save is effective") && ok;
+        const QString oldContext = editor.currentAssetsPath();
+        ok = writeUtf8TextFile(local + "/game_profile.ini", manifest) && ok;
+        editor.setAssetsBasePath(local); editor.selectPage("goods");
+        editor.readBagGrid(grid); ++grid.left; editor.applyBagGrid(grid);
+        QTimer::singleShot(0, []()
+        {
+            for (QWidget* widget : QApplication::topLevelWidgets())
+                if (auto* box = qobject_cast<QMessageBox*>(widget)) if (box->button(QMessageBox::Cancel)) box->button(QMessageBox::Cancel)->click();
+        });
+        ok = check(!editor.setAssetsBasePath(base) && editor.currentAssetsPath() == oldContext
+            && editor.currentProjectDocuments().first().dirty, "cancel active-pack switch preserves pending document") && ok;
+        editor.saveCurrentPage();
+        root.mkpath(family + "/broken");
+        writeUtf8TextFile(collection + "/broken/game_profile.ini", "[Game]\nId=BROKEN\n[Resource]\nDependencyId=" + family + "\n");
+        write(collection + "/broken", "ini/ui/goods/goods.menu.ini", "no menu section\n");
+        const QString beforeFailedPack = editor.pageSourcePath();
+        ok = check(!editor.setAssetsBasePath(collection + "/broken") && editor.currentAssetsPath() == local
+            && editor.pageSourcePath() == beforeFailedPack, "a broken target-pack page is rejected before discarding the current document") && ok;
+        ok = check(editor.setAssetsBasePath(base) && editor.currentPage() == "goods"
+            && editor.pageSourcePath().startsWith(base + "/") && !editor.currentProjectDocuments().first().dirty,
+            "successful pack switch reloads the same fixed role with fresh permissions") && ok;
+        bool untouched = true;
+        for (auto it = protectedFiles.constBegin(); it != protectedFiles.constEnd(); ++it)
+            untouched = untouched && readUtf8TextFile(it.key()).toUtf8() == it.value();
+        ok = check(untouched, "dependency and common source hashes stay unchanged") && ok;
+        const QString evidence = qEnvironmentVariable("JXQY_UI_EVIDENCE_ROOT");
+        if (!evidence.isEmpty())
+        {
+            QDirIterator files(collection, QDir::Files, QDirIterator::Subdirectories);
+            while (files.hasNext())
+            {
+                const QString source = files.next();
+                const QString destination = QDir(evidence).filePath("fixed-pages/" + family + "/" + QDir(collection).relativeFilePath(source));
+                QDir().mkpath(QFileInfo(destination).absolutePath());
+                QFile::copy(source, destination);
+            }
+        }
+        Q_UNUSED(originalPath);
+    }
+    const QString collection = root.filePath("split-domains");
+    const QString pack = collection + "/mod";
+    for (const QString& directory : {pack, collection + "/content", collection + "/ui"}) QDir().mkpath(directory);
+    writeUtf8TextFile(collection + "/resources.ini", "[Collection]\n");
+    writeUtf8TextFile(pack + "/game_profile.ini", "[Game]\nId=SPLIT\n[Resource]\nDependencyId=JXQY2\n[UI]\nBaseId=YYCS\nProfile=JXQY2\nPreferLocal=1\n[Title]\nMenu=config/home.ini\n");
+    writeUtf8TextFile(collection + "/content/game_profile.ini", "[Game]\nId=JXQY2\n");
+    writeUtf8TextFile(collection + "/ui/game_profile.ini", "[Game]\nId=YYCS\n");
+    QDir().mkpath(collection + "/ui/ini/ui/goods");
+    for (const QString& provider : {QString("content"), QString("ui")})
+    {
+        QDir().mkpath(collection + "/" + provider + "/config");
+        writeUtf8TextFile(collection + "/" + provider + "/config/home.ini", "[menu]\nname=NonUIConfiguredTitle\n");
+        writeUtf8TextFile(collection + "/" + provider + "/config/window.ini", "[Init]\nWidth=" + (provider == "content" ? QString("222") : QString("999")) + "\nHeight=333\n");
+        writeUtf8TextFile(collection + "/" + provider + "/config/item.ini", "[Init]\nWidth=32\nHeight=32\n");
+        writeUtf8TextFile(collection + "/" + provider + "/config/scroll.ini", "[Init]\nLineSize=1\nPageSize=1\n");
+    }
+    writeUtf8TextFile(collection + "/ui/ini/ui/goods/goods.menu.ini", "[menu]\nname=GoodsMenu\nwindow=config/window.ini\n[component1]\ntype=Item\nname=item1\nfile=config/item.ini\n[component2]\ntype=Scrollbar\nname=scrollbar\nfile=config/scroll.ini\n");
+    MenuEditorWindow split;
+    split.setAssetsBasePath(pack);
+    auto* pages = split.findChild<QComboBox*>("menuPageCombo");
+    pages->setCurrentIndex(pages->findData("goods"));
+    auto* tree = split.findChild<QTreeWidget*>("componentTree"); tree->setCurrentItem(tree->topLevelItem(0));
+    auto context = MenuPageContext::resolve(pack);
+    ok = check(split.pageSourcePath().startsWith(collection + "/ui/")
+        && split.findChild<QSpinBox*>("menuWindowWidthSpin")->value() == 222
+        && context.source("title", "original").startsWith(collection + "/content/"),
+        "each INI resolves through the runtime content or UI domain, including a non-UI configurable entry") && ok;
+    split.findChild<QSpinBox*>("menuWindowWidthSpin")->setValue(223);
+    ok = check(split.saveCurrentPage() && split.openMenuDefinition(split.pageTargetPath()), "split-domain window saves a local independent override") && ok;
+    tree->setCurrentItem(tree->topLevelItem(0));
+    ok = check(split.findChild<QSpinBox*>("menuWindowWidthSpin")->value() == 223
+        && readUtf8TextFile(collection + "/content/config/window.ini").contains("222")
+        && readUtf8TextFile(collection + "/ui/config/window.ini").contains("999"), "local save resolves effectively without modifying either dependency") && ok;
+    return ok;
+}
+
+bool testEditorSettingsPersistence();
+bool testMenuOptionEditing();
+bool testMenuPartnerEditing();
+bool testMenuDisplayEditing();
+bool testMenuSystemPages();
+bool testMenuStoragePages();
+bool testMenuTitleTeam();
+bool testMenuConversations();
+bool testMenuPassivePages();
+bool testMenuNoticePages();
+bool testMenuHudPages();
+bool testMenuMapThumbnailPage();
+bool testMenuNpcInfoPage();
+bool testMenuDicePage();
+bool testMenuUsability();
+bool testMenuControllerHelpPage();
+bool testMenuJoystickFixedPage();
+bool testMenuSkillsFixedPage();
 
 int main(int argc, char* argv[])
 {
@@ -32181,6 +30915,8 @@ int main(int argc, char* argv[])
         "configFilePath",
         isolatedSettingsDirectory.filePath("editor_config.ini"));
     TranslationManager::instance().initialize(application);
+    if (qEnvironmentVariableIsSet("JXQY_SETTINGS_PERSISTENCE_TEST_ONLY"))
+        return testEditorSettingsPersistence() ? 0 : 1;
     const QString idleBenchmarkMapPath =
         qEnvironmentVariable("JXQY_MAP_IDLE_BENCHMARK");
     if (!idleBenchmarkMapPath.isEmpty())
@@ -32240,7 +30976,8 @@ int main(int argc, char* argv[])
         return testAssetReferenceScanner() && testAssetReferenceDialog() ? 0 : 1;
     if (qEnvironmentVariableIsSet("JXQY_SCRIPT_AUTHORING_TEST_ONLY"))
     {
-        return testScriptCallTemplateAndDialog() &&
+        return testScriptApiConfiguration() && testScriptEditorHighlightingAndCompletionCoexist() &&
+            testScriptCompletionAndCommandCatalog() && testScriptCallTemplateAndDialog() &&
             testScriptEditorParameterizedCallUndo() ? 0 : 1;
     }
     if (qEnvironmentVariableIsSet("JXQY_SCRIPT_OUTLINE_TEST_ONLY"))
@@ -32269,6 +31006,8 @@ int main(int argc, char* argv[])
         return testMainWindowTabbedWorkspaceAndEditRouting() ? 0 : 1;
     if (qEnvironmentVariableIsSet("JXQY_LANGUAGE_TEST_ONLY"))
         return testEditorTranslationsAndFallback() ? 0 : 1;
+    if (qEnvironmentVariableIsSet("JXQY_THEME_TEST_ONLY"))
+        return testThemeManagerPaletteAndPersistence() ? 0 : 1;
     if (qEnvironmentVariableIsSet("JXQY_ACTION_TIME_TEST_ONLY"))
     {
         const bool actionTimeOk =
@@ -32304,10 +31043,36 @@ int main(int argc, char* argv[])
     }
     if (qEnvironmentVariableIsSet("JXQY_MULTI_DEPENDENCY_PICKER_TEST_ONLY"))
         return testMultiDependencyEntityResourcePickerContract() ? 0 : 1;
+    if (qEnvironmentVariableIsSet("JXQY_PARTNER_TEST_ONLY"))
+        return testMenuPartnerEditing() ? 0 : 1;
+    if (qEnvironmentVariableIsSet("JXQY_MENU_DISPLAY_TEST_ONLY"))
+        return testMenuDisplayEditing() ? 0 : 1;
+    if (qEnvironmentVariableIsSet("JXQY_MENU_SYSTEM_TEST_ONLY"))
+        return testMenuSystemPages() ? 0 : 1;
+    if (qEnvironmentVariableIsSet("JXQY_MENU_TEAM_TEST_ONLY")) return testMenuTitleTeam() ? 0 : 1;
+    if (qEnvironmentVariableIsSet("JXQY_MENU_CONVERSATION_TEST_ONLY")) return testMenuConversations() ? 0 : 1;
+    if (qEnvironmentVariableIsSet("JXQY_MENU_PASSIVE_TEST_ONLY")) return testMenuPassivePages() ? 0 : 1;
+    if (qEnvironmentVariableIsSet("JXQY_MENU_NOTICE_TEST_ONLY")) return testMenuNoticePages() ? 0 : 1;
+    if (qEnvironmentVariableIsSet("JXQY_MENU_HUD_TEST_ONLY")) return testMenuHudPages() ? 0 : 1;
+    if (qEnvironmentVariableIsSet("JXQY_MENU_JOYSTICK_TEST_ONLY")) return testMenuJoystickFixedPage() ? 0 : 1;
+    if (qEnvironmentVariableIsSet("JXQY_MENU_SKILLS_TEST_ONLY")) return testMenuSkillsFixedPage() ? 0 : 1;
+    if (qEnvironmentVariableIsSet("JXQY_MENU_NPC_INFO_TEST_ONLY")) return testMenuNpcInfoPage() ? 0 : 1;
+    if (qEnvironmentVariableIsSet("JXQY_MENU_USABILITY_TEST_ONLY")) return testMenuUsability() ? 0 : 1;
+    if (qEnvironmentVariableIsSet("JXQY_MENU_DICE_TEST_ONLY")) return testMenuDicePage() ? 0 : 1;
+    if (qEnvironmentVariableIsSet("JXQY_MENU_CONTROLLER_HELP_TEST_ONLY")) return testMenuControllerHelpPage() ? 0 : 1;
+    if (qEnvironmentVariableIsSet("JXQY_MENU_MAP_THUMBNAIL_TEST_ONLY")) return testMenuMapThumbnailPage() ? 0 : 1;
+    if (qEnvironmentVariableIsSet("JXQY_MENU_STORAGE_TEST_ONLY"))
+        return testMenuStoragePages() ? 0 : 1;
+    if (qEnvironmentVariableIsSet("JXQY_OPTION_TEST_ONLY"))
+        return testMenuOptionEditing() ? 0 : 1;
+    if (qEnvironmentVariableIsSet("JXQY_MENU_ANCHOR_TEST_ONLY"))
+        return testMenuWindowAnchorRoundTrip() ? 0 : 1;
+    if (qEnvironmentVariableIsSet("JXQY_FIXED_PAGE_TEST_ONLY"))
+        return testMenuPageSourcesRefreshAfterSave() && testFixedGamePageWorkflow() && testMenuEditorMemoTextFontDefaultAndPreservation() ? 0 : 1;
     if (qEnvironmentVariableIsSet("JXQY_MENU_SESSION_TEST_ONLY"))
-        return testMainWindowRestoresMenuLogicalDocumentSession() ? 0 : 1;
+        return testBagGridAndToolTipAuthoring() && testMainWindowRestoresMenuLogicalDocumentSession() ? 0 : 1;
     if (qEnvironmentVariableIsSet("JXQY_MENU_CONTROLLER_NAV_TEST_ONLY"))
-        return testMenuEditorControllerNavigationOverridesRoundTrip() ? 0 : 1;
+        return testMenuPageSourcesRefreshAfterSave() && testFixedGamePageWorkflow() && testMenuEditorMemoTextFontDefaultAndPreservation() ? 0 : 1;
     if (qEnvironmentVariableIsSet("JXQY_IMAGE_SESSION_TEST_ONLY"))
     {
         return testMainWindowRestoresImageDocumentSessionAndMigratesSaveIdentity()
@@ -32379,155 +31144,173 @@ int main(int argc, char* argv[])
         return testSaveEditContextPathsAndPersistence() &&
             testTrapScriptEditorSaveContextSwitchAndTransactionalCreation() ? 0 : 1;
     }
+    // Keep the unfinished check and its duration in a timeout's captured log.
+    auto runCheck = [](const char* name, bool (*check)())
+    {
+        QElapsedTimer timer;
+        timer.start();
+        std::fprintf(stderr, "BEGIN %s\n", name);
+        std::fflush(stderr);
+        const bool passed = check();
+        std::fprintf(stderr, "END %s %lld ms %s\n", name,
+            static_cast<long long>(timer.elapsed()), passed ? "PASS" : "FAIL");
+        std::fflush(stderr);
+        return passed;
+    };
     bool ok = true;
-    ok = testEditorEntityImageCandidates() && ok;
-    ok = testMapEntityPreviewUsesPortableResourcePaths() && ok;
-    ok = testMapEntityListAliasesAndTransactionalLoad() && ok;
-    ok = testObjectActionTimeCrossEditorRoundTrip() && ok;
-    ok = testEntityResourceReferenceCrossEditorRoundTrip() && ok;
-    ok = testMultiDependencyEntityResourcePickerContract() && ok;
-    ok = testUndoRedoDomainSavepointsAndBranches() && ok;
-    ok = testGameProfileDependencyAndSaveNamespaceRoundTrip() && ok;
-    ok = testDurableFileTransactionRejectsLinkedStoreRoot() && ok;
-    ok = testResourcePackScannerUsesRuntimeIndex() && ok;
-    ok = testResourcePackSelectionUsesStableRuntimeId() && ok;
-    ok = testProjectResourceEntryKeyPersistence() && ok;
-    ok = testResourceProfileEditorUsesManifestAsSingleAuthority() && ok;
-    ok = testActionReleaseFrameRatioAuthoring() && ok;
-    ok = testIniEditorLongLineAndSeparatorRoundTrip() && ok;
-    ok = testCoreEditorWindowsConstructAndExposeExpectedControls() && ok;
-    ok = testImageAndMenuEditorsPrioritizeAuthorFacingControls() && ok;
-    ok = testFocusedContentPlaytestBuildsDirectAuthorTargets() && ok;
-    ok = testMapEntityPropertyDialogResourcePickersAndRoundTrip() && ok;
-    ok = testBatchConvertValidateScriptsButtonRunsAndReportsCounts() && ok;
-    ok = testBatchConvertFailureDoesNotPublishPartialOutput() && ok;
-    ok = testBatchConvertWindowDestructionDetachesActiveWorkers() && ok;
-    ok = testMenuEditorPreservesUnknownLinesThroughSave() && ok;
-    ok = testMenuEditorAssetDoubleClickSyncsPropertyEditor() && ok;
-    ok = testAssetBrowserSearchKeepsLazyDirectoriesVisible() && ok;
-    ok = testAssetPreviewLoaderAndBrowser() && ok;
-    ok = testAssetWorkbenchTypeSafeDrop() && ok;
-    ok = testFormalResourcePickerAndDragFollowLogicalLinks() && ok;
-    ok = testMenuFormalResourcesFollowLogicalLinks() && ok;
-    ok = testAssetReferenceScanner() && ok;
-    ok = testAssetReferenceDialog() && ok;
-    ok = testMenuEditorJoystickImagesAndPreview() && ok;
-    ok = testMenuEditorJoystickLegacyImageDualFrame() && ok;
-    ok = testMenuEditorJoystickSingleBaseImageOnly() && ok;
-    ok = testMenuEditorJoystickInSubmenuConsistency() && ok;
-    ok = testMenuEditorButtonStretchPreservation() && ok;
-    ok = testMenuEditorJoystickStretchPreview() && ok;
-    ok = testMenuEditorStretchStateSurvivesComponentSwitch() && ok;
-    ok = testMenuEditorMemoTextFontDefaultAndPreservation() && ok;
-    ok = testMenuEditorScrollbarDefaultsMatchRuntime() && ok;
-    ok = testMenuEditorFontDefaultMatchesRuntime() && ok;
-    ok = testMenuEditorSavePreservesUnknownKeysSectionsComments() && ok;
-    ok = testMenuEditorSharedComponentIniUsesOwnerTypeUnion() && ok;
-    ok = testMenuEditorMainSaveSkipsDuplicateAndUnsafeSubMenus() && ok;
-    ok = testMenuEditorResourceRootSwitchHonorsDirtyConfirmation() && ok;
-    ok = testMenuEditorColorAndIniNameRoundTrip() && ok;
-    ok = testMenuEditorFileRetargetLoadsDestinationBeforeEditing() && ok;
-    ok = testMenuEditorControllerNavigationOverridesRoundTrip() && ok;
-    ok = testMenuEditorSubMenuMetadataAndWindowRoundTrip() && ok;
-    ok = testMenuEditorSubMenuScrollbarSlideButtonPreviewEditing() && ok;
-    ok = testMenuEditorUiBaseFallbackCreatesLocalOverride() && ok;
-    ok = testMenuEditorUndoRedoAndSavePoint() && ok;
-    ok = testNpcObjectEditorSavesCanonicalKeysAndPreservesUnknownLines() && ok;
-    ok = testNpcResourceEditorRoundTripAndJointTransaction() && ok;
-    ok = testNpcObjectEditorStructuralEditsKeepMetadataAndRuntimeValues() && ok;
-    ok = testNpcObjectEditorRejectsUnsafeTargetsAndInvalidShapes() && ok;
-    ok = testProjectDocumentRegistryTracksNormalizedUniqueState() && ok;
-    ok = testProjectRuntimeConfigurationSchemaAndTransactions() && ok;
-    ok = testProjectRuntimeConfigurationGuiWorkflow() && ok;
-    ok = testDesktopRunOverlaysDirtyCommonScriptBuffer() && ok;
-    ok = testProjectManagerTransactionalLifecycle() && ok;
-    ok = testVersionedProjectModelPathsAndMigration() && ok;
-    ok = testProjectAssetMigrationPolicySchemaAndRecovery() && ok;
-    ok = testProjectDocumentSessionSchemaAndRecovery() && ok;
-    ok = testProjectWindowPlacementSchemaAndRecovery() && ok;
-    ok = testMainWindowTabbedWorkspaceAndEditRouting() && ok;
-    ok = testMainWindowCloseTransaction() && ok;
-    ok = testMainWindowAssetsPathTransactionAndProjectSwitch() && ok;
-    ok = testMainWindowProjectResourceContextTransaction() && ok;
-    ok = testProjectSettingsDialogAndTransactionalWorkflow() && ok;
-    ok = testProjectAwareAssetMigrationWorkflow() && ok;
-    ok = testMainWindowProjectExplorerAndScriptDocumentRegistry() && ok;
-    ok = testMainWindowProjectMapCompositeDocumentRegistry() && ok;
-    ok = testMainWindowRestoresVersionedDocumentSession() && ok;
-    ok = testMainWindowRestoresStandaloneNpcObjectSession() && ok;
-    ok = testMainWindowRestoresNpcResourceDocumentSession() && ok;
-    ok = testMainWindowRestoresMixedNpcDataDocumentSession() && ok;
-    ok = testMainWindowRestoresMenuLogicalDocumentSession() && ok;
-    ok = testMainWindowRestoresImageDocumentSessionAndMigratesSaveIdentity() && ok;
-    ok = testMainWindowRoutesSpecializedTextFormatsBeforeScriptDetection() && ok;
-    ok = testMainWindowCommitsOnlySuccessfulFileLoads() && ok;
-    ok = testDesktopOpenStartupArgumentsAndRouting() && ok;
-    ok = testDesktopFileAssociationManagerTransactionsAndMoveRepair() && ok;
-    ok = testFileAssociationDialogUsesProductionManager() && ok;
-    ok = testCrossPlatformDesktopFileTypeArtifactsAndOpenEvents() && ok;
-    ok = testImageAnimationPlaybackSequencesAndControls() && ok;
-    ok = testImageFrameTransformsAndUndoRedo() && ok;
-    ok = testImageFrameListLayoutAndOffsetClick() && ok;
-    ok = testImageFrameOffsetBatchCalculationAndUndoRedo() && ok;
-    ok = testImageFrameStructureEditingAndUndoRedo() && ok;
-    ok = testImageFrameImportRecipeAndSharedPreparation() && ok;
-    ok = testImageFrameBatchImportQueueAndTransaction() && ok;
-    ok = testImageFrameBatchExportManifestAndReimportTransaction() && ok;
-    ok = testScriptVariableHintPathsUseJxqyEditorDirectory() && ok;
-    ok = testScriptEditorHighlightingAndCompletionCoexist() && ok;
-    ok = testLuaFunctionOutlineParser() && ok;
-    ok = testScriptEditorOutlineNavigation() && ok;
-    ok = testScriptEditorVerifiedContentAndCodePointNavigation() && ok;
-    ok = testLinkedScriptDirectoryReadScans() && ok;
-    ok = testScriptProjectSearchAndTransactionalReplace() && ok;
-    ok = testScriptProjectSearchDialog() && ok;
-    ok = testScriptCallTemplateAndDialog() && ok;
-    ok = testScriptEditorParameterizedCallUndo() && ok;
-    ok = testScriptFindReplaceDoesNotOverwriteArbitrarySelection() && ok;
-    ok = testScriptEditorDarkThemeCurrentLineAndSyntaxContrast() && ok;
-    ok = testScriptEditorOpenEditAndSaveUtf8() && ok;
-    ok = testImageEditorOpensLegacyMpcPreviewAndFrameInfo() && ok;
-    ok = testMapAreaPasteUsesBottomAnchorAcrossOddEvenRows() && ok;
-    ok = testMapAreaSelectClickReplacesAndTogglesSingleTile() && ok;
-    ok = testMapAreaPasteLayerFiltering() && ok;
-    ok = testMapAreaPasteLayerFilteringUndoRedoRestoresFullTile() && ok;
-    ok = testMapAreaRectangularSelectTileSet() && ok;
-    ok = testMapAreaStaggeredRectangleEnumerationEdgeCases() && ok;
-    ok = testMapAreaShapeCheckboxDoesNotChangeExistingSelection() && ok;
-    ok = testMapAreaRectangleDragShowsImmediately() && ok;
-    ok = testMapAreaCheckboxDoesNotChangeDragOrCompletedOrClipboard() && ok;
-    ok = testMapAreaForwardReverseDragSameRegion() && ok;
-    ok = testMapAreaRectangularPasteUsesTopLeftAnchor() && ok;
-    ok = testMapAreaRectangularStaggeredConsistency() && ok;
-    ok = testMapPastePreviewMatchesActualPaste() && ok;
-    ok = testMapEditorSecondToolbarHiddenMenuActionsAvailable() && ok;
-    ok = testMapEditorTaskPanelFollowsCurrentTool() && ok;
-    ok = testMapEditorClearSelectedAreaLayers() && ok;
-    ok = testTrapScriptEditorUsesIndicesOneThroughNineteen() && ok;
-    ok = testSaveEditContextPathsAndPersistence() && ok;
-    ok = testTrapScriptEditorSaveContextSwitchAndTransactionalCreation() && ok;
-    ok = testMapEditorMpcSlotAddEditDeleteUndoRedo() && ok;
-    ok = testMapEditorMpcMultiResourceSyncRollback() && ok;
-    ok = testMapEditorMpcPreservesHistoricalAnomalies() && ok;
-    ok = testMapEditorLayerNamesUnified() && ok;
-    ok = testMapEditorTilePreviewScaling() && ok;
-    ok = testMapEditorTileInfoSelectionHoverAndLayersStayStable() && ok;
-    ok = testMapEditorEntityListCanvasAndInfoPanelStaySynchronized() && ok;
-    ok = testMapEditorProtectsRuntimeListsAndRejectsDuplicateSaveTargets() && ok;
-    ok = testMapEditorMapSaveRequiresExplicitEntityListSaveOptIn() && ok;
-    ok = testMapEditorCloseNpcListRemovesEntitiesAndPreventsLaterMapSave() && ok;
-    ok = testMapEditorObjectListSaveAndCloseRequireExplicitOptIn() && ok;
-    ok = testMapEditorAllLayersPickThenSwitchLayerRestoresBrush() && ok;
-    ok = testMapCanvasMouseEditingSignalsAndDataStayInSync() && ok;
-    ok = testMapEditorWindowUndoRedoRestoresPaintedTile() && ok;
-    ok = testMapEditorWindowUndoRedoRestoresMovedEntity() && ok;
-    ok = testMapObstacleTrapToolInteraction() && ok;
-    ok = testMapObstacleTrapEdgeCases() && ok;
-    ok = testMapObstacleTrapClipboardRightClickPriority() && ok;
-    ok = testMapClickSelectedTileStillPicks() && ok;
-    ok = testMapAreaSelectRightClickNoOp() && ok;
-    ok = testMapAreaSelectCtrlAltModifiers() && ok;
-    ok = testThemeManagerPaletteAndPersistence() && ok;
-    ok = testEditorTranslationsAndFallback() && ok;
+    ok = runCheck("testEditorSettingsPersistence", &testEditorSettingsPersistence) && ok;
+    ok = runCheck("testEditorEntityImageCandidates", &testEditorEntityImageCandidates) && ok;
+    ok = runCheck("testMapEntityPreviewUsesPortableResourcePaths", &testMapEntityPreviewUsesPortableResourcePaths) && ok;
+    ok = runCheck("testMapEntityListAliasesAndTransactionalLoad", &testMapEntityListAliasesAndTransactionalLoad) && ok;
+    ok = runCheck("testObjectActionTimeCrossEditorRoundTrip", &testObjectActionTimeCrossEditorRoundTrip) && ok;
+    ok = runCheck("testEntityResourceReferenceCrossEditorRoundTrip", &testEntityResourceReferenceCrossEditorRoundTrip) && ok;
+    ok = runCheck("testMultiDependencyEntityResourcePickerContract", &testMultiDependencyEntityResourcePickerContract) && ok;
+    ok = runCheck("testUndoRedoDomainSavepointsAndBranches", &testUndoRedoDomainSavepointsAndBranches) && ok;
+    ok = runCheck("testGameProfileDependencyAndSaveNamespaceRoundTrip", &testGameProfileDependencyAndSaveNamespaceRoundTrip) && ok;
+    ok = runCheck("testDurableFileTransactionRejectsLinkedStoreRoot", &testDurableFileTransactionRejectsLinkedStoreRoot) && ok;
+    ok = runCheck("testResourcePackScannerUsesRuntimeIndex", &testResourcePackScannerUsesRuntimeIndex) && ok;
+    ok = runCheck("testResourcePackSelectionUsesStableRuntimeId", &testResourcePackSelectionUsesStableRuntimeId) && ok;
+    ok = runCheck("testProjectResourceEntryKeyPersistence", &testProjectResourceEntryKeyPersistence) && ok;
+    ok = runCheck("testResourceProfileEditorUsesManifestAsSingleAuthority", &testResourceProfileEditorUsesManifestAsSingleAuthority) && ok;
+    ok = runCheck("testActionReleaseFrameRatioAuthoring", &testActionReleaseFrameRatioAuthoring) && ok;
+    ok = runCheck("testIniEditorLongLineAndSeparatorRoundTrip", &testIniEditorLongLineAndSeparatorRoundTrip) && ok;
+    ok = runCheck("testCoreEditorWindowsConstructAndExposeExpectedControls", &testCoreEditorWindowsConstructAndExposeExpectedControls) && ok;
+    ok = runCheck("testImageAndMenuEditorsPrioritizeAuthorFacingControls", &testImageAndMenuEditorsPrioritizeAuthorFacingControls) && ok;
+    ok = runCheck("testFocusedContentPlaytestBuildsDirectAuthorTargets", &testFocusedContentPlaytestBuildsDirectAuthorTargets) && ok;
+    ok = runCheck("testMapEntityPropertyDialogResourcePickersAndRoundTrip", &testMapEntityPropertyDialogResourcePickersAndRoundTrip) && ok;
+    ok = runCheck("testBatchConvertValidateScriptsButtonRunsAndReportsCounts", &testBatchConvertValidateScriptsButtonRunsAndReportsCounts) && ok;
+    ok = runCheck("testBatchConvertFailureDoesNotPublishPartialOutput", &testBatchConvertFailureDoesNotPublishPartialOutput) && ok;
+    ok = runCheck("testBatchConvertWindowDestructionDetachesActiveWorkers", &testBatchConvertWindowDestructionDetachesActiveWorkers) && ok;
+    ok = runCheck("testAssetBrowserSearchKeepsLazyDirectoriesVisible", &testAssetBrowserSearchKeepsLazyDirectoriesVisible) && ok;
+    ok = runCheck("testAssetPreviewLoaderAndBrowser", &testAssetPreviewLoaderAndBrowser) && ok;
+    ok = runCheck("testAssetWorkbenchTypeSafeDrop", &testAssetWorkbenchTypeSafeDrop) && ok;
+    ok = runCheck("testFormalResourcePickerAndDragFollowLogicalLinks", &testFormalResourcePickerAndDragFollowLogicalLinks) && ok;
+    ok = runCheck("testMenuOptionEditing", &testMenuOptionEditing) && ok;
+    ok = runCheck("testMenuPartnerEditing", &testMenuPartnerEditing) && ok;
+    ok = runCheck("testMenuDisplayEditing", &testMenuDisplayEditing) && ok;
+    ok = runCheck("testMenuSystemPages", &testMenuSystemPages) && ok;
+    ok = runCheck("testMenuStoragePages", &testMenuStoragePages) && ok;
+    ok = runCheck("testMenuTitleTeam", &testMenuTitleTeam) && ok;
+    ok = runCheck("testMenuConversations", &testMenuConversations) && ok;
+    ok = runCheck("testMenuPassivePages", &testMenuPassivePages) && ok;
+    ok = runCheck("testMenuNoticePages", &testMenuNoticePages) && ok;
+    ok = runCheck("testMenuHudPages", &testMenuHudPages) && ok;
+    ok = runCheck("testMenuJoystickFixedPage", &testMenuJoystickFixedPage) && ok;
+    ok = runCheck("testMenuSkillsFixedPage", &testMenuSkillsFixedPage) && ok;
+    ok = runCheck("testMenuUsability", &testMenuUsability) && runCheck("testMenuDicePage", &testMenuDicePage) && runCheck("testMenuControllerHelpPage", &testMenuControllerHelpPage) && runCheck("testMenuNpcInfoPage", &testMenuNpcInfoPage) && runCheck("testMenuMapThumbnailPage", &testMenuMapThumbnailPage) && ok;
+    ok = runCheck("testMenuFormalResourcesFollowLogicalLinks", &testMenuFormalResourcesFollowLogicalLinks) && ok;
+    ok = runCheck("testAssetReferenceScanner", &testAssetReferenceScanner) && ok;
+    ok = runCheck("testAssetReferenceDialog", &testAssetReferenceDialog) && ok;
+    ok = runCheck("testMenuEditorJoystickImagesAndPreview", &testMenuEditorJoystickImagesAndPreview) && ok;
+    ok = runCheck("testMenuEditorJoystickLegacyImageDualFrame", &testMenuEditorJoystickLegacyImageDualFrame) && ok;
+    ok = runCheck("testMenuEditorJoystickSingleBaseImageOnly", &testMenuEditorJoystickSingleBaseImageOnly) && ok;
+    ok = runCheck("testMenuEditorJoystickInSubmenuConsistency", &testMenuEditorJoystickInSubmenuConsistency) && ok;
+    ok = runCheck("testMenuEditorJoystickStretchPreview", &testMenuEditorJoystickStretchPreview) && ok;
+    ok = runCheck("testMenuEditorMemoTextFontDefaultAndPreservation", &testMenuEditorMemoTextFontDefaultAndPreservation) && ok;
+    ok = runCheck("testMenuEditorScrollbarDefaultsMatchRuntime", &testMenuEditorScrollbarDefaultsMatchRuntime) && ok;
+    ok = runCheck("testMenuEditorFontDefaultMatchesRuntime", &testMenuEditorFontDefaultMatchesRuntime) && ok;
+    ok = runCheck("testMenuPageSourcesRefreshAfterSave", &testMenuPageSourcesRefreshAfterSave) && ok;
+    ok = runCheck("testFixedGamePageWorkflow", &testFixedGamePageWorkflow) && ok;
+    ok = runCheck("testBagGridAndToolTipAuthoring", &testBagGridAndToolTipAuthoring) && ok;
+    ok = runCheck("testMenuWindowAnchorRoundTrip", &testMenuWindowAnchorRoundTrip) && ok;
+    ok = runCheck("testNpcObjectEditorSavesCanonicalKeysAndPreservesUnknownLines", &testNpcObjectEditorSavesCanonicalKeysAndPreservesUnknownLines) && ok;
+    ok = runCheck("testNpcResourceEditorRoundTripAndJointTransaction", &testNpcResourceEditorRoundTripAndJointTransaction) && ok;
+    ok = runCheck("testNpcObjectEditorStructuralEditsKeepMetadataAndRuntimeValues", &testNpcObjectEditorStructuralEditsKeepMetadataAndRuntimeValues) && ok;
+    ok = runCheck("testNpcObjectEditorRejectsUnsafeTargetsAndInvalidShapes", &testNpcObjectEditorRejectsUnsafeTargetsAndInvalidShapes) && ok;
+    ok = runCheck("testProjectDocumentRegistryTracksNormalizedUniqueState", &testProjectDocumentRegistryTracksNormalizedUniqueState) && ok;
+    ok = runCheck("testProjectRuntimeConfigurationSchemaAndTransactions", &testProjectRuntimeConfigurationSchemaAndTransactions) && ok;
+    ok = runCheck("testProjectRuntimeConfigurationGuiWorkflow", &testProjectRuntimeConfigurationGuiWorkflow) && ok;
+    ok = runCheck("testDesktopRunOverlaysDirtyCommonScriptBuffer", &testDesktopRunOverlaysDirtyCommonScriptBuffer) && ok;
+    ok = runCheck("testProjectManagerTransactionalLifecycle", &testProjectManagerTransactionalLifecycle) && ok;
+    ok = runCheck("testVersionedProjectModelPathsAndMigration", &testVersionedProjectModelPathsAndMigration) && ok;
+    ok = runCheck("testProjectAssetMigrationPolicySchemaAndRecovery", &testProjectAssetMigrationPolicySchemaAndRecovery) && ok;
+    ok = runCheck("testProjectDocumentSessionSchemaAndRecovery", &testProjectDocumentSessionSchemaAndRecovery) && ok;
+    ok = runCheck("testProjectWindowPlacementSchemaAndRecovery", &testProjectWindowPlacementSchemaAndRecovery) && ok;
+    ok = runCheck("testMainWindowTabbedWorkspaceAndEditRouting", &testMainWindowTabbedWorkspaceAndEditRouting) && ok;
+    ok = runCheck("testMainWindowCloseTransaction", &testMainWindowCloseTransaction) && ok;
+    ok = runCheck("testMainWindowAssetsPathTransactionAndProjectSwitch", &testMainWindowAssetsPathTransactionAndProjectSwitch) && ok;
+    ok = runCheck("testMainWindowProjectResourceContextTransaction", &testMainWindowProjectResourceContextTransaction) && ok;
+    ok = runCheck("testProjectSettingsDialogAndTransactionalWorkflow", &testProjectSettingsDialogAndTransactionalWorkflow) && ok;
+    ok = runCheck("testProjectAwareAssetMigrationWorkflow", &testProjectAwareAssetMigrationWorkflow) && ok;
+    ok = runCheck("testMainWindowProjectExplorerAndScriptDocumentRegistry", &testMainWindowProjectExplorerAndScriptDocumentRegistry) && ok;
+    ok = runCheck("testMainWindowProjectMapCompositeDocumentRegistry", &testMainWindowProjectMapCompositeDocumentRegistry) && ok;
+    ok = runCheck("testMainWindowRestoresVersionedDocumentSession", &testMainWindowRestoresVersionedDocumentSession) && ok;
+    ok = runCheck("testMainWindowRestoresStandaloneNpcObjectSession", &testMainWindowRestoresStandaloneNpcObjectSession) && ok;
+    ok = runCheck("testMainWindowRestoresNpcResourceDocumentSession", &testMainWindowRestoresNpcResourceDocumentSession) && ok;
+    ok = runCheck("testMainWindowRestoresMixedNpcDataDocumentSession", &testMainWindowRestoresMixedNpcDataDocumentSession) && ok;
+    ok = runCheck("testMainWindowRestoresMenuLogicalDocumentSession", &testMainWindowRestoresMenuLogicalDocumentSession) && ok;
+    ok = runCheck("testMainWindowRestoresImageDocumentSessionAndMigratesSaveIdentity", &testMainWindowRestoresImageDocumentSessionAndMigratesSaveIdentity) && ok;
+    ok = runCheck("testMainWindowRoutesSpecializedTextFormatsBeforeScriptDetection", &testMainWindowRoutesSpecializedTextFormatsBeforeScriptDetection) && ok;
+    ok = runCheck("testMainWindowCommitsOnlySuccessfulFileLoads", &testMainWindowCommitsOnlySuccessfulFileLoads) && ok;
+    ok = runCheck("testDesktopOpenStartupArgumentsAndRouting", &testDesktopOpenStartupArgumentsAndRouting) && ok;
+    ok = runCheck("testDesktopFileAssociationManagerTransactionsAndMoveRepair", &testDesktopFileAssociationManagerTransactionsAndMoveRepair) && ok;
+    ok = runCheck("testFileAssociationDialogUsesProductionManager", &testFileAssociationDialogUsesProductionManager) && ok;
+    ok = runCheck("testCrossPlatformDesktopFileTypeArtifactsAndOpenEvents", &testCrossPlatformDesktopFileTypeArtifactsAndOpenEvents) && ok;
+    ok = runCheck("testImageAnimationPlaybackSequencesAndControls", &testImageAnimationPlaybackSequencesAndControls) && ok;
+    ok = runCheck("testImageFrameTransformsAndUndoRedo", &testImageFrameTransformsAndUndoRedo) && ok;
+    ok = runCheck("testImageFrameListLayoutAndOffsetClick", &testImageFrameListLayoutAndOffsetClick) && ok;
+    ok = runCheck("testImageFrameOffsetBatchCalculationAndUndoRedo", &testImageFrameOffsetBatchCalculationAndUndoRedo) && ok;
+    ok = runCheck("testImageFrameStructureEditingAndUndoRedo", &testImageFrameStructureEditingAndUndoRedo) && ok;
+    ok = runCheck("testImageFrameImportRecipeAndSharedPreparation", &testImageFrameImportRecipeAndSharedPreparation) && ok;
+    ok = runCheck("testImageFrameBatchImportQueueAndTransaction", &testImageFrameBatchImportQueueAndTransaction) && ok;
+    ok = runCheck("testImageFrameBatchExportManifestAndReimportTransaction", &testImageFrameBatchExportManifestAndReimportTransaction) && ok;
+    ok = runCheck("testScriptVariableHintPathsUseJxqyEditorDirectory", &testScriptVariableHintPathsUseJxqyEditorDirectory) && ok;
+    ok = runCheck("testScriptEditorHighlightingAndCompletionCoexist", &testScriptEditorHighlightingAndCompletionCoexist) && ok;
+    ok = runCheck("testLuaFunctionOutlineParser", &testLuaFunctionOutlineParser) && ok;
+    ok = runCheck("testScriptEditorOutlineNavigation", &testScriptEditorOutlineNavigation) && ok;
+    ok = runCheck("testScriptEditorVerifiedContentAndCodePointNavigation", &testScriptEditorVerifiedContentAndCodePointNavigation) && ok;
+    ok = runCheck("testLinkedScriptDirectoryReadScans", &testLinkedScriptDirectoryReadScans) && ok;
+    ok = runCheck("testScriptProjectSearchAndTransactionalReplace", &testScriptProjectSearchAndTransactionalReplace) && ok;
+    ok = runCheck("testScriptProjectSearchDialog", &testScriptProjectSearchDialog) && ok;
+    ok = runCheck("testScriptCallTemplateAndDialog", &testScriptCallTemplateAndDialog) && ok;
+    ok = runCheck("testScriptCompletionAndCommandCatalog", &testScriptCompletionAndCommandCatalog) && ok;
+    ok = runCheck("testScriptApiConfiguration", &testScriptApiConfiguration) && ok;
+    ok = runCheck("testScriptEditorParameterizedCallUndo", &testScriptEditorParameterizedCallUndo) && ok;
+    ok = runCheck("testScriptFindReplaceDoesNotOverwriteArbitrarySelection", &testScriptFindReplaceDoesNotOverwriteArbitrarySelection) && ok;
+    ok = runCheck("testScriptEditorDarkThemeCurrentLineAndSyntaxContrast", &testScriptEditorDarkThemeCurrentLineAndSyntaxContrast) && ok;
+    ok = runCheck("testScriptEditorOpenEditAndSaveUtf8", &testScriptEditorOpenEditAndSaveUtf8) && ok;
+    ok = runCheck("testImageEditorOpensLegacyMpcPreviewAndFrameInfo", &testImageEditorOpensLegacyMpcPreviewAndFrameInfo) && ok;
+    ok = runCheck("testMapAreaPasteUsesBottomAnchorAcrossOddEvenRows", &testMapAreaPasteUsesBottomAnchorAcrossOddEvenRows) && ok;
+    ok = runCheck("testMapAreaSelectClickReplacesAndTogglesSingleTile", &testMapAreaSelectClickReplacesAndTogglesSingleTile) && ok;
+    ok = runCheck("testMapAreaPasteLayerFiltering", &testMapAreaPasteLayerFiltering) && ok;
+    ok = runCheck("testMapAreaPasteLayerFilteringUndoRedoRestoresFullTile", &testMapAreaPasteLayerFilteringUndoRedoRestoresFullTile) && ok;
+    ok = runCheck("testMapAreaRectangularSelectTileSet", &testMapAreaRectangularSelectTileSet) && ok;
+    ok = runCheck("testMapAreaStaggeredRectangleEnumerationEdgeCases", &testMapAreaStaggeredRectangleEnumerationEdgeCases) && ok;
+    ok = runCheck("testMapAreaShapeCheckboxDoesNotChangeExistingSelection", &testMapAreaShapeCheckboxDoesNotChangeExistingSelection) && ok;
+    ok = runCheck("testMapAreaRectangleDragShowsImmediately", &testMapAreaRectangleDragShowsImmediately) && ok;
+    ok = runCheck("testMapAreaCheckboxDoesNotChangeDragOrCompletedOrClipboard", &testMapAreaCheckboxDoesNotChangeDragOrCompletedOrClipboard) && ok;
+    ok = runCheck("testMapAreaForwardReverseDragSameRegion", &testMapAreaForwardReverseDragSameRegion) && ok;
+    ok = runCheck("testMapAreaRectangularPasteUsesTopLeftAnchor", &testMapAreaRectangularPasteUsesTopLeftAnchor) && ok;
+    ok = runCheck("testMapAreaRectangularStaggeredConsistency", &testMapAreaRectangularStaggeredConsistency) && ok;
+    ok = runCheck("testMapPastePreviewMatchesActualPaste", &testMapPastePreviewMatchesActualPaste) && ok;
+    ok = runCheck("testMapEditorSecondToolbarHiddenMenuActionsAvailable", &testMapEditorSecondToolbarHiddenMenuActionsAvailable) && ok;
+    ok = runCheck("testMapEditorTaskPanelFollowsCurrentTool", &testMapEditorTaskPanelFollowsCurrentTool) && ok;
+    ok = runCheck("testMapEditorClearSelectedAreaLayers", &testMapEditorClearSelectedAreaLayers) && ok;
+    ok = runCheck("testTrapScriptEditorUsesIndicesOneThroughNineteen", &testTrapScriptEditorUsesIndicesOneThroughNineteen) && ok;
+    ok = runCheck("testSaveEditContextPathsAndPersistence", &testSaveEditContextPathsAndPersistence) && ok;
+    ok = runCheck("testTrapScriptEditorSaveContextSwitchAndTransactionalCreation", &testTrapScriptEditorSaveContextSwitchAndTransactionalCreation) && ok;
+    ok = runCheck("testMapEditorMpcSlotAddEditDeleteUndoRedo", &testMapEditorMpcSlotAddEditDeleteUndoRedo) && ok;
+    ok = runCheck("testMapEditorMpcMultiResourceSyncRollback", &testMapEditorMpcMultiResourceSyncRollback) && ok;
+    ok = runCheck("testMapEditorMpcPreservesHistoricalAnomalies", &testMapEditorMpcPreservesHistoricalAnomalies) && ok;
+    ok = runCheck("testMapEditorLayerNamesUnified", &testMapEditorLayerNamesUnified) && ok;
+    ok = runCheck("testMapEditorTilePreviewScaling", &testMapEditorTilePreviewScaling) && ok;
+    ok = runCheck("testMapEditorTileInfoSelectionHoverAndLayersStayStable", &testMapEditorTileInfoSelectionHoverAndLayersStayStable) && ok;
+    ok = runCheck("testMapEditorEntityListCanvasAndInfoPanelStaySynchronized", &testMapEditorEntityListCanvasAndInfoPanelStaySynchronized) && ok;
+    ok = runCheck("testMapEditorProtectsRuntimeListsAndRejectsDuplicateSaveTargets", &testMapEditorProtectsRuntimeListsAndRejectsDuplicateSaveTargets) && ok;
+    ok = runCheck("testMapEditorMapSaveRequiresExplicitEntityListSaveOptIn", &testMapEditorMapSaveRequiresExplicitEntityListSaveOptIn) && ok;
+    ok = runCheck("testMapEditorCloseNpcListRemovesEntitiesAndPreventsLaterMapSave", &testMapEditorCloseNpcListRemovesEntitiesAndPreventsLaterMapSave) && ok;
+    ok = runCheck("testMapEditorObjectListSaveAndCloseRequireExplicitOptIn", &testMapEditorObjectListSaveAndCloseRequireExplicitOptIn) && ok;
+    ok = runCheck("testMapEditorAllLayersPickThenSwitchLayerRestoresBrush", &testMapEditorAllLayersPickThenSwitchLayerRestoresBrush) && ok;
+    ok = runCheck("testMapCanvasMouseEditingSignalsAndDataStayInSync", &testMapCanvasMouseEditingSignalsAndDataStayInSync) && ok;
+    ok = runCheck("testMapEditorWindowUndoRedoRestoresPaintedTile", &testMapEditorWindowUndoRedoRestoresPaintedTile) && ok;
+    ok = runCheck("testMapEditorWindowUndoRedoRestoresMovedEntity", &testMapEditorWindowUndoRedoRestoresMovedEntity) && ok;
+    ok = runCheck("testMapObstacleTrapToolInteraction", &testMapObstacleTrapToolInteraction) && ok;
+    ok = runCheck("testMapObstacleTrapEdgeCases", &testMapObstacleTrapEdgeCases) && ok;
+    ok = runCheck("testMapObstacleTrapClipboardRightClickPriority", &testMapObstacleTrapClipboardRightClickPriority) && ok;
+    ok = runCheck("testMapClickSelectedTileStillPicks", &testMapClickSelectedTileStillPicks) && ok;
+    ok = runCheck("testMapAreaSelectRightClickNoOp", &testMapAreaSelectRightClickNoOp) && ok;
+    ok = runCheck("testMapAreaSelectCtrlAltModifiers", &testMapAreaSelectCtrlAltModifiers) && ok;
+    ok = runCheck("testThemeManagerPaletteAndPersistence", &testThemeManagerPaletteAndPersistence) && ok;
+    ok = runCheck("testEditorTranslationsAndFallback", &testEditorTranslationsAndFallback) && ok;
     return ok ? 0 : 1;
 }

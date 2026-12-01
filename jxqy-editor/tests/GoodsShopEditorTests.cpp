@@ -19,6 +19,7 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTableWidget>
+#include <QFile>
 #include <QTemporaryDir>
 #include <QUndoStack>
 
@@ -67,6 +68,104 @@ QByteArray shopFixture()
             "[Extra]\r\n"
             "Future=preserve\r\n")
             .toUtf8();
+}
+
+QByteArray contentBytes(const QString& path)
+{
+    QFile input(path);
+    return input.open(QIODevice::ReadOnly) ? input.readAll() : QByteArray();
+}
+
+bool testGoodsAuthoringLifecycle()
+{
+    QTemporaryDir directory;
+    const QString root = directory.filePath("assets");
+    if (!directory.isValid() || !QDir().mkpath(root)) return false;
+    GoodsShopEditorWindow goods;
+    goods.setAssetsBasePath(root);
+    QString error;
+    const QString original = goods.createContentFile(ContentKind::Goods, QString::fromUtf8("试作药品"), false, &error);
+    bool ok = check(!original.isEmpty() && goods.openFile(original) && !goods.hasUnsavedChanges(),
+        "create a minimum goods file from an empty catalog: " + error) ;
+    if (original.isEmpty()) return false;
+    auto* name = goods.findChild<QLineEdit*>("goodsNameEdit");
+    auto* life = goods.findChild<QSpinBox*>("goodsLifeSpin");
+    auto* save = goods.findChild<QAction*>("goodsShopSaveAction");
+    if (!name || !life || !save) return false;
+    name->setText(QString::fromUtf8("正式药品"));
+    life->findChild<QLineEdit*>()->setText("24");
+    auto* pendingUndo = goods.findChild<QAction*>("goodsShopUndoAction");
+    ok = check(pendingUndo->isEnabled(), "focused goods fields enable author undo") && ok;
+    pendingUndo->trigger();
+    ok = check(name->text() == QString::fromUtf8("试作药品") && !goods.hasUnsavedChanges(),
+        "undo focused goods fields together") && ok;
+    goods.findChild<QAction*>("goodsShopRedoAction")->trigger();
+    ok = check(goods.hasUnsavedChanges() && save->isEnabled() &&
+        goods.desktopRunDocumentSnapshot().bytes.contains("Life=24") && goods.saveFile(),
+        "focused goods text and pending integer edits enter save and playtest snapshots") && ok;
+    const QByteArray originalBytes = contentBytes(original);
+    const QString copy = goods.createContentFile(ContentKind::Goods, QString::fromUtf8("独立副本"), true, &error);
+    ok = check(!copy.isEmpty() && contentBytes(original) == originalBytes && !goods.hasUnsavedChanges() &&
+        contentBytes(copy).contains(QString::fromUtf8("Name=独立副本").toUtf8()),
+        "duplicate goods with a new display name without changing the original") && ok;
+    const QString shopPath = goods.createContentFile(ContentKind::Shop, QString::fromUtf8("测试商店"), false, &error);
+    GoodsShopEditorWindow shop;
+    shop.setAssetsBasePath(root);
+    if (shopPath.isEmpty() || !shop.openFile(shopPath)) return false;
+    auto* list = shop.findChild<QListWidget*>("goodsDocumentList");
+    auto* add = shop.findChild<QPushButton*>("shopAddSelectedGoodsButton");
+    for (int index = 0; index < list->count(); ++index)
+        if (list->item(index)->data(Qt::UserRole).toString() == original) list->setCurrentRow(index);
+    add->click();
+    ShopDocument pendingShop;
+    pendingShop.load(shop.desktopRunDocumentSnapshot().bytes);
+    ok = check(pendingShop.itemCount() == 1 && pendingShop.item(0).iniFile == QFileInfo(original).fileName() && shop.saveFile(),
+        "put a new goods into a new shop using its actual file reference") && ok;
+    const QString scriptPath = QDir(root).filePath("script/use.lua");
+    const QString filename = QFileInfo(original).fileName();
+    const QByteArray script = QString("-- keep \"%1\"\r\naddgoods(\"%1\")\r\ngetgoodsnum(\"%1\")\r\ngetgoodsnumbyname(\"%1\")\r\nshowgivegoodswin(\"%1\", 'yes.lua', 'no.lua')\r\n").arg(filename).toUtf8();
+    QDir().mkpath(QFileInfo(scriptPath).path());
+    if (!writeRawFile(scriptPath, script)) return false;
+    const auto report = goods.currentReferences();
+    ok = check(report.errors.isEmpty() && report.occurrences.size() == 3 && report.dynamicReferences.size() == 1,
+        "goods references distinguish file-based calls from comments, display-name queries and dual-meaning lookups") && ok;
+    ok = check(!goods.deleteContentFile(&error) && QFileInfo::exists(original),
+        "referenced goods are retained on delete") && ok;
+    goods.setFileMutationPreflight([](const QStringList&, QString& error)
+    {
+        error = "save the open reference document first";
+        return false;
+    });
+    ok = check(!goods.renameContentFile("renamed.ini", &error) && contentBytes(original) == originalBytes && contentBytes(scriptPath) == script,
+        "rename preflight rejection preserves all files") && ok;
+    goods.setFileMutationPreflight({});
+    ok = check(goods.renameContentFile("renamed.ini", &error) && !QFileInfo::exists(original) &&
+        contentBytes(scriptPath).contains("addgoods(\"renamed.ini\")") &&
+        contentBytes(scriptPath).contains(("-- keep \"" + filename + "\"").toUtf8()) &&
+        contentBytes(scriptPath).contains(("showgivegoodswin(\"" + filename + "\"").toUtf8()) &&
+        contentBytes(shopPath).contains("IniFile=renamed.ini"),
+        "rename goods atomically updates real references and preserves ordinary text: " + error) && ok;
+    if (!shop.openFile(shopPath)) return false;
+    GoodsShopEditorWindow disposable;
+    disposable.setAssetsBasePath(root);
+    ok = check(disposable.openFile(copy) && disposable.deleteContentFile(&error) && !QFileInfo::exists(copy),
+        "unreferenced duplicate goes to the system trash: " + error) && ok;
+    const QString copyShop = shop.createContentFile(ContentKind::Shop, "copy-shop", true, &error);
+    ShopDocument reopenedShop;
+    ok = check(!copyShop.isEmpty() && reopenedShop.openFile(copyShop) && reopenedShop.itemCount() == 1 &&
+        reopenedShop.item(0).iniFile == "renamed.ini",
+        "duplicate a shop file without changing its goods") && ok;
+    const QString shopScript = QDir(root).filePath("script/shop.lua");
+    writeRawFile(shopScript, ("buygoods(\"" + QFileInfo(shopPath).fileName() + "\")\n").toUtf8());
+    // Reload the shop after the goods rename, as MainWindow does for a clean open document.
+    if (!shop.openFile(shopPath)) return false;
+    ok = check(shop.currentReferences().occurrences.size() == 1 && !shop.deleteContentFile(&error),
+        "shop file usage is independent from its goods rows") && ok;
+    const QString renamed = goods.currentFilePath();
+    writeRawFile(renamed, contentBytes(renamed) + "; external change\r\n");
+    ok = check(!goods.renameContentFile("external-race.ini", &error) && QFileInfo::exists(renamed),
+        "external changes prevent rename rather than overwriting them") && ok;
+    return ok;
 }
 
 bool testGoodsDocument()
@@ -445,5 +544,6 @@ int main(int argc, char* argv[])
     ok = testGoodsDocument() && ok;
     ok = testShopDocument() && ok;
     ok = testGoodsShopEditorMinimumLoop() && ok;
+    ok = testGoodsAuthoringLifecycle() && ok;
     return ok ? 0 : 1;
 }

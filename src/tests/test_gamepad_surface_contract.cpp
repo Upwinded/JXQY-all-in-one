@@ -1276,6 +1276,16 @@ std::vector<std::string> makeMultipleChoiceOptions()
 	};
 }
 
+std::size_t getLaunchableResourcePackCount()
+{
+	const auto& packs = ResourceManager::instance().getDiscoveredPacks();
+	return static_cast<std::size_t>(std::count_if(packs.begin(), packs.end(),
+		[](const ResourceManager::ResourcePack& pack)
+		{
+			return pack.isLaunchable();
+		}));
+}
+
 std::vector<PhysicalTraversalSpec> makePhysicalTraversalSpecs()
 {
 	const std::vector<PhysicalButtonStep> fourDirections =
@@ -1319,35 +1329,28 @@ std::vector<PhysicalTraversalSpec> makePhysicalTraversalSpecs()
 		GameInput::InputAction::NextPanel,
 		true
 	};
-	std::vector<std::string> optionCandidates =
+	const std::vector<std::string> optionCandidates =
 	{
 		"music",
 		"sound",
 		"speed",
 		"player-alpha",
-		"dynamic-loading"
+		"dynamic-loading",
+		"more-settings",
+		"return"
 	};
-	optionCandidates.push_back("touch-controls");
-	optionCandidates.push_back("cheat-settings");
-	optionCandidates.push_back("experience-multiplier");
-	if (File::fileExist("ini\\ui\\qingyu\\theme.ini") && File::fileExist("asf\\ui\\qingyu\\panel.png"))
-	{
-		optionCandidates.push_back("ui-theme");
-	}
-	if (GameManager::getInstance()->global.feature.automaticSave) optionCandidates.push_back("automatic-save");
 
 	std::vector<PhysicalTraversalSpec> specs;
 	std::vector<std::string> resourceCandidates;
-	for (std::size_t index = 0; index < ResourceManager::instance().getDiscoveredPacks().size(); ++index)
+	const std::size_t resourceCardCount = getLaunchableResourcePackCount();
+	for (std::size_t index = 0; index < resourceCardCount; ++index)
 	{
 		resourceCandidates.push_back("resource-card-" + std::to_string(index));
 	}
 	resourceCandidates.insert(resourceCandidates.end(),
 	{
 		"resource-remove", "cheat-help", "save-management",
-#if !defined(__MOBILE__)
 		"display-settings",
-#endif
 		"check-updates", "exit",
 #if defined(__ANDROID__) || defined(JXQY_TEST_ANDROID_EXTERNAL_RESOURCE_UI)
 		"enable-external",
@@ -1370,8 +1373,8 @@ std::vector<PhysicalTraversalSpec> makePhysicalTraversalSpecs()
 		{
 			return makeResourceSelectionFixture();
 		},
-		{},
-		{},
+		"resource-description",
+		{ { { "B", SDL_GAMEPAD_BUTTON_EAST, GameInput::InputAction::Cancel }, "resource-card-0" } },
 		false
 	});
 	specs.push_back(
@@ -1379,7 +1382,7 @@ std::vector<PhysicalTraversalSpec> makePhysicalTraversalSpecs()
 		"startup.title",
 		"default",
 		"new-game",
-		{ "new-game", "load-game", "team", "exit" },
+		{ "new-game", "load-game", "team", "exit", "resource-list" },
 		fourDirections,
 		[]()
 		{
@@ -1398,7 +1401,9 @@ std::vector<PhysicalTraversalSpec> makePhysicalTraversalSpecs()
 					{ "team",
 						title->getComponentByName<Button>("teamBtn") },
 					{ "exit",
-						title->getComponentByName<Button>("exitBtn") }
+						title->getComponentByName<Button>("exitBtn") },
+					{ "resource-list",
+						title->getComponentByName<Button>("resourceListButton") }
 				}
 			};
 		}
@@ -1471,19 +1476,10 @@ std::vector<PhysicalTraversalSpec> makePhysicalTraversalSpecs()
 				{ "sound", scrollbarFocusElement(option->sound) },
 				{ "speed", scrollbarFocusElement(option->speed) },
 				{ "player-alpha", option->playerAlpha },
-				{ "dynamic-loading", option->dyLoad }
+				{ "dynamic-loading", option->dyLoad },
+				{ "more-settings", option->moreSettingsButton },
+				{ "return", option->rtnBtn }
 			};
-			candidates.push_back(
-				{ "touch-controls", option->touchControlsButton });
-			candidates.push_back(
-				{ "cheat-settings", option->cheatSettingsButton });
-			candidates.push_back(
-				{ "experience-multiplier", option->experienceMultiplierButton });
-			if (option->themeButton != nullptr)
-			{
-				candidates.push_back({ "ui-theme", option->themeButton });
-			}
-			if (option->automaticSaveButton) candidates.push_back({ "automatic-save", option->automaticSaveButton });
 			return PhysicalFocusFixture
 			{
 				option,
@@ -2068,17 +2064,15 @@ bool testLowRiskPhysicalFocusGraphs()
 		{
 			return false;
 		}
-		std::size_t expectedResourceCandidateCount = resourcePackCount + 10;
-#if defined(__MOBILE__)
-		--expectedResourceCandidateCount;
-#endif
+		const std::size_t resourceCardCount = getLaunchableResourcePackCount();
+		std::size_t expectedResourceCandidateCount = resourceCardCount + 10;
 #if defined(__ANDROID__) || defined(JXQY_TEST_ANDROID_EXTERNAL_RESOURCE_UI)
 		++expectedResourceCandidateCount;
 #endif
 		if (!checkContract(
 				resourceProbeScene != nullptr
 					&& GamepadSurfaceContractTestAccess::resourceCardCount(
-						*resourceProbeScene) == resourcePackCount
+						*resourceProbeScene) == resourceCardCount
 					&& GamepadSurfaceContractTestAccess::
 						resourceExitButtonPresent(*resourceProbeScene)
 					&& GamepadSurfaceContractTestAccess::resourceCandidateKeys(

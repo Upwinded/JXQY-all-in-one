@@ -4,9 +4,11 @@
 #include "../Game/Data/NPC.h"
 #include "../Game/GameManager/GameManager.h"
 #include "../Game/GameManager/SaveFileManager.h"
+#include "../Game/Menu/MsgBox.h"
 #include "TestTemporaryDirectory.h"
 
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -125,6 +127,102 @@ bool hasSameGoodsState(
 		}
 	}
 	return true;
+}
+
+bool testFullInventoryMessages(GameManager& game, const std::filesystem::path& root)
+{
+	{
+		std::ofstream output(root / "ini" / "goods" / "random_capacity.ini", std::ios::binary);
+		output << "[Init]\nName=Random capacity\nKind=1\nPart=head\nAttack=1>1\n";
+		if (!check(output.good(), "write random equipment capacity fixture")) return false;
+	}
+	const auto previousNamespace = File::getActiveSaveNamespace();
+	File::setPlatformStateParentForTests(root.string());
+	File::setActiveSaveNamespace("full-inventory-messages");
+	const auto previousMessageBox = game.menu->messageBox;
+	auto messages = std::make_shared<MsgBox>();
+	game.menu->messageBox = messages;
+	auto& manager = game.goodsManager;
+	const int previousListType = game.global.goodsLayout.listType;
+	const int bagIndex = manager.storeBegin();
+	const std::string fullMessage = u8"物品栏已满！！";
+	const auto resetMessage = [&]()
+	{
+		messages->currentMessage = "unchanged";
+		messages->visible = messages->showed = false;
+	};
+	const auto reportsFull = [&]()
+	{
+		return messages->currentMessage == fullMessage && messages->visible && messages->showed;
+	};
+	game.global.goodsLayout.listType = 0;
+	fillPlayerCarryDomains(manager);
+	const auto fullInventory = manager.goodsList;
+	resetMessage();
+	bool ok = check(!manager.addItem("head_a.ini", 1) && reportsFull()
+		&& hasSameGoodsState(fullInventory, manager.goodsList),
+		"a full stacking inventory reports an ordinary message and preserves its contents");
+	game.varList.ensureInitialized();
+	game.varList.setInteger("AfterFullInventory", 0);
+	const std::string script = "addgoods('head_a.ini'); assign('AfterFullInventory',1);";
+	auto scriptData = std::make_unique<char[]>(script.size());
+	std::memcpy(scriptData.get(), script.data(), script.size());
+	resetMessage();
+	ok = check(game.script.runScript(scriptData, static_cast<int>(script.size())) == LUA_OK
+		&& game.varList.getInteger("AfterFullInventory") == 1 && reportsFull()
+		&& hasSameGoodsState(fullInventory, manager.goodsList),
+		"Lua AddGoods reports a full inventory and continues with the next command") && ok;
+	resetMessage();
+	ok = check(!manager.addItem("missing-capacity.ini", 1)
+		&& messages->currentMessage == "unchanged" && !messages->visible,
+		"invalid goods are not reported as a full inventory") && ok;
+	setPlayerGoods(manager.goodsList[bagIndex], "head_a.ini", 4);
+	resetMessage();
+	ok = check(manager.addItem("head_a.ini", 2) && manager.goodsList[bagIndex].number == 6
+		&& messages->currentMessage != fullMessage,
+		"an existing stack grows without a full message even when no empty slot remains") && ok;
+	game.global.goodsLayout.listType = 1;
+	fillPlayerCarryDomains(manager);
+	resetMessage();
+	ok = check(!manager.addItem("head_a.ini", 1) && reportsFull(),
+		"a full item-per-slot inventory reports an ordinary full message") && ok;
+	manager.goodsList[bagIndex].clear();
+	const auto oneFreeSlot = manager.goodsList;
+	resetMessage();
+	ok = check(!manager.addItem("head_a.ini", 2) && reportsFull()
+		&& hasSameGoodsState(oneFreeSlot, manager.goodsList),
+		"insufficient item-per-slot capacity reports full without partially adding goods") && ok;
+	game.global.goodsLayout.listType = 0;
+	Goods randomEquipment;
+	randomEquipment.initFromIni("random_capacity.ini");
+	ok = check(randomEquipment.loadSucceeded && randomEquipment.hasRandomAttributes(),
+		"the capacity fixture takes the real random equipment branch") && ok;
+	fillPlayerCarryDomains(manager);
+	resetMessage();
+	ok = check(!manager.addItem("random_capacity.ini", 1) && reportsFull(),
+		"a full inventory reports the same message for random equipment") && ok;
+	manager.goodsList[bagIndex].clear();
+	const auto randomInventory = manager.goodsList;
+	resetMessage();
+	ok = check(!manager.addItem("random_capacity.ini", 2) && reportsFull()
+		&& hasSameGoodsState(randomInventory, manager.goodsList),
+		"insufficient random equipment capacity does not create partial inventory entries") && ok;
+	const auto generatedPath = root / "save" / "full-inventory-messages" / "game"
+		/ randomEquipment.createNonRandomInstance().sourceFileName;
+	std::error_code errorCode;
+	std::filesystem::create_directories(generatedPath, errorCode);
+	resetMessage();
+	ok = check(!errorCode && !manager.addItem("random_capacity.ini", 1)
+		&& messages->currentMessage == "unchanged" && !messages->visible
+		&& hasSameGoodsState(randomInventory, manager.goodsList),
+		"random instance write failures do not masquerade as capacity failures") && ok;
+	std::filesystem::remove(generatedPath, errorCode);
+	manager.clearItem();
+	game.global.goodsLayout.listType = previousListType;
+	game.menu->messageBox = previousMessageBox;
+	File::setActiveSaveNamespace(previousNamespace);
+	File::setPlatformStateParentForTests("");
+	return ok;
 }
 
 bool testPlayerEquipmentCounts(GameManager& game, const std::filesystem::path& root)
@@ -367,6 +465,7 @@ bool runPartnerEquipmentTransferTests()
 	setPlayerGoods(gameManager.goodsManager.goodsList[vitalityBagIndex],
 		"head_b.ini", 1);
 	auto restrictedGoods = gameManager.goodsManager.goodsList[vitalityBagIndex].goods;
+	gameManager.global.feature.equipmentSexRestriction = true;
 	for (const auto& user : std::vector<std::shared_ptr<NPC>>{gameManager.player, partner})
 	{
 		for (int actorSex : {0, 1, 2})
@@ -396,6 +495,25 @@ bool runPartnerEquipmentTransferTests()
 			&& gameManager.goodsManager.goodsList[vitalityBagIndex].number == 1
 			&& !genderMessage.empty(),
 		"a zero-sex partner rejects female equipment without consuming the source item") && ok;
+	gameManager.global.feature.equipmentSexRestriction = false;
+	restrictedGoods->userNames = { "OTHER_CHARACTER" };
+	ok = check(!gameManager.goodsManager.canEquipGoodsAt(vitalityBagIndex, 0, partner),
+		"unisex equipment still checks the allowed character") && ok;
+	restrictedGoods->userNames.clear();
+	restrictedGoods->minUserLevel = partner->level + 1;
+	ok = check(!gameManager.goodsManager.canEquipGoodsAt(vitalityBagIndex, 0, partner),
+		"unisex equipment still checks the wearer level") && ok;
+	restrictedGoods->minUserLevel = 0;
+	ok = check(!gameManager.goodsManager.canEquipGoodsAt(vitalityBagIndex, 1, partner),
+		"unisex equipment still checks the slot") && ok;
+	ok = check(gameManager.goodsManager.useItem(vitalityBagIndex)
+			&& gameManager.goodsManager.goodsList[vitalityEquipIndex].iniFile == "head_b.ini",
+		"a zero-sex player equips the same female-tagged item through inventory use") && ok;
+	ok = check(gameManager.goodsManager.exchange(vitalityEquipIndex, vitalityBagIndex)
+			&& gameManager.partnerManager.equipOnePlayerGoodsOnPartner(partner, vitalityBagIndex, 0)
+			&& partner->getEquipmentFileByPartIndex(0) == "head_b.ini"
+			&& gameManager.goodsManager.goodsList[vitalityBagIndex].number == 0,
+		"a zero-sex partner equips the same female-tagged item with the restriction disabled") && ok;
 	gameManager.goodsManager.goodsList[vitalityBagIndex].clear();
 	partner->setEquipmentFileByPartIndex(0, "vitality_head.ini");
 	ok = check(
@@ -682,5 +800,5 @@ bool runPartnerEquipmentTransferTests()
 		&& !message.empty(),
 		"invalid equipment resources are rejected before either side mutates") && ok;
 
-	return ok;
+	return testFullInventoryMessages(gameManager, root) && ok;
 }

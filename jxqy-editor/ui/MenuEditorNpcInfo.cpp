@@ -134,7 +134,7 @@ void MenuEditorWindow::updateNpcInfoPreview(QList<PreviewComponent>& components)
     previewCanvas->setMenuRect({QPoint(),viewport});previewCanvas->setBackgroundImage(QString());previewCanvas->setWindowStretch(false);
     components.clear();PreviewComponent sample;sample.editorId="menu/window";sample.name="NpcInfoPanel";sample.type="NpcInfo";
     sample.rect={QPoint(),viewport};sample.movable=sample.resizable=false;sample.fontSize=12;
-    const int state=toolTipPreviewCombo->currentIndex();sample.visible=state!=7;
+    const int state=toolTipPreviewCombo->currentIndex();sample.visible=state!=2&&state!=7;
     sample.text=state==5?QString():tr("目标名称（示例）");
     sample.rawValues={{"width",QString::number(value.width)},{"height",QString::number(value.height)},{"alignx",QString::number(value.alignX)},{"aligny",QString::number(value.alignY)},{"state",QString::number(state)}};
     components.append(sample);

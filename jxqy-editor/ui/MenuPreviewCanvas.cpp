@@ -623,8 +623,8 @@ void MenuPreviewCanvas::drawComponent(QPainter& painter, const PreviewComponent&
             const int width=component.rawValues.value("width").toInt(),height=component.rawValues.value("height").toInt();
             const QRect bar(component.rect.width()/2-width/2+component.rawValues.value("alignx").toInt(),component.rawValues.value("aligny").toInt(),width,height);
             const float current=state==3?1.0f:state==4?0.0f:0.5f,lag=state==3?1.0f:state==4?0.0f:0.75f;
-            const QColor fill=state==1?QColor(16,165,28,230):state==2?QColor(40,30,245,230):QColor(163,18,21,230);
-            const QColor trailing=state==1?QColor(140,255,120,160):state==2?QColor(140,140,255,160):QColor(255,120,140,160);
+            const QColor fill=state==1?QColor(16,165,28,230):QColor(163,18,21,230);
+            const QColor trailing=state==1?QColor(140,255,120,160):QColor(255,120,140,160);
             painter.fillRect(bar,QColor(0,0,0,180));
             painter.fillRect(QRect(bar.x()+int(width*current),bar.y(),int(width*lag)-int(width*current),height),trailing);
             painter.fillRect(QRect(bar.topLeft(),QSize(int(width*current),height)),fill);
@@ -1041,6 +1041,7 @@ void MenuPreviewCanvas::drawComponent(QPainter& painter, const PreviewComponent&
     {
         QFont font=painter.font();int size=qBound(1,component.fontSize,256);
         const bool wrap=enabled("autonextline"),shrink=enabled("autoshrink"),center=enabled("centertext");
+        const bool centerHorizontally = center || enabled("centertexthorizontally");
         const QString minimumValue=component.rawValues.value("minimumfont");
         const int minimum=shrink?qBound(1,minimumValue.isEmpty()?7:minimumValue.toInt(nullptr,0),size):size;
         std::vector<TextLayout::ColorTaggedTextLine> lines;
@@ -1061,7 +1062,7 @@ void MenuPreviewCanvas::drawComponent(QPainter& painter, const PreviewComponent&
         {
             if(wrap&&y+height>component.rect.y()+component.rect.height()) break;
             int width=0;for(const auto& run:line) width+=metrics.horizontalAdvance(QString::fromStdString(run.text));
-            int x=component.rect.x()+(center?qMax(0,(component.rect.width()-width)/2):0);
+            int x=component.rect.x()+(centerHorizontally?qMax(0,(component.rect.width()-width)/2):0);
             for(const auto& run:line)
             {
                 painter.setPen(QColor::fromRgba(run.color));const QString text=QString::fromStdString(run.text);
@@ -1079,7 +1080,9 @@ void MenuPreviewCanvas::drawComponent(QPainter& painter, const PreviewComponent&
         painter.setFont(font); painter.setPen(component.type == "CheckBox" ? (checked ? QColor(248, 232, 188) : QColor(35, 79, 67)) : QColor::fromRgba(component.color));
         const bool wrap = component.type == "MemoText" || enabled("autonextline");
         const bool center = component.type.endsWith("TextButton") || component.type == "CheckBox" || enabled("centertext");
-        const int flags = (center ? Qt::AlignCenter : Qt::AlignLeft | Qt::AlignTop) | (wrap ? Qt::TextWordWrap : Qt::TextSingleLine);
+        const auto horizontalAlignment = center || enabled("centertexthorizontally") ? Qt::AlignHCenter : Qt::AlignLeft;
+        const auto verticalAlignment = center ? Qt::AlignVCenter : Qt::AlignTop;
+        const int flags = horizontalAlignment | verticalAlignment | (wrap ? Qt::TextWordWrap : Qt::TextSingleLine);
         const QString text = component.text.isEmpty() && editingGuidesVisible && !gameWindowViewport.isValid() ? component.name : component.text;
         const QRect textRectangle = component.type == "FlatTextButton" ? component.rect.adjusted(4, 4, -4, -4)
             : component.type == "CheckBox" ? component.rect.adjusted(4, 2, -4, -2) : component.rect;

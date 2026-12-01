@@ -1,4 +1,5 @@
 #include "../Update/HttpsDownload.h"
+#include "../Update/NativeFileSystemPath.h"
 #include "TestTemporaryDirectory.h"
 
 #include <cstdlib>
@@ -108,7 +109,25 @@ void testLocalPreconditions()
 	expect(invalidExpectedSize.status ==
 		OnlineUpdate::HttpsDownloadStatus::SizeLimitExceeded,
 		"every platform rejects an expected size above the limit");
-	std::filesystem::remove_all(root, error);
+#if defined(_WIN32)
+	std::filesystem::path longDirectory = root;
+	while (longDirectory.native().size() < 300)
+	{
+		longDirectory /= "nested-0123456789abcdef";
+	}
+	std::filesystem::create_directories(OnlineUpdate::fileSystemPathForIo(longDirectory));
+	const auto longExisting = longDirectory / std::filesystem::u8path(u8"已有下载.tmp");
+	{
+		std::ofstream output(OnlineUpdate::fileSystemPathForIo(longExisting), std::ios::binary);
+		output << "keep";
+	}
+	const auto longResult = OnlineUpdate::downloadHttpsToNewFile(
+		"https://updates.example.test/resource.zip", longExisting, 1024);
+	expect(longResult.status == OnlineUpdate::HttpsDownloadStatus::DestinationAlreadyExists &&
+		std::filesystem::file_size(OnlineUpdate::fileSystemPathForIo(longExisting), error) == 4 && !error,
+		"long Unicode download paths retain the existing-file check before transport");
+#endif
+	std::filesystem::remove_all(OnlineUpdate::fileSystemPathForIo(root), error);
 }
 
 void testOptionalLiveHttps()

@@ -1,11 +1,25 @@
 #include "../Game/Data/TimeStopUpdateGate.h"
 #include "../Engine/Engine.h"
 #include "../Element/Element.h"
+#include "../GameplayAutomation/GameplayAutomationSession.h"
 
 #include <algorithm>
 #include <cstdarg>
 #include <iostream>
 #include <memory>
+
+#if defined(JXQY_ENABLE_AUTOMATION_HOOKS)
+void GameplayAutomationSession::onFrame()
+{
+}
+void GameplayAutomationSession::contextChanged()
+{
+}
+bool GameplayAutomationSession::enabled()
+{
+	return false;
+}
+#endif
 
 namespace GameLog
 {

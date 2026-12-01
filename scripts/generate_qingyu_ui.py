@@ -269,10 +269,10 @@ m.add("ImageContainer", "head2", 576, 20, 200, 160, Stretch=0, CropContent=1, Cr
 m.label("hint", "点击继续", 340, 170, 120, 22, Font=16, CenterText=1)
 m.finish()
 
-m = Menu("choose", "ChooseMenu", 600, 380, "alCenter")
-m.label("messageLabel", "", 40, 40, 520, 90, AutoNextLine=1)
+m = Menu("choose", "ChooseMenu", 600, 224, "alBottomCenter", AlignY=-96)
+m.label("messageLabel", "", 40, 28, 520, 36, AutoNextLine=1)
 for i, name in enumerate(["selectA", "selectB"]):
-    m.add("ChooseTextButton", name, 40, 154 + i * 76, 520, 62, Font=20,
+    m.add("ChooseTextButton", name, 40, 80 + i * 44, 520, 40, Font=20,
           NormalColor=INK, HoverColor="0xFF9B3F2F", PressColor="0xFF9B3F2F")
 m.finish()
 

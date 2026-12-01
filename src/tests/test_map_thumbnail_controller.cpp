@@ -11,6 +11,8 @@
 #include <iostream>
 #include <memory>
 
+bool runAuthoredMapThumbnailTests(const char* suite);
+
 namespace
 {
 bool check(bool condition, const char* message)
@@ -224,5 +226,5 @@ bool runMapThumbnailControllerTests()
 			&& gameManager.player->nextAction == nullptr,
 			"only the active map overlay owner can queue world movement") && ok;
 	}
-	return ok;
+	return runAuthoredMapThumbnailTests("controller") && ok;
 }

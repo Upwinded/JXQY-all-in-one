@@ -152,8 +152,9 @@ private:
         bool& shouldWrite);
     void updateReleaseCompatibilityLabel();
     void updateReleaseCoverPreview();
-    void updateExperiencePreview();
-    void updateActionReleaseTimingPreview();
+    void updateExperiencePreview(const GameProfile& profile, bool resolved);
+    void updateGameplayFeatureDefaults(const GameProfile& profile);
+    void updateProfilePreviews();
 
     // 获取当前选中资源包的根目录
     QString currentPackRoot() const;
@@ -259,6 +260,9 @@ private:
     QCheckBox* m_preferLocalUiCheck = nullptr;
     QCheckBox* m_ignoreRunDisabledCheck = nullptr;
     QPlainTextEdit* m_featuresEdit = nullptr;
+    QComboBox* m_equipmentSexRestrictionCombo = nullptr;
+    QComboBox* m_sharePartnerDrugEffectsCombo = nullptr;
+    QLabel* m_baseGameMedicineSharingLabel = nullptr;
 
     // [Startup]
     QListWidget* m_videosList = nullptr;

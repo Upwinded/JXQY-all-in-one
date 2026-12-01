@@ -1,6 +1,8 @@
+#include "SceneFixtureMembers.h"
 #include "../Game/Data/Effect.h"
 #include "../Game/Data/Map.h"
 #include "../Game/Data/NPCManager.h"
+#include "../Game/Data/NPCAction/NPCActionManager.h"
 #include "../Game/Data/ObjectPersistence.h"
 #include "../Game/Data/ObjectManager.h"
 #include "../Game/GameManager/GameManager.h"
@@ -128,8 +130,7 @@ public:
 		gameManager.map->data->head.height = MapHeight;
 		gameManager.map->data->tile.assign(
 			MapHeight, std::vector<MapTile>(MapWidth));
-		gameManager.map->dataMap.tile.assign(
-			MapHeight, std::vector<DataTile>(MapWidth));
+		gameManager.map->createDataMap();
 		gameManager.player->setPosition(PlayerPosition);
 		gameManager.player->direction = 0;
 		gameManager.player->canRun = true;
@@ -171,7 +172,7 @@ public:
 		npc->scriptFile = primaryScript;
 		npc->scriptFileRight = alternateScript;
 		npc->setPosition(position);
-		gameManager.npcManager->npcList.push_back(npc);
+		SceneFixtureMembers::add(*gameManager.npcManager, npc);
 		return npc;
 	}
 
@@ -195,10 +196,8 @@ public:
 		gameManager.player->cancelQueuedInteraction(false);
 		gameManager.objectManager->freeResource();
 		gameManager.npcManager->freeResource();
-		gameManager.map->dataMap.tile.assign(
-			MapHeight, std::vector<DataTile>(MapWidth));
-		gameManager.map->addNPCToDataMap(
-			gameManager.player->getPosition(), gameManager.player);
+		gameManager.map->createDataMap();
+
 	}
 
 	GameManager gameManager;
@@ -1081,7 +1080,7 @@ bool runControlledActorExecutionTests()
 	controlledActor->kind = nkBattle;
 	controlledActor->relation = nrFriendly;
 	controlledActor->setPosition({ 30, 30 });
-	gameManager.npcManager->npcList.push_back(controlledActor);
+	SceneFixtureMembers::add(*gameManager.npcManager, controlledActor);
 	auto controlEffect = std::make_shared<Effect>();
 	player.beginControlCharacter(controlledActor, controlEffect);
 	gameManager.menu->messageBox = std::make_shared<MsgBox>();
@@ -1263,6 +1262,14 @@ bool runControlledStrictCompletionTests()
 	bool ok = check(SDL_WasInit(SDL_INIT_VIDEO) == 0,
 		"controlled strict completion tests start without SDL Video");
 	constexpr Point ControlledPosition = { 30, 30 };
+	const auto advanceApproach = [](NPC& actor, Point target)
+	{
+		for (int frame = 0; frame < 600 && Map::calDistance(actor.getPosition(), target) > 1; ++frame)
+		{
+			actor.setTime(actor.getTime() + 16);
+			actor.actionManager->update(16);
+		}
+	};
 
 	{
 		WorldInteractionFixture fixture;
@@ -1283,7 +1290,7 @@ bool runControlledStrictCompletionTests()
 			&& gameManager.scriptTaskList.empty(),
 			"controlled strict Object ran before reaching interaction distance") && ok;
 
-		controlledActor->setPosition({ 35, 30 }, true);
+		advanceApproach(*controlledActor, object->position);
 		gameManager.inEvent = true;
 		WorldInteractionRuntimeTestAccess::processControlledAction(player);
 		ok = check(!WorldInteractionRuntimeTestAccess::hasControlledAction(player)
@@ -1320,7 +1327,7 @@ bool runControlledStrictCompletionTests()
 			&& gameManager.scriptTaskList.empty(),
 			"controlled strict NPC script ran before reaching talk distance") && ok;
 
-		controlledActor->setPosition({ 35, 30 }, true);
+		advanceApproach(*controlledActor, npc->getPosition());
 		gameManager.inEvent = true;
 		WorldInteractionRuntimeTestAccess::processControlledAction(player);
 		ok = check(!WorldInteractionRuntimeTestAccess::hasControlledAction(player)

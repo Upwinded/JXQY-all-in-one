@@ -43,6 +43,15 @@
 namespace
 {
 constexpr qsizetype MaximumTeamInfoBytes = 64 * 1024;
+constexpr char EquipmentSexRestrictionKey[] = "EquipmentSexRestriction";
+constexpr char SharePartnerDrugEffectsKey[] = "SharePartnerDrugEffects";
+
+enum GameplayFeatureChoice
+{
+    UseGameDefault,
+    EnableFeature,
+    DisableFeature
+};
 
 struct ActionReleaseTimingField
 {
@@ -569,12 +578,12 @@ void ResourceProfileEditorWindow::setupUi()
             [this, index](int mode)
             {
                 m_actionReleaseTimingControls[index].value->setEnabled(mode == 1);
-                updateActionReleaseTimingPreview();
+                updateProfilePreviews();
                 onFieldChanged();
             });
         connect(controls.value, &QLineEdit::textChanged, this, [this]()
         {
-            updateActionReleaseTimingPreview();
+            updateProfilePreviews();
             onFieldChanged();
         });
     }
@@ -787,6 +796,22 @@ void ResourceProfileEditorWindow::setupUi()
     m_preferLocalUiCheck = new QCheckBox(this);
     m_ignoreRunDisabledCheck = new QCheckBox(this);
     m_ignoreRunDisabledCheck->setObjectName("ignoreRunDisabledCheck");
+    auto* equipmentSexRestrictionLabel = new QLabel(this);
+    equipmentSexRestrictionLabel->setObjectName("equipmentSexRestrictionLabel");
+    m_equipmentSexRestrictionCombo = new QComboBox(this);
+    m_equipmentSexRestrictionCombo->setObjectName("equipmentSexRestrictionCombo");
+    auto* sharePartnerDrugEffectsLabel = new QLabel(this);
+    sharePartnerDrugEffectsLabel->setObjectName("sharePartnerDrugEffectsLabel");
+    auto* medicineSharingField = new QWidget(this);
+    auto* medicineSharingLayout = new QHBoxLayout(medicineSharingField);
+    medicineSharingLayout->setContentsMargins(0, 0, 0, 0);
+    m_sharePartnerDrugEffectsCombo = new QComboBox(medicineSharingField);
+    m_sharePartnerDrugEffectsCombo->setObjectName("sharePartnerDrugEffectsCombo");
+    m_baseGameMedicineSharingLabel = new QLabel(medicineSharingField);
+    m_baseGameMedicineSharingLabel->setObjectName("baseGameMedicineSharingLabel");
+    m_baseGameMedicineSharingLabel->hide();
+    medicineSharingLayout->addWidget(m_sharePartnerDrugEffectsCombo);
+    medicineSharingLayout->addWidget(m_baseGameMedicineSharingLabel);
     m_featuresEdit = new QPlainTextEdit(this);
     m_featuresEdit->setObjectName("featuresEdit");
     m_featuresEdit->setMinimumHeight(72);
@@ -794,6 +819,8 @@ void ResourceProfileEditorWindow::setupUi()
     uiLayout->addRow("Profile:", m_uiProfileEdit);
     uiLayout->addRow("", m_preferLocalUiCheck);
     uiLayout->addRow("", m_ignoreRunDisabledCheck);
+    uiLayout->addRow(equipmentSexRestrictionLabel, m_equipmentSexRestrictionCombo);
+    uiLayout->addRow(sharePartnerDrugEffectsLabel, medicineSharingField);
     auto* featuresFieldLabel = new QLabel(this);
     featuresFieldLabel->setObjectName(QStringLiteral("featuresFieldLabel"));
     uiLayout->addRow(featuresFieldLabel, m_featuresEdit);
@@ -895,7 +922,7 @@ void ResourceProfileEditorWindow::setupUi()
     connect(m_inheritTypeCheck, &QCheckBox::toggled, this, [this](bool inherited)
     {
         m_typeSpin->setEnabled(!inherited);
-        updateExperiencePreview();
+        updateProfilePreviews();
         onFieldChanged();
     });
     connect(m_useWavCheck, &QCheckBox::stateChanged, this, &ResourceProfileEditorWindow::onFieldChanged);
@@ -904,7 +931,7 @@ void ResourceProfileEditorWindow::setupUi()
         this,
         [this]()
         {
-            updateExperiencePreview();
+            updateProfilePreviews();
             onFieldChanged();
         });
     connect(m_levelUpThresholdModeCombo,
@@ -953,7 +980,7 @@ void ResourceProfileEditorWindow::setupUi()
         QOverload<int>::of(&QComboBox::currentIndexChanged),
         this, &ResourceProfileEditorWindow::onFieldChanged);
     connect(m_typeSpin, QOverload<int>::of(&QSpinBox::valueChanged),
-        this, [this]() { updateExperiencePreview(); });
+        this, [this]() { updateProfilePreviews(); });
     connect(m_levelUpMessageEdit, &QLineEdit::textChanged,
         this, &ResourceProfileEditorWindow::onFieldChanged);
     connect(m_levelUpEffectModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
@@ -1012,6 +1039,10 @@ void ResourceProfileEditorWindow::setupUi()
     connect(m_uiProfileEdit, &QLineEdit::textChanged, this, &ResourceProfileEditorWindow::onFieldChanged);
     connect(m_preferLocalUiCheck, &QCheckBox::stateChanged, this, &ResourceProfileEditorWindow::onFieldChanged);
     connect(m_ignoreRunDisabledCheck, &QCheckBox::toggled, this, &ResourceProfileEditorWindow::onFieldChanged);
+    connect(m_equipmentSexRestrictionCombo, &QComboBox::currentIndexChanged,
+        this, &ResourceProfileEditorWindow::onFieldChanged);
+    connect(m_sharePartnerDrugEffectsCombo, &QComboBox::currentIndexChanged,
+        this, &ResourceProfileEditorWindow::onFieldChanged);
     connect(m_featuresEdit, &QPlainTextEdit::textChanged, this, &ResourceProfileEditorWindow::onFieldChanged);
     connect(m_titleMenuEdit, &QLineEdit::textChanged, this, &ResourceProfileEditorWindow::onFieldChanged);
     connect(m_titleNewYearMenuEdit, &QLineEdit::textChanged, this, &ResourceProfileEditorWindow::onFieldChanged);
@@ -1147,9 +1178,15 @@ void ResourceProfileEditorWindow::retranslateUi()
     {
         const QSignalBlocker blocker(m_experienceModeCombo);
         m_experienceModeCombo->clear();
-        m_experienceModeCombo->addItem(tr("使用 Game.Type 默认值"));
-        m_experienceModeCombo->addItem(tr("读取 NPC.Exp（剑侠情缘二）"));
-        m_experienceModeCombo->addItem(tr("角色等级 × NPC 等级 + ExpBonus"));
+        m_experienceModeCombo->addItem(tr("继承内容依赖或使用游戏类型默认值"));
+        m_experienceModeCombo->addItem(tr("读取 NPC.Exp（剑侠情缘二）"),
+            static_cast<int>(DefeatedNpcExperienceMode::StoredExperience));
+        m_experienceModeCombo->addItem(tr("角色等级 × NPC 等级 + ExpBonus"),
+            static_cast<int>(DefeatedNpcExperienceMode::LevelProductWithBonus));
+        m_experienceModeCombo->addItem(tr("等级差（月影传说原版）"),
+            static_cast<int>(DefeatedNpcExperienceMode::MoonShadowLevelDifference));
+        m_experienceModeCombo->addItem(tr("等级差（新剑侠情缘原版）"),
+            static_cast<int>(DefeatedNpcExperienceMode::NewSwordLevelDifference));
         m_experienceModeCombo->setCurrentIndex(
             previousExperienceMode >= 0 ? previousExperienceMode : 0);
     }
@@ -1164,6 +1201,9 @@ void ResourceProfileEditorWindow::retranslateUi()
                 ? previousIndex
                 : 0);
     };
+    const QStringList gameplayFeatureChoices{tr("按游戏默认"), tr("开启"), tr("关闭")};
+    refillCombo(m_equipmentSexRestrictionCombo, gameplayFeatureChoices);
+    refillCombo(m_sharePartnerDrugEffectsCombo, gameplayFeatureChoices);
     const QStringList releaseTimingLabels =
     {
         tr("普通攻击释放:"), tr("特殊攻击释放:"), tr("施法释放:")
@@ -1254,6 +1294,9 @@ void ResourceProfileEditorWindow::retranslateUi()
     m_preferLocalUiCheck->setText(tr("当前资源包 UI 优先（允许局部覆盖）"));
     m_ignoreRunDisabledCheck->setText(tr("忽略禁止跑步"));
     m_ignoreRunDisabledCheck->setToolTip(tr("开启后忽略存档和脚本的禁跑限制；仍检查体力和角色状态。"));
+    findChild<QLabel*>("equipmentSexRestrictionLabel")->setText(tr("装备性别限制"));
+    findChild<QLabel*>("sharePartnerDrugEffectsLabel")->setText(tr("伙伴用药共享"));
+    m_baseGameMedicineSharingLabel->setText(tr("原版固定开启"));
     m_featuresEdit->setPlaceholderText(tr(
         "每行一项，例如 RageSystem=1；"
         "缺省玩法键使用通用默认值，布局键由 UI.Profile 成套决定；"
@@ -1298,8 +1341,7 @@ void ResourceProfileEditorWindow::retranslateUi()
     updateProjectResourceContextUi();
     updateReleaseCompatibilityLabel();
     updateReleaseCoverPreview();
-    updateExperiencePreview();
-    updateActionReleaseTimingPreview();
+    updateProfilePreviews();
 }
 
 void ResourceProfileEditorWindow::setProjectResourceContext(
@@ -1592,13 +1634,8 @@ void ResourceProfileEditorWindow::loadProfileToUi(const GameProfile& profile)
     m_inheritTypeCheck->setChecked(!profile.typeDefined);
     m_typeSpin->setEnabled(profile.typeDefined);
     m_useWavCheck->setChecked(profile.useWav);
-    m_experienceModeCombo->setCurrentIndex(
-        !profile.defeatedNpcExperienceModeDefined
-            ? 0
-            : (profile.defeatedNpcExperienceMode ==
-                       DefeatedNpcExperienceMode::StoredExperience
-                   ? 1
-                   : 2));
+    m_experienceModeCombo->setCurrentIndex(profile.defeatedNpcExperienceModeDefined
+        ? m_experienceModeCombo->findData(static_cast<int>(profile.defeatedNpcExperienceMode)) : 0);
     m_levelUpThresholdModeCombo->setCurrentIndex(
         !profile.levelUpThresholdModeDefined
             ? 0
@@ -1713,12 +1750,26 @@ void ResourceProfileEditorWindow::loadProfileToUi(const GameProfile& profile)
     m_uiProfileEdit->setText(profile.uiProfile);
     m_preferLocalUiCheck->setChecked(profile.preferLocalUi);
     m_ignoreRunDisabledCheck->setChecked(false);
+    m_equipmentSexRestrictionCombo->setCurrentIndex(UseGameDefault);
+    m_sharePartnerDrugEffectsCombo->setCurrentIndex(UseGameDefault);
     QStringList featureLines;
     for (auto feature = profile.features.cbegin(); feature != profile.features.cend(); ++feature)
     {
         if (feature.key().compare("IgnoreRunDisabled", Qt::CaseInsensitive) == 0)
         {
             m_ignoreRunDisabledCheck->setChecked(feature.value());
+            continue;
+        }
+        if (feature.key().compare(EquipmentSexRestrictionKey, Qt::CaseInsensitive) == 0)
+        {
+            m_equipmentSexRestrictionCombo->setCurrentIndex(
+                feature.value() ? EnableFeature : DisableFeature);
+            continue;
+        }
+        if (feature.key().compare(SharePartnerDrugEffectsKey, Qt::CaseInsensitive) == 0)
+        {
+            m_sharePartnerDrugEffectsCombo->setCurrentIndex(
+                feature.value() ? EnableFeature : DisableFeature);
             continue;
         }
         featureLines.append(feature.key() + "=" + (feature.value() ? "1" : "0"));
@@ -1743,8 +1794,7 @@ void ResourceProfileEditorWindow::loadProfileToUi(const GameProfile& profile)
     m_updatingFromCode = false;
     updateReleaseCompatibilityLabel();
     updateReleaseCoverPreview();
-    updateExperiencePreview();
-    updateActionReleaseTimingPreview();
+    updateProfilePreviews();
 }
 
 GameProfile ResourceProfileEditorWindow::collectProfileFromUi() const
@@ -1767,12 +1817,9 @@ GameProfile ResourceProfileEditorWindow::collectProfileFromUi() const
     profile.type = m_typeSpin->value();
     profile.typeDefined = !m_inheritTypeCheck->isChecked();
     profile.useWav = m_useWavCheck->isChecked();
-    profile.defeatedNpcExperienceModeDefined =
-        m_experienceModeCombo->currentIndex() > 0;
+    profile.defeatedNpcExperienceModeDefined = m_experienceModeCombo->currentData().isValid();
     profile.defeatedNpcExperienceMode =
-        m_experienceModeCombo->currentIndex() == 1
-            ? DefeatedNpcExperienceMode::StoredExperience
-            : DefeatedNpcExperienceMode::LevelProductWithBonus;
+        static_cast<DefeatedNpcExperienceMode>(m_experienceModeCombo->currentData().toInt());
     profile.levelUpThresholdModeDefined =
         m_levelUpThresholdModeCombo->currentIndex() > 0;
     profile.levelUpThresholdMode =
@@ -1896,7 +1943,10 @@ GameProfile ResourceProfileEditorWindow::collectProfileFromUi() const
         const qsizetype separator = line.indexOf('=');
         const QString featureName = (separator >= 0 ? line.left(separator) : line).trimmed();
         const QString value = separator >= 0 ? line.mid(separator + 1).trimmed().toLower() : "1";
-        if (!featureName.isEmpty() && featureName.compare("IgnoreRunDisabled", Qt::CaseInsensitive) != 0)
+        if (!featureName.isEmpty() &&
+            featureName.compare("IgnoreRunDisabled", Qt::CaseInsensitive) != 0 &&
+            featureName.compare(EquipmentSexRestrictionKey, Qt::CaseInsensitive) != 0 &&
+            featureName.compare(SharePartnerDrugEffectsKey, Qt::CaseInsensitive) != 0)
         {
             const bool enabled = value == "1" || value == "true" || value == "yes" || value == "on";
             profile.features.insert(featureName, enabled);
@@ -1905,6 +1955,16 @@ GameProfile ResourceProfileEditorWindow::collectProfileFromUi() const
 
     if (m_ignoreRunDisabledCheck->isChecked())
         profile.features.insert(QStringLiteral("IgnoreRunDisabled"), true);
+    if (m_equipmentSexRestrictionCombo->currentIndex() != UseGameDefault)
+    {
+        profile.features.insert(EquipmentSexRestrictionKey,
+            m_equipmentSexRestrictionCombo->currentIndex() == EnableFeature);
+    }
+    if (m_sharePartnerDrugEffectsCombo->currentIndex() != UseGameDefault)
+    {
+        profile.features.insert(SharePartnerDrugEffectsKey,
+            m_sharePartnerDrugEffectsCombo->currentIndex() == EnableFeature);
+    }
 
     profile.startupVideos.clear();
     for (int i = 0; i < m_videosList->count(); i++)
@@ -2615,35 +2675,19 @@ void ResourceProfileEditorWindow::updateReleaseCoverPreview()
             Qt::SmoothTransformation));
 }
 
-void ResourceProfileEditorWindow::updateExperiencePreview()
+void ResourceProfileEditorWindow::updateExperiencePreview(const GameProfile& profile, bool resolved)
 {
-    if (m_experiencePreviewLabel == nullptr ||
-        m_experienceModeCombo == nullptr)
+    if (!resolved && !profile.defeatedNpcExperienceModeDefined &&
+        (!profile.dependencyId.trimmed().isEmpty() || !profile.typeDefined))
     {
-        return;
-    }
-
-    if (m_inheritTypeCheck->isChecked() &&
-        m_experienceModeCombo->currentIndex() == 0)
-    {
-        m_experiencePreviewLabel->setText(tr(
-            "当前资源继承 Game.Type，默认经验模式由内容依赖决定；"
-            "请显式配置经验模式后再查看数值示例。"));
+        m_experiencePreviewLabel->setText(tr("无法解析有效值"));
         return;
     }
 
     ResourceManifest previewManifest;
-    previewManifest.type = m_typeSpin->value();
-    previewManifest.typeDefined = !m_inheritTypeCheck->isChecked();
-    previewManifest.defeatedNpcExperienceModeDefined =
-        m_experienceModeCombo->currentIndex() > 0;
-    previewManifest.defeatedNpcExperienceMode =
-        m_experienceModeCombo->currentIndex() == 1
-            ? DefeatedNpcExperienceMode::StoredExperience
-            : DefeatedNpcExperienceMode::LevelProductWithBonus;
-
-    // Use fixed, visible inputs so authors can immediately see whether the
-    // selected mode reads NPC.Exp or calculates the level product.
+    previewManifest.type = profile.type;
+    previewManifest.defeatedNpcExperienceModeDefined = profile.defeatedNpcExperienceModeDefined;
+    previewManifest.defeatedNpcExperienceMode = profile.defeatedNpcExperienceMode;
     const int baseExperience = calculateDefeatedNpcBaseExperience(
         previewManifest,
         4,
@@ -2658,7 +2702,27 @@ void ResourceProfileEditorWindow::updateExperiencePreview()
         .arg(baseExperience));
 }
 
-void ResourceProfileEditorWindow::updateActionReleaseTimingPreview()
+void ResourceProfileEditorWindow::updateGameplayFeatureDefaults(const GameProfile& profile)
+{
+    ResourceManifest manifest;
+    manifest.type = profile.type;
+    manifest.typeDefined = profile.typeDefined;
+    manifest.dependencyId = profile.dependencyId.toStdString();
+    manifest.resourceOnly = profile.resourceOnly;
+    const auto defaultText = [this](bool enabled)
+    {
+        return enabled ? tr("按游戏默认（开启）") : tr("按游戏默认（关闭）");
+    };
+    m_equipmentSexRestrictionCombo->setItemText(UseGameDefault,
+        profile.typeDefined ? defaultText(manifest.resolvedEquipmentSexRestriction()) : tr("按游戏默认"));
+    const bool baseGame = manifest.isBaseGame();
+    m_sharePartnerDrugEffectsCombo->setItemText(UseGameDefault,
+        defaultText(manifest.resolvedSharePartnerDrugEffects()));
+    m_sharePartnerDrugEffectsCombo->setVisible(!baseGame);
+    m_baseGameMedicineSharingLabel->setVisible(baseGame);
+}
+
+void ResourceProfileEditorWindow::updateProfilePreviews()
 {
     if (m_updatingFromCode || m_dependencyIdEdit == nullptr)
     {
@@ -2681,7 +2745,9 @@ void ResourceProfileEditorWindow::updateActionReleaseTimingPreview()
     }
     GameProfile effective;
     const bool resolved = !proposed.rootPath.isEmpty() &&
-        ResourcePackScanner::resolveActionReleaseFrameRatios(m_assetsBasePath, proposed, effective);
+        ResourcePackScanner::resolveEffectiveProfile(m_assetsBasePath, proposed, effective);
+    updateExperiencePreview(resolved ? effective : proposed, resolved);
+    updateGameplayFeatureDefaults(resolved ? effective : proposed);
     for (std::size_t index = 0; index < m_actionReleaseTimingControls.size(); ++index)
     {
         const auto& field = ActionReleaseTimingFields[index];
@@ -3663,9 +3729,10 @@ void ResourceProfileEditorWindow::onFieldChanged()
         return;
     }
     const QObject* changedField = sender();
-    if (changedField == m_dependencyIdEdit || changedField == m_idEdit)
+    if (changedField == m_dependencyIdEdit || changedField == m_idEdit ||
+        changedField == m_resourceOnlyCheck)
     {
-        updateActionReleaseTimingPreview();
+        updateProfilePreviews();
     }
     if (changedField == m_profileVersionEdit)
     {

@@ -6,10 +6,16 @@
 #include "../Game/Menu/YesNo.h"
 #include "../Game/GameManager/GameManager.h"
 #include "../Game/Data/Player.h"
+#include "../File/File.h"
 #include "HeadlessPhysicalInputTestHarness.h"
 
+#include <SDL3_image/SDL_image.h>
+#include <SDL3_ttf/SDL_ttf.h>
 #include <algorithm>
+#include <cstdlib>
 #include <array>
+#include <cstring>
+#include <filesystem>
 #include <iostream>
 #include <initializer_list>
 #include <memory>
@@ -87,6 +93,47 @@ public:
 class GambleMenuTestAccess
 {
 public:
+	static SDL_Renderer* exchangeRenderer(SDL_Renderer* renderer)
+	{
+		return Engine::renderer.exchange(renderer);
+	}
+	static void draw(Element& element) { element.drawSelf(); }
+	static bool prepareRenderedRound(GambleMenu& menu)
+	{
+		menu.prepareControllerModal();
+		menu.resetForRound(10, 0);
+		menu.visible = true;
+		menu.setRunning(true);
+		menu.configureControllerFocus();
+		return menu.resourceLayoutLoaded && menu.resourceLeaveButton != nullptr;
+	}
+	static bool revealRenderedRound(GambleMenu& menu, int npcType)
+	{
+		menu.resetForRound(80, npcType);
+		menu.increaseBet();
+		menu.roll();
+		return menu.roundResolved && menu.resourceOpenBackground != nullptr
+			&& menu.resourceOpenBackground->visible;
+	}
+
+	static std::array<std::shared_ptr<ImageContainer>, 2> roundPortraits(const GambleMenu& menu)
+	{
+		return { menu.resourcePlayerFace, menu.npcType == 0 ? menu.resourceLuFace : menu.resourceBossFace };
+	}
+
+	static std::vector<Rect> visibleControls(const GambleMenu& menu)
+	{
+		std::vector<Rect> rectangles;
+		for (const auto& child : menu.children)
+		{
+			if (child->visible && (std::dynamic_pointer_cast<Button>(child)
+				|| std::dynamic_pointer_cast<Label>(child)))
+			{
+				rectangles.push_back(child->rect);
+			}
+		}
+		return rectangles;
+	}
 	static void prepareMiniGame(GambleMenu& menu, int opponentMoney, int gameType)
 	{
 		menu.resetForMiniGameGamble(opponentMoney, gameType, "Dealer");
@@ -585,8 +632,7 @@ bool runGambleMenuPhysicalLinkTests()
 		gameManager.map->data->head.height = 48;
 		gameManager.map->data->tile.assign(
 			48, std::vector<MapTile>(48));
-		gameManager.map->dataMap.tile.assign(
-			48, std::vector<DataTile>(48));
+		gameManager.map->createDataMap();
 		auto rightInteractionTarget = std::make_shared<Object>();
 		rightInteractionTarget->objName =
 			"gamble physical RB right-interaction sentinel";
@@ -1098,8 +1144,170 @@ bool runMgMiniGameRulesTests()
 	return ok;
 }
 
+bool runAuthoredDiceLayoutTests();
+
+static bool checkGambleRevealPortraits(GambleMenu& menu, SDL_Renderer* renderer, int npcType)
+{
+	if (!check(GambleMenuTestAccess::revealRenderedRound(menu, npcType),
+		"show the stock gambling reveal artwork after a wager")) return false;
+	const auto portraits = GambleMenuTestAccess::roundPortraits(menu);
+	if (!check(portraits[0] && portraits[0]->visible && portraits[1] && portraits[1]->visible,
+		"the player and the current opponent have visible portrait resources")) return false;
+
+	Engine* engine = Engine::getInstance();
+	// Software readback can report alpha 255 for blended portrait edges.
+	// Pixels that match over black and white are independent of the background.
+	const auto drawPortraits = [&](Uint8 background)
+	{
+		engine->renderClear(background, background, background, 255);
+		for (const auto& portrait : portraits)
+		{
+			GambleMenuTestAccess::draw(*portrait);
+		}
+		return make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
+	};
+	const auto onBlack = drawPortraits(0);
+	const auto onWhite = drawPortraits(255);
+	engine->renderClear(0, 0, 0, 255);
+	GambleMenuTestAccess::draw(menu);
+	const auto revealed = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
+	if (!check(onBlack && onWhite && revealed, "read portrait and revealed gambling frames")) return false;
+
+	std::array<int, 2> opaquePixels{};
+	std::array<int, 2> coveredPixels{};
+	const int centerX = menu.rect.x + menu.rect.w / 2;
+	for (int y = 0; y < onBlack->h; ++y)
+	{
+		for (int x = 0; x < onBlack->w; ++x)
+		{
+			Uint8 expected[4]{}, overWhite[4]{}, actual[4]{};
+			SDL_ReadSurfacePixel(onBlack.get(), x, y, &expected[0], &expected[1], &expected[2], &expected[3]);
+			SDL_ReadSurfacePixel(onWhite.get(), x, y, &overWhite[0], &overWhite[1], &overWhite[2], &overWhite[3]);
+			if (std::memcmp(expected, overWhite, 3) != 0) continue;
+			SDL_ReadSurfacePixel(revealed.get(), x, y, &actual[0], &actual[1], &actual[2], &actual[3]);
+			const std::size_t side = x < centerX ? 0 : 1;
+			++opaquePixels[side];
+			if (std::memcmp(expected, actual, 3) != 0) ++coveredPixels[side];
+		}
+	}
+	std::cout << "GambleRevealPortraitPixels opponent=" << npcType
+		<< " player=" << opaquePixels[0] << " opponent=" << opaquePixels[1]
+		<< " covered=" << coveredPixels[0] << ',' << coveredPixels[1] << '\n';
+	return check(opaquePixels[0] > 0 && opaquePixels[1] > 0
+		&& coveredPixels[0] == 0 && coveredPixels[1] == 0,
+		"the revealed gambling board leaves both portraits fully in front");
+}
+
+bool runGamblePromptRenderingTests()
+{
+	VirtualGamepadTest::SDLSession session;
+	VirtualGamepadTest::VirtualGamepad gamepad("Gamble prompt rendering pad");
+	Engine* engine = Engine::getInstance();
+	auto& input = const_cast<GameInput::PhysicalInputManager&>(engine->inputActions());
+	HeadlessPhysicalInputTest::ScopedPhysicalInputManager inputScope(input);
+	const bool initializeTtf = TTF_WasInit() == 0;
+	if (!check(inputScope.isInitialized() && (!initializeTtf || TTF_Init()),
+		"initialize virtual controller and font renderer for gambling composition")) return false;
+	const auto assets = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets";
+	const auto previousRoot = File::getActiveResourceRoot();
+	int previousWidth = 0, previousHeight = 0;
+	engine->getWindowSize(previousWidth, previousHeight);
+	File::setActiveResourceRoot((assets / "xjxqy").u8string());
+	engine->setFontName((assets / "engine/font/font.ttf").u8string());
+	bool ok = true;
+	for (const Point size : { Point{640, 480}, Point{800, 600}, Point{1280, 720} })
+	{
+		engine->setWindowSize(size.x, size.y);
+		auto surface = make_shared_surface(SDL_CreateSurface(size.x, size.y, SDL_PIXELFORMAT_ARGB8888));
+		auto* renderer = surface ? SDL_CreateSoftwareRenderer(surface.get()) : nullptr;
+		if (!check(renderer != nullptr, "create gambling software renderer"))
+		{
+			ok = false;
+			break;
+		}
+		auto* previousRenderer = GambleMenuTestAccess::exchangeRenderer(renderer);
+		{
+			GameManager game;
+			game.player->money = 1000;
+			auto menu = std::make_shared<GambleMenu>();
+			game.menu->gambleMenu = menu;
+			game.menu->addChild(menu);
+			ok = check(GambleMenuTestAccess::prepareRenderedRound(*menu),
+				"load the real New Sword gambling layout and leave button") && ok;
+			{
+				HeadlessPhysicalInputTest::ScopedRunningOwner owner(menu);
+				std::uint64_t now = SDL_GetTicks();
+				HeadlessPhysicalInputTest::FrameDriver driver(input, now,
+					[engine]() { return dispatchPhysicalUIActions(engine); }, {});
+				driver.runFrame();
+				driver.tapButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+			}
+			engine->renderClear(0, 0, 0, 255);
+			GambleMenuTestAccess::draw(*menu);
+			auto withoutPrompt = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
+			HeadlessPhysicalInputTest::ScopedRunningOwner owner(menu);
+			engine->renderClear(0, 0, 0, 255);
+			GambleMenuTestAccess::draw(*menu);
+			auto withPrompt = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
+			const auto controls = GambleMenuTestAccess::visibleControls(*menu);
+			int changedPixels = 0, coveredPixels = 0, misplacedPixels = 0;
+			for (int y = 0; withoutPrompt && withPrompt && y < size.y; ++y)
+			{
+				for (int x = 0; x < size.x; ++x)
+				{
+					Uint8 before[4]{}, after[4]{};
+					SDL_ReadSurfacePixel(withoutPrompt.get(), x, y, &before[0], &before[1], &before[2], &before[3]);
+					SDL_ReadSurfacePixel(withPrompt.get(), x, y, &after[0], &after[1], &after[2], &after[3]);
+					if (std::memcmp(before, after, sizeof(before)) == 0) continue;
+					++changedPixels;
+					if (std::any_of(controls.begin(), controls.end(), [x, y](const Rect& rectangle)
+						{ return x >= rectangle.x && x < rectangle.x + rectangle.w
+							&& y >= rectangle.y && y < rectangle.y + rectangle.h; })) ++coveredPixels;
+					if (size.y == 480 ? y >= menu->rect.y + 40 : y < menu->rect.y + menu->rect.h)
+						++misplacedPixels;
+				}
+			}
+			ok = check(shouldPresentGamepadFocus(engine) && changedPixels > 100
+				&& coveredPixels == 0 && misplacedPixels == 0,
+				"gambling prompts overlay the top of the picture at 640x480 and stay below larger windows without covering controls or stake labels") && ok;
+			std::cout << "GamblePromptPixels size=" << size.x << 'x' << size.y
+				<< " prompt=" << changedPixels << " covered=" << coveredPixels
+				<< " misplaced=" << misplacedPixels << '\n';
+			if (const char* directory = std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY"))
+			{
+				const auto output = std::filesystem::u8path(directory);
+				std::filesystem::create_directories(output);
+				const auto suffix = std::to_string(size.x) + "x" + std::to_string(size.y) + ".png";
+				ok = check(withoutPrompt && withPrompt
+					&& IMG_SavePNG(withoutPrompt.get(), (output / ("gamble-without-prompt-" + suffix)).u8string().c_str())
+					&& IMG_SavePNG(withPrompt.get(), (output / ("gamble-with-prompt-" + suffix)).u8string().c_str()),
+					"save composed gambling prompt comparison") && ok;
+			}
+			for (int npcType : { 0, 1 })
+			{
+				ok = checkGambleRevealPortraits(*menu, renderer, npcType) && ok;
+			}
+			menu->setRunning(false);
+		}
+		BaseComponent().tryCleanRes();
+		GambleMenuTestAccess::exchangeRenderer(previousRenderer);
+		SDL_DestroyRenderer(renderer);
+	}
+	File::setActiveResourceRoot(previousRoot);
+	engine->setWindowSize(previousWidth, previousHeight);
+	engine->setFontName("");
+	if (initializeTtf) TTF_Quit();
+	return ok;
+}
+
 bool runGambleMenuRuntimeTests()
 {
+	if (std::getenv("JXQY_DICE_LAYOUT_TEST_ONLY"))
+    {
+        try { return runAuthoredDiceLayoutTests(); }
+        catch (const std::exception& exception)
+        { std::cerr << "FAILED: authored dice fixture: " << exception.what() << '\n'; return false; }
+    }
 	bool ok = runMgMiniGameRulesTests();
 
 	{
@@ -1573,10 +1781,11 @@ bool runGambleMenuRuntimeTests()
 	try
 	{
 		ok = runGambleMenuPhysicalLinkTests() && ok;
+		ok = runAuthoredDiceLayoutTests() && ok;
 	}
 	catch (const std::exception& exception)
 	{
-		std::cerr << "FAILED: gamble physical-link fixture: "
+		std::cerr << "FAILED: gamble runtime fixture: "
 			<< exception.what() << '\n';
 		ok = false;
 	}

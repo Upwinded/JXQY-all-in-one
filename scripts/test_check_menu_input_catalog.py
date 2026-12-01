@@ -7,6 +7,7 @@ import importlib.util
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 
@@ -27,6 +28,43 @@ def run_git(repository: Path, *arguments: str) -> None:
 
 
 class MenuInputCatalogScannerTests(unittest.TestCase):
+    def test_display_layout_directories_use_their_existing_surface_policies(self) -> None:
+        errors: list[str] = []
+        parsed = catalog.parse_catalog(errors)
+        self.assertEqual(errors, [])
+        resource_bindings = parsed[3]
+        for directory, surface in {
+            "partnerhead": "PartnerHead",
+            "titleteam": "TitleTeam",
+            "systemnotice": "SystemNotice",
+            "scriptmessages": "SystemNotice",
+        }.items():
+            with self.subTest(directory=directory):
+                self.assertEqual(resource_bindings[directory], {surface})
+
+    def test_scoped_menu_file_symbols_require_explicit_registration(self) -> None:
+        temporary_directory, repository = self.make_repository()
+        with temporary_directory:
+            source = repository / "src/Game/Menu/PartnerHeadMenu.cpp"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "loadMenuDefinition(PartnerHeadLayout::MenuFile);\n"
+                "loadMenuDefinition(UnknownLayout::MenuFile);\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            with mock.patch.object(catalog, "ROOT", repository), mock.patch.object(
+                catalog, "production_source_paths", return_value=[source]
+            ):
+                catalog.check_resources({}, errors)
+            self.assertEqual(
+                [error for error in errors if error.startswith("Unclassified dynamic")],
+                [
+                    "Unclassified dynamic loadMenuDefinition entry "
+                    "src/Game/Menu/PartnerHeadMenu.cpp:UnknownLayout::MenuFile"
+                ],
+            )
+
     def test_theme_paths_keep_the_surface_scope_and_unknown_paths(self) -> None:
         for path, expected in {
             "pack/ini/ui/state/state.menu.ini": "state",

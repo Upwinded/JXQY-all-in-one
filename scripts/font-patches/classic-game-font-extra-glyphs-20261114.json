@@ -1,0 +1,2565 @@
+{
+  "description": "Supplement original-game and MOD characters with contours from the same classic font.",
+  "input_sha256": "8dc4695b160d8015dd58bbb9c353bb1e0b964f67297a1abd7c8e7ba472a3d72c",
+  "units_per_em": 256,
+  "version_suffix": "glyph completion 20261114; spacing adjustment 20261115; additional glyphs 20261115; MOD glyphs 20261115; glyph revision 20261115; spacing refinement 20261115",
+  "glyphs": [
+    {
+      "character": "啰",
+      "glyph_name": "uni5570",
+      "horizontal_metrics_from": "啤",
+      "vertical_metrics_from": "锣",
+      "components": [
+        {
+          "source": "啤",
+          "contours": [
+            1,
+            2
+          ],
+          "translation": [
+            6,
+            0
+          ]
+        },
+        {
+          "source": "锣",
+          "contours": [
+            0,
+            3,
+            4,
+            5,
+            6
+          ],
+          "translation": [
+            -6,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "昇",
+      "glyph_name": "uni6607",
+      "horizontal_metrics_from": "升",
+      "vertical_metrics_from": "晃",
+      "components": [
+        {
+          "source": "晃",
+          "contours": [
+            0,
+            4,
+            5
+          ]
+        },
+        {
+          "source": "升",
+          "contours": [
+            0
+          ],
+          "scale": [
+            1,
+            0.625
+          ]
+        }
+      ]
+    },
+    {
+      "character": "箓",
+      "glyph_name": "uni7B93",
+      "horizontal_metrics_from": "录",
+      "vertical_metrics_from": "箫",
+      "components": [
+        {
+          "source": "箫",
+          "contours": [
+            1,
+            2,
+            9,
+            10
+          ]
+        },
+        {
+          "source": "录",
+          "contours": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "scale": [
+            1,
+            0.75
+          ]
+        }
+      ]
+    },
+    {
+      "character": "佁",
+      "glyph_name": "uni4F41",
+      "horizontal_metrics_from": "仁",
+      "vertical_metrics_from": "仁",
+      "components": [
+        {
+          "source": "仁",
+          "contours": [
+            0
+          ]
+        },
+        {
+          "source": "抬",
+          "contours": [
+            0,
+            2,
+            3,
+            4
+          ]
+        }
+      ]
+    },
+    {
+      "character": "俶",
+      "glyph_name": "uni4FF6",
+      "horizontal_metrics_from": "仁",
+      "vertical_metrics_from": "仁",
+      "components": [
+        {
+          "source": "仁",
+          "contours": [
+            0
+          ]
+        },
+        {
+          "source": "叔",
+          "contours": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "scale": [
+            0.606694560669456,
+            1.0108108108108107
+          ],
+          "translation": [
+            96.11297071129707,
+            -3.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "偲",
+      "glyph_name": "uni5072",
+      "horizontal_metrics_from": "仁",
+      "vertical_metrics_from": "仁",
+      "components": [
+        {
+          "source": "仁",
+          "contours": [
+            0
+          ]
+        },
+        {
+          "source": "腮",
+          "contours": [
+            1,
+            2,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11
+          ]
+        }
+      ]
+    },
+    {
+      "character": "叡",
+      "glyph_name": "uni53E1",
+      "horizontal_metrics_from": "仁",
+      "vertical_metrics_from": "仁",
+      "components": [
+        {
+          "source": "睿",
+          "contours": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ],
+          "scale": [
+            0.6964285714285714,
+            1.0157894736842106
+          ],
+          "translation": [
+            0.25,
+            1.0631578947368423
+          ]
+        },
+        {
+          "source": "叹",
+          "contours": [
+            0
+          ],
+          "scale": [
+            0.43529411764705883,
+            1.120253164556962
+          ],
+          "translation": [
+            142.35294117647058,
+            -16.68354430379747
+          ]
+        }
+      ]
+    },
+    {
+      "character": "喆",
+      "glyph_name": "uni5586",
+      "horizontal_metrics_from": "颉",
+      "vertical_metrics_from": "颉",
+      "components": [
+        {
+          "source": "颉",
+          "contours": [
+            1,
+            2,
+            4
+          ]
+        },
+        {
+          "source": "结",
+          "contours": [
+            0,
+            1,
+            3
+          ],
+          "scale": [
+            0.8705035971223022,
+            1.0
+          ],
+          "translation": [
+            37.46762589928058,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "囧",
+      "glyph_name": "uni56E7",
+      "horizontal_metrics_from": "囚",
+      "vertical_metrics_from": "囚",
+      "components": [
+        {
+          "source": "囚",
+          "contours": [
+            0,
+            1
+          ]
+        },
+        {
+          "source": "公",
+          "contours": [
+            1,
+            2
+          ],
+          "scale": [
+            0.5570175438596491,
+            0.9
+          ],
+          "translation": [
+            55.41666666666667,
+            19.39999999999999
+          ]
+        },
+        {
+          "source": "言",
+          "contours": [
+            0,
+            2
+          ],
+          "scale": [
+            1.0337078651685394,
+            1.3571428571428572
+          ],
+          "translation": [
+            0.20224719101122446,
+            4.071428571428571
+          ]
+        }
+      ]
+    },
+    {
+      "character": "囯",
+      "glyph_name": "uni56EF",
+      "horizontal_metrics_from": "国",
+      "vertical_metrics_from": "国",
+      "components": [
+        {
+          "source": "国",
+          "contours": [
+            0,
+            1,
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "character": "垚",
+      "glyph_name": "uni579A",
+      "horizontal_metrics_from": "圭",
+      "vertical_metrics_from": "圭",
+      "components": [
+        {
+          "source": "圭",
+          "contours": [
+            1
+          ],
+          "scale": [
+            0.6144578313253012,
+            1.0227272727272727
+          ],
+          "translation": [
+            54.80722891566265,
+            -0.11363636363635976
+          ]
+        },
+        {
+          "source": "圭",
+          "contours": [
+            1
+          ],
+          "scale": [
+            0.6927710843373494,
+            1.0113636363636365
+          ],
+          "translation": [
+            -18.403614457831324,
+            -98.05681818181819
+          ]
+        },
+        {
+          "source": "圭",
+          "contours": [
+            1
+          ],
+          "scale": [
+            0.6927710843373494,
+            1.0113636363636365
+          ],
+          "translation": [
+            103.59638554216868,
+            -98.05681818181819
+          ]
+        }
+      ]
+    },
+    {
+      "character": "姌",
+      "glyph_name": "uni59CC",
+      "horizontal_metrics_from": "如",
+      "vertical_metrics_from": "如",
+      "components": [
+        {
+          "source": "妈",
+          "contours": [
+            0,
+            3
+          ]
+        },
+        {
+          "source": "蚺",
+          "contours": [
+            0,
+            2,
+            3,
+            4,
+            5
+          ],
+          "scale": [
+            0.9183673469387755,
+            1.0
+          ],
+          "translation": [
+            25.91836734693878,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "姮",
+      "glyph_name": "uni59EE",
+      "horizontal_metrics_from": "如",
+      "vertical_metrics_from": "如",
+      "components": [
+        {
+          "source": "妈",
+          "contours": [
+            0,
+            3
+          ]
+        },
+        {
+          "source": "恒",
+          "contours": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "scale": [
+            0.7758620689655172,
+            1.0
+          ],
+          "translation": [
+            55.258620689655174,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "娢",
+      "glyph_name": "uni5A22",
+      "horizontal_metrics_from": "如",
+      "vertical_metrics_from": "如",
+      "components": [
+        {
+          "source": "妈",
+          "contours": [
+            0,
+            3
+          ]
+        },
+        {
+          "source": "晗",
+          "contours": [
+            1,
+            2,
+            3,
+            4,
+            7
+          ],
+          "scale": [
+            0.8385093167701864,
+            1.0
+          ],
+          "translation": [
+            38.69565217391305,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "婍",
+      "glyph_name": "uni5A4D",
+      "horizontal_metrics_from": "如",
+      "vertical_metrics_from": "如",
+      "components": [
+        {
+          "source": "妈",
+          "contours": [
+            0,
+            3
+          ]
+        },
+        {
+          "source": "崎",
+          "contours": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "scale": [
+            0.8385093167701864,
+            1.0
+          ],
+          "translation": [
+            42.04968944099379,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "婳",
+      "glyph_name": "uni5A73",
+      "horizontal_metrics_from": "如",
+      "vertical_metrics_from": "如",
+      "components": [
+        {
+          "source": "妈",
+          "contours": [
+            0,
+            3
+          ]
+        },
+        {
+          "source": "画",
+          "contours": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ],
+          "scale": [
+            0.5973451327433629,
+            1.1366459627329193
+          ],
+          "translation": [
+            103.65044247787611,
+            -7.546583850931677
+          ]
+        }
+      ]
+    },
+    {
+      "character": "嫚",
+      "glyph_name": "uni5ADA",
+      "horizontal_metrics_from": "如",
+      "vertical_metrics_from": "如",
+      "components": [
+        {
+          "source": "妈",
+          "contours": [
+            0,
+            3
+          ]
+        },
+        {
+          "source": "幔",
+          "contours": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ],
+          "scale": [
+            0.9440559440559441,
+            1.0
+          ],
+          "translation": [
+            9.265734265734267,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "峯",
+      "glyph_name": "uni5CEF",
+      "horizontal_metrics_from": "崇",
+      "vertical_metrics_from": "崇",
+      "components": [
+        {
+          "source": "崇",
+          "contours": [
+            1
+          ],
+          "translation": [
+            0,
+            4
+          ]
+        },
+        {
+          "source": "峰",
+          "contours": [
+            0,
+            1
+          ],
+          "scale": [
+            1.2848101265822784,
+            0.75
+          ],
+          "translation": [
+            -89.4873417721519,
+            -1.75
+          ]
+        }
+      ]
+    },
+    {
+      "character": "彧",
+      "glyph_name": "uni5F67",
+      "horizontal_metrics_from": "或",
+      "vertical_metrics_from": "或",
+      "components": [
+        {
+          "source": "弋",
+          "contours": [
+            0,
+            1
+          ],
+          "scale": [
+            1.1067961165048543,
+            1.0670391061452513
+          ],
+          "translation": [
+            -8.669902912621357,
+            -8.268156424581004
+          ]
+        },
+        {
+          "source": "或",
+          "contours": [
+            1,
+            3
+          ],
+          "scale": [
+            1.0147058823529411,
+            1.0816326530612246
+          ],
+          "translation": [
+            -8.632352941176471,
+            -11.163265306122454
+          ]
+        },
+        {
+          "source": "或",
+          "contours": [
+            2
+          ],
+          "scale": [
+            0.9886363636363636,
+            0.88
+          ],
+          "translation": [
+            -4.636363636363637,
+            1.5600000000000005
+          ]
+        },
+        {
+          "source": "彡",
+          "contours": [
+            1
+          ],
+          "scale": [
+            0.9016393442622951,
+            0.9076923076923077
+          ],
+          "translation": [
+            49.49180327868852,
+            -47.29230769230769
+          ]
+        },
+        {
+          "source": "彡",
+          "contours": [
+            2
+          ],
+          "scale": [
+            1.0442477876106195,
+            0.921875
+          ],
+          "translation": [
+            32.41592920353982,
+            -36.921875
+          ]
+        },
+        {
+          "source": "彡",
+          "contours": [
+            0
+          ],
+          "scale": [
+            0.7151162790697675,
+            0.5760869565217391
+          ],
+          "translation": [
+            89.52906976744185,
+            -5.423913043478261
+          ]
+        }
+      ]
+    },
+    {
+      "character": "怺",
+      "glyph_name": "uni603A",
+      "horizontal_metrics_from": "忆",
+      "vertical_metrics_from": "忆",
+      "components": [
+        {
+          "source": "忆",
+          "contours": [
+            0
+          ]
+        },
+        {
+          "source": "泳",
+          "contours": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "scale": [
+            0.8609625668449198,
+            1.0337078651685394
+          ],
+          "translation": [
+            33.75935828877005,
+            0.10112359550561845
+          ]
+        }
+      ]
+    },
+    {
+      "character": "旻",
+      "glyph_name": "uni65FB",
+      "horizontal_metrics_from": "雯",
+      "vertical_metrics_from": "雯",
+      "components": [
+        {
+          "source": "昊",
+          "contours": [
+            0,
+            2,
+            3
+          ]
+        },
+        {
+          "source": "雯",
+          "contours": [
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "昉",
+      "glyph_name": "uni6609",
+      "horizontal_metrics_from": "明",
+      "vertical_metrics_from": "明",
+      "components": [
+        {
+          "source": "明",
+          "contours": [
+            1,
+            4,
+            5
+          ]
+        },
+        {
+          "source": "仿",
+          "contours": [
+            0,
+            2
+          ],
+          "scale": [
+            0.7701863354037267,
+            1.0
+          ],
+          "translation": [
+            59.53416149068323,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "晞",
+      "glyph_name": "uni665E",
+      "horizontal_metrics_from": "明",
+      "vertical_metrics_from": "明",
+      "components": [
+        {
+          "source": "明",
+          "contours": [
+            1,
+            4,
+            5
+          ]
+        },
+        {
+          "source": "稀",
+          "contours": [
+            0,
+            2
+          ],
+          "scale": [
+            0.7294117647058823,
+            1.0
+          ],
+          "translation": [
+            64.45882352941177,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "棄",
+      "glyph_name": "uni68C4",
+      "horizontal_metrics_from": "弃",
+      "vertical_metrics_from": "弃",
+      "components": [
+        {
+          "source": "弃",
+          "contours": [
+            1
+          ],
+          "scale": [
+            0.9712230215827338,
+            0.6
+          ],
+          "translation": [
+            6.784172661870507,
+            85.80000000000001
+          ]
+        },
+        {
+          "source": "一",
+          "contours": [
+            0
+          ],
+          "scale": [
+            0.811965811965812,
+            0.5384615384615384
+          ],
+          "translation": [
+            26.88034188034188,
+            67.0
+          ]
+        },
+        {
+          "source": "丨",
+          "contours": [
+            0
+          ],
+          "scale": [
+            0.7222222222222222,
+            0.36065573770491804
+          ],
+          "translation": [
+            -16.944444444444443,
+            75.44262295081967
+          ]
+        },
+        {
+          "source": "丨",
+          "contours": [
+            0
+          ],
+          "scale": [
+            0.7222222222222222,
+            0.36065573770491804
+          ],
+          "translation": [
+            94.05555555555556,
+            75.44262295081967
+          ]
+        },
+        {
+          "source": "一",
+          "contours": [
+            0
+          ],
+          "scale": [
+            0.5299145299145299,
+            0.5
+          ],
+          "translation": [
+            63.7008547008547,
+            34.0
+          ]
+        },
+        {
+          "source": "柔",
+          "contours": [
+            1,
+            2,
+            3
+          ],
+          "scale": [
+            1.0044052863436124,
+            0.8658536585365854
+          ],
+          "translation": [
+            -4.092511013215859,
+            -3.402439024390244
+          ]
+        }
+      ]
+    },
+    {
+      "character": "榳",
+      "glyph_name": "uni69B3",
+      "horizontal_metrics_from": "材",
+      "vertical_metrics_from": "材",
+      "components": [
+        {
+          "source": "材",
+          "contours": [
+            1
+          ],
+          "scale": [
+            0.8942307692307693,
+            1.0
+          ],
+          "translation": [
+            1.0576923076923066,
+            0.0
+          ]
+        },
+        {
+          "source": "庭",
+          "contours": [
+            0,
+            1,
+            2
+          ],
+          "scale": [
+            0.5907172995780591,
+            0.9644670050761421
+          ],
+          "translation": [
+            105.09282700421942,
+            2.751269035532995
+          ]
+        }
+      ]
+    },
+    {
+      "character": "沄",
+      "glyph_name": "uni6C84",
+      "horizontal_metrics_from": "泳",
+      "vertical_metrics_from": "泳",
+      "components": [
+        {
+          "source": "泳",
+          "contours": [
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "source": "耘",
+          "contours": [
+            1,
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "character": "浡",
+      "glyph_name": "uni6D61",
+      "horizontal_metrics_from": "泳",
+      "vertical_metrics_from": "泳",
+      "components": [
+        {
+          "source": "泳",
+          "contours": [
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "source": "脖",
+          "contours": [
+            1,
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "character": "涆",
+      "glyph_name": "uni6D86",
+      "horizontal_metrics_from": "泳",
+      "vertical_metrics_from": "泳",
+      "components": [
+        {
+          "source": "泳",
+          "contours": [
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "source": "旰",
+          "contours": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "scale": [
+            0.6936936936936937,
+            1.021978021978022
+          ],
+          "translation": [
+            78.43243243243244,
+            7.219780219780219
+          ]
+        }
+      ]
+    },
+    {
+      "character": "淏",
+      "glyph_name": "uni6DCF",
+      "horizontal_metrics_from": "泳",
+      "vertical_metrics_from": "泳",
+      "components": [
+        {
+          "source": "泳",
+          "contours": [
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "source": "昊",
+          "contours": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "scale": [
+            0.7417840375586855,
+            0.9844559585492227
+          ],
+          "translation": [
+            70.2300469483568,
+            1.9067357512953365
+          ]
+        }
+      ]
+    },
+    {
+      "character": "淩",
+      "glyph_name": "uni6DE9",
+      "horizontal_metrics_from": "泳",
+      "vertical_metrics_from": "泳",
+      "components": [
+        {
+          "source": "泳",
+          "contours": [
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "source": "凌",
+          "contours": [
+            0,
+            1,
+            3,
+            6
+          ],
+          "scale": [
+            0.8952879581151832,
+            1.0
+          ],
+          "translation": [
+            27.86387434554974,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "渟",
+      "glyph_name": "uni6E1F",
+      "horizontal_metrics_from": "泳",
+      "vertical_metrics_from": "泳",
+      "components": [
+        {
+          "source": "泳",
+          "contours": [
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "source": "停",
+          "contours": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ]
+        }
+      ]
+    },
+    {
+      "character": "湉",
+      "glyph_name": "uni6E49",
+      "horizontal_metrics_from": "泳",
+      "vertical_metrics_from": "泳",
+      "components": [
+        {
+          "source": "泳",
+          "contours": [
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "source": "恬",
+          "contours": [
+            0,
+            1
+          ],
+          "scale": [
+            0.7198275862068966,
+            1.0
+          ],
+          "translation": [
+            72.64224137931035,
+            1.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "澋",
+      "glyph_name": "uni6F8B",
+      "horizontal_metrics_from": "泳",
+      "vertical_metrics_from": "泳",
+      "components": [
+        {
+          "source": "泳",
+          "contours": [
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "source": "憬",
+          "contours": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            8
+          ]
+        }
+      ]
+    },
+    {
+      "character": "燊",
+      "glyph_name": "uni71CA",
+      "horizontal_metrics_from": "森",
+      "vertical_metrics_from": "森",
+      "components": [
+        {
+          "source": "焱",
+          "contours": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ],
+          "scale": [
+            1.0,
+            0.6842105263157895
+          ],
+          "translation": [
+            3.0,
+            69.05263157894737
+          ]
+        },
+        {
+          "source": "柔",
+          "contours": [
+            1,
+            2,
+            3
+          ],
+          "scale": [
+            1.0,
+            0.8292682926829268
+          ],
+          "translation": [
+            -1.0,
+            -7.512195121951219
+          ]
+        }
+      ]
+    },
+    {
+      "character": "玗",
+      "glyph_name": "uni7397",
+      "horizontal_metrics_from": "珏",
+      "vertical_metrics_from": "珏",
+      "components": [
+        {
+          "source": "珏",
+          "contours": [
+            1
+          ]
+        },
+        {
+          "source": "圩",
+          "contours": [
+            0
+          ],
+          "scale": [
+            0.8766233766233766,
+            1.0
+          ],
+          "translation": [
+            33.35064935064935,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "玙",
+      "glyph_name": "uni7399",
+      "horizontal_metrics_from": "珏",
+      "vertical_metrics_from": "珏",
+      "components": [
+        {
+          "source": "珏",
+          "contours": [
+            1
+          ]
+        },
+        {
+          "source": "屿",
+          "contours": [
+            0,
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "character": "玥",
+      "glyph_name": "uni73A5",
+      "horizontal_metrics_from": "珏",
+      "vertical_metrics_from": "珏",
+      "components": [
+        {
+          "source": "珏",
+          "contours": [
+            1
+          ]
+        },
+        {
+          "source": "明",
+          "contours": [
+            0,
+            2,
+            3
+          ],
+          "scale": [
+            0.8598726114649682,
+            1.0
+          ],
+          "translation": [
+            47.78980891719745,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "珅",
+      "glyph_name": "uni73C5",
+      "horizontal_metrics_from": "珏",
+      "vertical_metrics_from": "珏",
+      "components": [
+        {
+          "source": "珏",
+          "contours": [
+            1
+          ]
+        },
+        {
+          "source": "伸",
+          "contours": [
+            0,
+            2,
+            3,
+            4,
+            5
+          ],
+          "scale": [
+            0.9782608695652174,
+            1.0
+          ],
+          "translation": [
+            20.086956521739125,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "珣",
+      "glyph_name": "uni73E3",
+      "horizontal_metrics_from": "珏",
+      "vertical_metrics_from": "珏",
+      "components": [
+        {
+          "source": "珏",
+          "contours": [
+            1
+          ]
+        },
+        {
+          "source": "询",
+          "contours": [
+            0,
+            1,
+            4,
+            5
+          ]
+        }
+      ]
+    },
+    {
+      "character": "珺",
+      "glyph_name": "uni73FA",
+      "horizontal_metrics_from": "珏",
+      "vertical_metrics_from": "珏",
+      "components": [
+        {
+          "source": "珏",
+          "contours": [
+            1
+          ]
+        },
+        {
+          "source": "裙",
+          "contours": [
+            0,
+            1,
+            3,
+            4
+          ],
+          "scale": [
+            0.84375,
+            1.0
+          ],
+          "translation": [
+            41.4375,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "琇",
+      "glyph_name": "uni7407",
+      "horizontal_metrics_from": "珏",
+      "vertical_metrics_from": "珏",
+      "components": [
+        {
+          "source": "珏",
+          "contours": [
+            1
+          ]
+        },
+        {
+          "source": "锈",
+          "contours": [
+            0,
+            1
+          ],
+          "scale": [
+            0.9642857142857143,
+            1.0
+          ],
+          "translation": [
+            17.57142857142857,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "琭",
+      "glyph_name": "uni742D",
+      "horizontal_metrics_from": "珏",
+      "vertical_metrics_from": "珏",
+      "components": [
+        {
+          "source": "珏",
+          "contours": [
+            1
+          ]
+        },
+        {
+          "source": "绿",
+          "contours": [
+            0,
+            3,
+            4,
+            5,
+            6
+          ],
+          "scale": [
+            0.8709677419354839,
+            1.0
+          ],
+          "translation": [
+            35.61290322580645,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "琲",
+      "glyph_name": "uni7432",
+      "horizontal_metrics_from": "珏",
+      "vertical_metrics_from": "珏",
+      "components": [
+        {
+          "source": "珏",
+          "contours": [
+            1
+          ]
+        },
+        {
+          "source": "排",
+          "contours": [
+            0,
+            2
+          ],
+          "scale": [
+            0.8271604938271605,
+            1.2
+          ],
+          "translation": [
+            45.51851851851852,
+            -18.6
+          ]
+        }
+      ]
+    },
+    {
+      "character": "瑄",
+      "glyph_name": "uni7444",
+      "horizontal_metrics_from": "珏",
+      "vertical_metrics_from": "珏",
+      "components": [
+        {
+          "source": "珏",
+          "contours": [
+            1
+          ]
+        },
+        {
+          "source": "渲",
+          "contours": [
+            0,
+            1,
+            2,
+            3,
+            5,
+            6
+          ],
+          "scale": [
+            0.7803468208092486,
+            1.0
+          ],
+          "translation": [
+            56.25433526011561,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "璟",
+      "glyph_name": "uni749F",
+      "horizontal_metrics_from": "珏",
+      "vertical_metrics_from": "珏",
+      "components": [
+        {
+          "source": "珏",
+          "contours": [
+            1
+          ]
+        },
+        {
+          "source": "憬",
+          "contours": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            8
+          ],
+          "scale": [
+            0.8823529411764706,
+            1.0
+          ],
+          "translation": [
+            33.705882352941174,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "璠",
+      "glyph_name": "uni74A0",
+      "horizontal_metrics_from": "珏",
+      "vertical_metrics_from": "珏",
+      "components": [
+        {
+          "source": "珏",
+          "contours": [
+            1
+          ]
+        },
+        {
+          "source": "潘",
+          "contours": [
+            0,
+            1,
+            2,
+            5,
+            6,
+            7,
+            8,
+            9
+          ],
+          "scale": [
+            0.7941176470588235,
+            1.0
+          ],
+          "translation": [
+            56.82352941176471,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "瓃",
+      "glyph_name": "uni74C3",
+      "horizontal_metrics_from": "珏",
+      "vertical_metrics_from": "珏",
+      "components": [
+        {
+          "source": "珏",
+          "contours": [
+            1
+          ],
+          "scale": [
+            0.9010989010989011,
+            1.0
+          ],
+          "translation": [
+            -1.5164835164835164,
+            0.0
+          ]
+        },
+        {
+          "source": "儡",
+          "contours": [
+            0,
+            1,
+            2,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "scale": [
+            0.8690476190476191,
+            1.1077844311377245
+          ],
+          "translation": [
+            35.21428571428571,
+            -10.754491017964071
+          ]
+        }
+      ]
+    },
+    {
+      "character": "盺",
+      "glyph_name": "uni76FA",
+      "horizontal_metrics_from": "盼",
+      "vertical_metrics_from": "盼",
+      "components": [
+        {
+          "source": "盼",
+          "contours": [
+            0,
+            3,
+            4,
+            5
+          ]
+        },
+        {
+          "source": "听",
+          "contours": [
+            0
+          ],
+          "scale": [
+            0.9151515151515152,
+            1.0
+          ],
+          "translation": [
+            34.85454545454545,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "眧",
+      "glyph_name": "uni7727",
+      "horizontal_metrics_from": "盼",
+      "vertical_metrics_from": "盼",
+      "components": [
+        {
+          "source": "盼",
+          "contours": [
+            0,
+            3,
+            4,
+            5
+          ]
+        },
+        {
+          "source": "昭",
+          "contours": [
+            1,
+            2,
+            3
+          ]
+        }
+      ]
+    },
+    {
+      "character": "祎",
+      "glyph_name": "uni794E",
+      "horizontal_metrics_from": "礼",
+      "vertical_metrics_from": "礼",
+      "components": [
+        {
+          "source": "礼",
+          "contours": [
+            0,
+            2,
+            3
+          ],
+          "scale": [
+            0.91,
+            1.0
+          ],
+          "translation": [
+            -0.6500000000000004,
+            0.0
+          ]
+        },
+        {
+          "source": "讳",
+          "contours": [
+            0
+          ],
+          "scale": [
+            0.950354609929078,
+            1.0
+          ],
+          "translation": [
+            17.113475177304963,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "筎",
+      "glyph_name": "uni7B4E",
+      "horizontal_metrics_from": "茹",
+      "vertical_metrics_from": "茹",
+      "components": [
+        {
+          "source": "箫",
+          "contours": [
+            1,
+            2,
+            9,
+            10
+          ]
+        },
+        {
+          "source": "茹",
+          "contours": [
+            0,
+            1,
+            3,
+            4
+          ]
+        }
+      ]
+    },
+    {
+      "character": "筳",
+      "glyph_name": "uni7B73",
+      "horizontal_metrics_from": "霆",
+      "vertical_metrics_from": "霆",
+      "components": [
+        {
+          "source": "箫",
+          "contours": [
+            1,
+            2,
+            9,
+            10
+          ]
+        },
+        {
+          "source": "霆",
+          "contours": [
+            0,
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "character": "綪",
+      "glyph_name": "uni7DAA",
+      "horizontal_metrics_from": "绮",
+      "vertical_metrics_from": "绮",
+      "components": [
+        {
+          "source": "幺",
+          "contours": [
+            0
+          ],
+          "scale": [
+            0.6204379562043796,
+            0.6885245901639344
+          ],
+          "translation": [
+            -22.708029197080293,
+            58.68852459016394
+          ]
+        },
+        {
+          "source": "焉",
+          "contours": [
+            1
+          ],
+          "scale": [
+            0.76,
+            1.105263157894737
+          ],
+          "translation": [
+            -20.96,
+            1.0
+          ]
+        },
+        {
+          "source": "焉",
+          "contours": [
+            2
+          ],
+          "scale": [
+            0.9411764705882353,
+            1.131578947368421
+          ],
+          "translation": [
+            -77.17647058823529,
+            -6.394736842105263
+          ]
+        },
+        {
+          "source": "焉",
+          "contours": [
+            3
+          ],
+          "scale": [
+            1.3125,
+            1.0
+          ],
+          "translation": [
+            -43.0625,
+            -2.0
+          ]
+        },
+        {
+          "source": "清",
+          "contours": [
+            0,
+            1,
+            3,
+            4
+          ],
+          "scale": [
+            0.7458563535911602,
+            1.0054347826086956
+          ],
+          "translation": [
+            66.26519337016575,
+            0.005434782608695565
+          ]
+        }
+      ]
+    },
+    {
+      "character": "翀",
+      "glyph_name": "uni7FC0",
+      "horizontal_metrics_from": "翔",
+      "vertical_metrics_from": "翔",
+      "components": [
+        {
+          "source": "羽",
+          "contours": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "scale": [
+            0.5095238095238095,
+            1.069767441860465
+          ],
+          "translation": [
+            0.28095238095238173,
+            -6.27906976744186
+          ]
+        },
+        {
+          "source": "冲",
+          "contours": [
+            0,
+            1,
+            2
+          ],
+          "scale": [
+            0.78,
+            0.9738219895287958
+          ],
+          "translation": [
+            65.7,
+            9.659685863874346
+          ]
+        }
+      ]
+    },
+    {
+      "character": "翾",
+      "glyph_name": "uni7FFE",
+      "horizontal_metrics_from": "翔",
+      "vertical_metrics_from": "翔",
+      "components": [
+        {
+          "source": "儇",
+          "contours": [
+            0,
+            1,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ],
+          "scale": [
+            0.8083832335329342,
+            1.0561797752808988
+          ],
+          "translation": [
+            -48.628742514970064,
+            -2.943820224719101
+          ]
+        },
+        {
+          "source": "翔",
+          "contours": [
+            4,
+            5,
+            6,
+            7,
+            8,
+            9
+          ],
+          "scale": [
+            0.706766917293233,
+            1.1333333333333333
+          ],
+          "translation": [
+            80.78947368421053,
+            -8.666666666666666
+          ]
+        }
+      ]
+    },
+    {
+      "character": "芃",
+      "glyph_name": "uni8283",
+      "horizontal_metrics_from": "苤",
+      "vertical_metrics_from": "苤",
+      "components": [
+        {
+          "source": "苤",
+          "contours": [
+            1
+          ]
+        },
+        {
+          "source": "凡",
+          "contours": [
+            0,
+            1
+          ],
+          "scale": [
+            0.775330396475771,
+            0.7714285714285715
+          ],
+          "translation": [
+            25.16740088105727,
+            -8.685714285714285
+          ]
+        }
+      ]
+    },
+    {
+      "character": "芓",
+      "glyph_name": "uni8293",
+      "horizontal_metrics_from": "苤",
+      "vertical_metrics_from": "苤",
+      "components": [
+        {
+          "source": "苤",
+          "contours": [
+            1
+          ]
+        },
+        {
+          "source": "字",
+          "contours": [
+            0,
+            2
+          ],
+          "scale": [
+            0.8190954773869347,
+            0.8888888888888888
+          ],
+          "translation": [
+            19.41708542713568,
+            1.333333333333333
+          ]
+        }
+      ]
+    },
+    {
+      "character": "芣",
+      "glyph_name": "uni82A3",
+      "horizontal_metrics_from": "苤",
+      "vertical_metrics_from": "苤",
+      "components": [
+        {
+          "source": "苤",
+          "contours": [
+            1
+          ]
+        },
+        {
+          "source": "苤",
+          "contours": [
+            0
+          ],
+          "scale": [
+            1.0,
+            1.212962962962963
+          ],
+          "translation": [
+            0.0,
+            -31.472222222222225
+          ]
+        }
+      ]
+    },
+    {
+      "character": "荌",
+      "glyph_name": "uni834C",
+      "horizontal_metrics_from": "苤",
+      "vertical_metrics_from": "苤",
+      "components": [
+        {
+          "source": "苤",
+          "contours": [
+            1
+          ]
+        },
+        {
+          "source": "晏",
+          "contours": [
+            0,
+            2,
+            5,
+            6
+          ],
+          "scale": [
+            0.9649122807017544,
+            1.0518518518518518
+          ],
+          "translation": [
+            10.526315789473685,
+            -0.7407407407407405
+          ]
+        }
+      ]
+    },
+    {
+      "character": "訁",
+      "glyph_name": "uni8A01",
+      "horizontal_metrics_from": "言",
+      "vertical_metrics_from": "言",
+      "components": [
+        {
+          "source": "言",
+          "contours": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "scale": [
+            0.7,
+            1.0
+          ],
+          "translation": [
+            39.5,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "character": "赟",
+      "glyph_name": "uni8D5F",
+      "horizontal_metrics_from": "贵",
+      "vertical_metrics_from": "贵",
+      "components": [
+        {
+          "source": "斌",
+          "contours": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "scale": [
+            0.9831932773109243,
+            0.6043956043956044
+          ],
+          "translation": [
+            3.2016806722689086,
+            84.3956043956044
+          ]
+        },
+        {
+          "source": "贵",
+          "contours": [
+            1,
+            2,
+            3
+          ],
+          "scale": [
+            1.1825396825396826,
+            0.7321428571428571
+          ],
+          "translation": [
+            -17.865079365079367,
+            -0.6071428571428577
+          ]
+        }
+      ]
+    },
+    {
+      "character": "郃",
+      "glyph_name": "uni90C3",
+      "horizontal_metrics_from": "颌",
+      "vertical_metrics_from": "颌",
+      "components": [
+        {
+          "source": "颌",
+          "contours": [
+            1,
+            2,
+            4,
+            5
+          ],
+          "scale": [
+            1.11864406779661,
+            1.0649350649350648
+          ],
+          "translation": [
+            -1.4237288135593218,
+            -9.688311688311686
+          ]
+        },
+        {
+          "source": "郁",
+          "contours": [
+            1,
+            2
+          ],
+          "scale": [
+            1.0229885057471264,
+            1.0165745856353592
+          ],
+          "translation": [
+            -4.6091954022988375,
+            0.09944751381215511
+          ]
+        }
+      ]
+    },
+    {
+      "character": "雰",
+      "glyph_name": "uni96F0",
+      "horizontal_metrics_from": "雯",
+      "vertical_metrics_from": "雯",
+      "components": [
+        {
+          "source": "雯",
+          "contours": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "translation": [
+            0,
+            4
+          ]
+        },
+        {
+          "source": "芬",
+          "contours": [
+            0,
+            2,
+            3
+          ],
+          "scale": [
+            0.8528138528138528,
+            0.9130434782608695
+          ],
+          "translation": [
+            21.20779220779221,
+            -1.173913043478261
+          ]
+        }
+      ]
+    },
+    {
+      "character": "飇",
+      "glyph_name": "uni98C7",
+      "horizontal_metrics_from": "飙",
+      "vertical_metrics_from": "飙",
+      "components": [
+        {
+          "source": "风",
+          "contours": [
+            0
+          ],
+          "scale": [
+            0.8471615720524017,
+            1.1436781609195403
+          ],
+          "translation": [
+            -5.248908296943231,
+            -9.574712643678161
+          ]
+        },
+        {
+          "source": "彬",
+          "contours": [
+            3
+          ],
+          "scale": [
+            1.03125,
+            0.6511627906976745
+          ],
+          "translation": [
+            -134.34375,
+            54.95348837209302
+          ]
+        },
+        {
+          "source": "虫",
+          "contours": [
+            0,
+            1,
+            2
+          ],
+          "scale": [
+            0.525,
+            0.6216216216216216
+          ],
+          "translation": [
+            9.7,
+            13.64864864864865
+          ]
+        },
+        {
+          "source": "飙",
+          "contours": [
+            1,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "scale": [
+            1.0176991150442478,
+            0.9672131147540983
+          ],
+          "translation": [
+            121.76991150442478,
+            14.065573770491802
+          ]
+        }
+      ]
+    },
+    {
+      "character": "騑",
+      "glyph_name": "uni9A11",
+      "horizontal_metrics_from": "骑",
+      "vertical_metrics_from": "骑",
+      "components": [
+        {
+          "source": "珏",
+          "contours": [
+            1
+          ],
+          "scale": [
+            1.0879120879120878,
+            0.7318840579710145
+          ],
+          "translation": [
+            -0.31868131868131755,
+            72.3623188405797
+          ]
+        },
+        {
+          "source": "丨",
+          "contours": [
+            0
+          ],
+          "scale": [
+            0.7222222222222222,
+            0.73224043715847
+          ],
+          "translation": [
+            -68.94444444444444,
+            56.92896174863388
+          ]
+        },
+        {
+          "source": "一",
+          "contours": [
+            0
+          ],
+          "scale": [
+            0.49145299145299143,
+            0.5769230769230769
+          ],
+          "translation": [
+            12.085470085470085,
+            8.000000000000007
+          ]
+        },
+        {
+          "source": "小",
+          "contours": [
+            0
+          ],
+          "scale": [
+            1.1666666666666667,
+            0.40331491712707185
+          ],
+          "translation": [
+            -26.166666666666686,
+            -5.193370165745856
+          ]
+        },
+        {
+          "source": "焉",
+          "contours": [
+            1
+          ],
+          "scale": [
+            0.7352941176470589,
+            1.0
+          ],
+          "translation": [
+            -22.82352941176471,
+            -3.0
+          ]
+        },
+        {
+          "source": "焉",
+          "contours": [
+            3
+          ],
+          "scale": [
+            0.7352941176470589,
+            1.0
+          ],
+          "translation": [
+            -27.382352941176478,
+            -3.0
+          ]
+        },
+        {
+          "source": "焉",
+          "contours": [
+            2
+          ],
+          "scale": [
+            0.7352941176470589,
+            1.0
+          ],
+          "translation": [
+            -33.794117647058826,
+            -3.0
+          ]
+        },
+        {
+          "source": "焉",
+          "contours": [
+            4
+          ],
+          "scale": [
+            0.7352941176470589,
+            1.0
+          ],
+          "translation": [
+            -34.794117647058826,
+            -3.0
+          ]
+        },
+        {
+          "source": "排",
+          "contours": [
+            0,
+            2
+          ],
+          "scale": [
+            0.6666666666666666,
+            1.206451612903226
+          ],
+          "translation": [
+            87.0,
+            -18.68387096774194
+          ]
+        }
+      ]
+    },
+    {
+      "character": "鹍",
+      "glyph_name": "uni9E4D",
+      "horizontal_metrics_from": "鸽",
+      "vertical_metrics_from": "鸽",
+      "components": [
+        {
+          "source": "鲲",
+          "contours": [
+            1,
+            2,
+            3,
+            5,
+            6
+          ],
+          "scale": [
+            0.9838709677419355,
+            1.2171052631578947
+          ],
+          "translation": [
+            -108.06451612903226,
+            -16.171052631578945
+          ]
+        },
+        {
+          "source": "鸽",
+          "contours": [
+            0,
+            3,
+            6
+          ]
+        }
+      ]
+    }
+  ],
+  "source_contour_groups": [
+    {
+      "source": "排",
+      "component": "非",
+      "contours": [
+        0,
+        2
+      ]
+    },
+    {
+      "source": "妈",
+      "component": "女",
+      "contours": [
+        0,
+        3
+      ]
+    },
+    {
+      "source": "翔",
+      "component": "羽",
+      "contours": [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ]
+    },
+    {
+      "source": "泳",
+      "component": "氵",
+      "contours": [
+        4,
+        5,
+        6
+      ]
+    },
+    {
+      "source": "泳",
+      "component": "永",
+      "contours": [
+        0,
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "source": "箫",
+      "component": "竹",
+      "contours": [
+        1,
+        2,
+        9,
+        10
+      ]
+    },
+    {
+      "source": "雯",
+      "component": "雨",
+      "contours": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "source": "儡",
+      "component": "畾",
+      "contours": [
+        0,
+        1,
+        2,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ]
+    },
+    {
+      "source": "儇",
+      "component": "睘",
+      "contours": [
+        0,
+        1,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ]
+    },
+    {
+      "source": "鲲",
+      "component": "昆",
+      "contours": [
+        1,
+        2,
+        3,
+        5,
+        6
+      ]
+    }
+  ]
+}

@@ -19681,6 +19681,41 @@ NPC 資料將儲存到執行時模板/編輯目標:
 <context>
     <name>ResourceProfileEditorWindow</name>
     <message>
+        <source>按游戏默认</source>
+        <translation>按遊戲預設</translation>
+    </message>
+    <message>
+        <source>开启</source>
+        <translation>開啟</translation>
+    </message>
+    <message>
+        <source>关闭</source>
+        <translation>關閉</translation>
+    </message>
+    <message>
+        <source>装备性别限制</source>
+        <translation>裝備性別限制</translation>
+    </message>
+    <message>
+        <source>伙伴用药共享</source>
+        <translation>夥伴用藥共享</translation>
+    </message>
+    <message>
+        <source>原版固定开启</source>
+        <translation>原版固定開啟</translation>
+    </message>
+    <message>
+        <source>按游戏默认（开启）</source>
+        <translation>按遊戲預設（開啟）</translation>
+    </message>
+    <message>
+        <source>按游戏默认（关闭）</source>
+        <translation>按遊戲預設（關閉）</translation>
+    </message>
+    <message><source>继承内容依赖或使用游戏类型默认值</source><translation>繼承內容依賴或使用遊戲類型預設值</translation></message>
+    <message><source>等级差（月影传说原版）</source><translation>等級差（月影傳說原版）</translation></message>
+    <message><source>等级差（新剑侠情缘原版）</source><translation>等級差（新劍俠情緣原版）</translation></message>
+    <message>
         <source>忽略禁止跑步</source>
         <translation>忽略禁止跑步</translation>
     </message>

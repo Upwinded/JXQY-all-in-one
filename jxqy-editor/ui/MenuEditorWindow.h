@@ -245,6 +245,9 @@ private:
     bool validatePageSave(const QString& target, QString& error);
     QSet<QString> editableFields(const QString& owner) const;
     bool optionAutomaticSaveAvailable() const;
+    bool isMoreSettingsMenu() const;
+    bool hasMoreSettingsEntry() const;
+    QMap<QString, ComponentIniProperties> moreSettingsDefaultProperties(bool controllerPresent);
     QMap<QString, ComponentIniProperties> optionDefaultProperties(bool controllerPresent);
     void prepareOptionDefaults();
     bool loadYesNoFallback(const QString& filePath);

@@ -68,5 +68,48 @@ int main()
 	ok = check(!shouldBeginHurtActionAfterMagicDamage(0, false, false, true),
 		"petrified targets do not enter the hurt action") && ok;
 
+	int sword2EqualEvade = 0;
+	int sword2Hurt = 0;
+	int sword2StatusHits = 0;
+	for (int roll = 0; roll < 100; ++roll)
+	{
+		sword2EqualEvade += isSword2MagicDamageEvaded(100, 100, roll);
+		sword2Hurt += isSword2MagicHurtRoll(25, roll);
+		sword2StatusHits += isSword2MagicStatusHit(100, 5, roll);
+		ok = check(!isSword2MagicDamageEvaded(101, 100, roll)
+			&& isSword2MagicDamageEvaded(0, 99, roll)
+			&& !isSword2MagicHurtRoll(50, roll),
+			"Sword2 compare uses both inclusive evade and hurt thresholds") && ok;
+	}
+	ok = check(sword2EqualEvade == 1 && sword2Hurt == 25,
+		"Sword2 equal evade has one reduced roll and evade 25 has 25 hurt rolls") && ok;
+	ok = check(sword2StatusHits == 49
+		&& !isSword2MagicStatusHit(100, 5, 50) && isSword2MagicStatusHit(100, 5, 51)
+		&& isSword2MagicStatusHit(9, 1, 0) && !isSword2MagicStatusHit(109, 1, 99),
+		"Sword2 status roll must exceed target evade minus ten times the spell level") && ok;
+
+	int wolfHits = 0;
+	int heroHurt = 0;
+	for (int roll = 0; roll <= 100; ++roll)
+	{
+		wolfHits += isMoonShadowAndNewSwordMagicDamageHit(171, 38, 167, 38, roll);
+		for (int evadeRoll = 0; evadeRoll <= moonShadowAndNewSwordHurtRollMaximum(167); ++evadeRoll)
+		{
+			heroHurt += isMoonShadowAndNewSwordMagicHurtRoll(evadeRoll, roll);
+		}
+	}
+	ok = check(wolfHits == 53 && heroHurt == 5151 && moonShadowAndNewSwordHurtRollMaximum(167) == 217,
+		"the Dunhuang matchup has 53 hits per 101 rolls and 5151 hurt pairs per 22018 pairs") && ok;
+	ok = check(isMoonShadowAndNewSwordMagicDamageHit(100, 50, 100, 50, 39)
+		&& !isMoonShadowAndNewSwordMagicDamageHit(100, 50, 100, 50, 40)
+		&& isMoonShadowAndNewSwordMagicDamageHit(0, 50, 100, 50, 29)
+		&& !isMoonShadowAndNewSwordMagicDamageHit(0, 50, 100, 50, 30)
+		&& isMoonShadowAndNewSwordMagicDamageHit(150, 50, 100, 50, 100),
+		"original level-based hit threshold has a floor of 30 and can reach a guaranteed hit") && ok;
+	ok = check(magicPoisonDamagePerTick(OrdinaryMagicDamageRules::MoonShadow, 15) == 10
+		&& magicPoisonDamagePerTick(OrdinaryMagicDamageRules::NewSword, 15) == 3
+		&& magicPoisonDamagePerTick(OrdinaryMagicDamageRules::NewSword, 16) == 5,
+		"New Sword poison switches damage at the target's level 16") && ok;
+
 	return ok ? 0 : 1;
 }

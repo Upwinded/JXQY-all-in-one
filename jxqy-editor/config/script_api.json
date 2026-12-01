@@ -8784,39 +8784,39 @@
     {
       "name": "watch",
       "signature": "Watch(name1, name2, watchType)",
-      "description": "设置NPC观察",
+      "description": "设置角色朝向",
       "documentation": [
         "Watch(name1, name2, watchType)",
-        "设置NPC之间的观察关系",
-        "参数:",
-        "  name1 (string) - 观察者NPC名称",
-        "  name2 (string) - 被观察者NPC名称",
-        "  watchType (number) - 观察类型（可省略，默认0）",
-        "示例: Watch(\"guard01\", \"hero\", 0)"
+        "两个角色互相面对，或让当前地图的角色看向指定角色。",
+        "name1 (string) - 第一个角色的名称。",
+        "name2 (string) - 第二个角色的名称。若找不到同名角色，ALLNPC 会让主角和当前地图的活动 NPC 面向 name1。ALLNPC 忽略大小写。",
+        "watchType (number) - 省略或填 0 时两个具名角色互相面对，填 1 时只有 name1 转向。使用 ALLNPC 时忽略此参数。",
+        "Watch(\"杨影枫\", \"姑娘\", 0)",
+        "Watch(\"杨影枫\", \"allnpc\", 0)"
       ],
       "translations": {
         "en_US": {
-          "description": "Set NPC watch",
+          "description": "Set character facing",
           "documentation": [
             "Watch(name1, name2, watchType)",
-            "Sets the watch relation between NPCs",
-            "Parameters:",
-            "  name1 (string) - Watcher NPC name",
-            "  name2 (string) - Watched NPC name",
-            "  watchType (number) - Watch type (optional, default 0)",
-            "Example: Watch(\"guard01\", \"hero\", 0)"
+            "Turn two characters toward each other or have the characters on the current map face one speaker.",
+            "name1 (string) - Name of the first character.",
+            "name2 (string) - Name of the second character. If no character has that name, ALLNPC makes the player and active NPCs on the current map face name1. ALLNPC is case-insensitive.",
+            "watchType (number) - Omit or use 0 for mutual facing. Use 1 to turn only name1. ALLNPC ignores this parameter.",
+            "Watch(\"hero\", \"guard01\", 0)",
+            "Watch(\"hero\", \"allnpc\", 0)"
           ]
         },
         "zh_TW": {
-          "description": "設定NPC觀察",
+          "description": "設定角色朝向",
           "documentation": [
             "Watch(name1, name2, watchType)",
-            "設定NPC之間的觀察關係",
-            "參數:",
-            "  name1 (string) - 觀察者NPC名稱",
-            "  name2 (string) - 被觀察者NPC名稱",
-            "  watchType (number) - 觀察類型（可省略，預設0）",
-            "範例: Watch(\"guard01\", \"hero\", 0)"
+            "讓兩個角色互相面對，或讓目前地圖上的角色看向指定角色。",
+            "name1 (string) - 第一個角色的名稱。",
+            "name2 (string) - 第二個角色的名稱。若找不到同名角色，ALLNPC 會讓主角和目前地圖上的活動 NPC 面向 name1。ALLNPC 不分大小寫。",
+            "watchType (number) - 省略或填 0 時兩個具名角色互相面對，填 1 時只有 name1 轉向。使用 ALLNPC 時忽略此參數。",
+            "Watch(\"杨影枫\", \"姑娘\", 0)",
+            "Watch(\"杨影枫\", \"allnpc\", 0)"
           ]
         }
       }

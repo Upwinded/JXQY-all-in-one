@@ -310,6 +310,7 @@ bool createFixture(const fs::path& root)
 			"Type=1\n"
 			"[Experience]\n"
 			"DefeatedNpcExperienceMode=StoredExperience\n"
+			"SupportMagicExperienceMode=Disabled\n"
 			"[UI]\n"
 			"Profile=YYCS\n"
 			"[Save]\n"
@@ -332,7 +333,8 @@ bool createFixture(const fs::path& root)
 			"Name=External Support\n"
 			"Type=2\n"
 			"[Experience]\n"
-			"LevelUpThresholdMode=GreaterThan\n") &&
+			"LevelUpThresholdMode=GreaterThan\n"
+			"SupportMagicExperienceMode=OnEffectEnd\n") &&
 		writeText(
 			root / "external/c-single/game_profile.ini",
 			"[Game]\n"
@@ -375,6 +377,8 @@ bool createFixture(const fs::path& root)
 			"Name=External Mod\n"
 			"[Resource]\n"
 			"DependencyId=BASE,SUPPORT\n"
+			"[Experience]\n"
+			"SupportMagicExperienceMode=inherit\n"
 			"[UI]\n"
 			"BaseId=BASE\n");
 	return ok;
@@ -517,6 +521,9 @@ bool testCombinedSelection(const fs::path& root)
 				LevelUpThresholdMode::GreaterThan,
 		"active pack inherits its experience formula and level threshold from the declared dependency chain in order") && ok;
 	ok = check(
+		selected.selection.activeManifest.supportMagicExperienceMode == SupportMagicExperienceMode::Disabled,
+		"an unrecognized support experience mode falls through to the first configured dependency") && ok;
+	ok = check(
 		!hasDiagnostic(
 			selected.diagnostics,
 			"resource.catalog.dependency_id_ambiguous"),
@@ -556,6 +563,26 @@ bool testCombinedSelection(const fs::path& root)
 			explicitCommon.selection.commonResourceRoot ==
 				resolvedPath(root / "primary/common"),
 		"supplemental package metadata does not override the primary collection common") && ok;
+
+	if (!check(writeText(root / "external/z-mod/game_profile.ini",
+		"[Game]\nId=MOD\nName=External Mod\n"
+		"[Resource]\nDependencyId=BASE,SUPPORT\n"
+		"[UI]\nBaseId=BASE\n"
+		"[Experience]\nSupportMagicExperienceMode=oncast\n"),
+		"write the MOD's own support experience override"))
+	{
+		return false;
+	}
+	const auto overridden = RuntimeResource::resolveExactResourceSelection(request, "MOD");
+	ok = check(overridden.succeeded() &&
+		overridden.selection.activeManifest.resolvedSupportMagicExperienceMode() == SupportMagicExperienceMode::OnCast,
+		"a local support experience override takes precedence over both dependencies") && ok;
+
+	ResourceManifest legacy;
+	const std::string legacyNewSword = "[Game]\nId=XJXQY\nType=2\n";
+	ok = check(legacy.loadFromBuffer(legacyNewSword.data(), static_cast<int>(legacyNewSword.size()))
+		&& legacy.resolvedSupportMagicExperienceMode() == SupportMagicExperienceMode::OnEffectEnd,
+		"an old New Sword profile retains effect-end support experience by default") && ok;
 	return ok;
 }
 
@@ -615,6 +642,57 @@ bool testPrimaryDirectChildrenAreDiscovered(const fs::path& root)
 			findEntry(snapshot.snapshot, "pack..staging") == nullptr &&
 			findEntry(snapshot.snapshot, "pack.nested") == nullptr,
 		"common, hidden transaction, and nested-only directories are not resources") && ok;
+	return ok;
+}
+
+bool testMagicTimingInheritance(const fs::path& root)
+{
+	const fs::path collection = root / "magic-timing";
+	bool ok = writeText(collection / "base/game_profile.ini",
+		"[Game]\nId=TIMING_BASE\nType=0\n[Combat]\nMagicTimingMode=LogicFrames\n"
+		"DamageProfile=YYCS\n"
+		"[Script]\nMoveScreenProfile=Native\n")
+		&& writeText(collection / "middle/game_profile.ini",
+			"[Game]\nId=TIMING_MIDDLE\n[Resource]\nDependencyId=TIMING_BASE\n")
+		&& writeText(collection / "other/game_profile.ini",
+			"[Game]\nId=TIMING_OTHER\nType=1\n[Combat]\nMagicTimingMode=NativeAnimationFrames\n"
+			"[Script]\nMoveScreenProfile=CSharp\n")
+		&& writeText(collection / "mod/game_profile.ini",
+			"[Game]\nId=TIMING_MOD\nType=1\n[Resource]\nDependencyId=TIMING_MIDDLE,TIMING_OTHER\n"
+			"[UI]\nBaseId=TIMING_OTHER\nProfile=YYCS\n");
+	RuntimeResource::ResourceCatalogRequest request;
+	request.primaryCollectionRoot = collection;
+	const auto inherited = RuntimeResource::resolveExactResourceSelection(request, "TIMING_MOD");
+	ok = check(inherited.succeeded() && inherited.selection.activeManifest.magicTimingModeDefined
+		&& inherited.selection.activeManifest.magicTimingMode == MagicTimingMode::LogicFrames,
+		"old packs inherit timing through ordered transitive content dependencies, independently of type and UI") && ok;
+	ok = check(inherited.succeeded() && inherited.selection.activeManifest.moveScreenProfileDefined
+		&& inherited.selection.activeManifest.moveScreenProfile == ScriptMoveScreenProfile::Native,
+		"camera protocol follows transitive content order while ignoring the C# UI-only dependency") && ok;
+	ok = check(inherited.succeeded() && !inherited.selection.activeManifest.combatDamageProfile.has_value()
+		&& inherited.selection.activeManifest.resolvedCombatDamageProfile() == OrdinaryMagicDamageRules::MoonShadow,
+		"an explicit game type selects combat independently of unrelated media dependencies") && ok;
+	ok = writeText(collection / "mod/game_profile.ini",
+		"[Game]\nId=TIMING_MOD\n[Resource]\nDependencyId=TIMING_MIDDLE\n"
+		"[Combat]\nMagicTimingMode=CSharpAnimationFrames\n[Script]\nMoveScreenProfile=CSharp\n") && ok;
+	const auto explicitMode = RuntimeResource::resolveExactResourceSelection(request, "TIMING_MOD");
+	ok = check(explicitMode.succeeded()
+		&& explicitMode.selection.activeManifest.magicTimingMode == MagicTimingMode::CSharpAnimationFrames,
+		"an explicit source timing rule overrides a native content dependency") && ok;
+	ok = check(explicitMode.succeeded() && explicitMode.selection.activeManifest.moveScreenProfile == ScriptMoveScreenProfile::CSharp,
+		"an explicit C# camera protocol overrides the native content base") && ok;
+	ok = check(explicitMode.succeeded() && explicitMode.selection.activeManifest.type == 0
+		&& explicitMode.selection.activeManifest.combatDamageProfile == OrdinaryMagicDamageRules::MoonShadow,
+		"a transitive content override survives inheritance of a different game type") && ok;
+	ok = writeText(collection / "mod/game_profile.ini",
+		"[Game]\nId=TIMING_MOD\nType=1\n[UI]\nBaseId=TIMING_OTHER\nProfile=YYCS\n") && ok;
+	const auto standalone = RuntimeResource::resolveExactResourceSelection(request, "TIMING_MOD");
+	ok = check(standalone.succeeded() && !standalone.selection.activeManifest.magicTimingModeDefined
+		&& standalone.selection.activeManifest.magicTimingMode == MagicTimingMode::FixedMilliseconds,
+		"a pack with no content timing declaration preserves millisecond compatibility") && ok;
+	ok = check(standalone.succeeded() && !standalone.selection.activeManifest.moveScreenProfileDefined
+		&& standalone.selection.activeManifest.moveScreenProfile == ScriptMoveScreenProfile::CSharp,
+		"undeclared camera protocols preserve old three-argument compatibility without UI inference") && ok;
 	return ok;
 }
 
@@ -1066,6 +1144,7 @@ int main()
 	ok = testApkAssetDirectories(root) && ok;
 	ok = testCombinedSelection(root) && ok;
 	ok = testLevelUpInheritance(root) && ok;
+	ok = testMagicTimingInheritance(root) && ok;
 	ok = testPrimaryDirectChildrenAreDiscovered(root) && ok;
 	ok = testPackagedRootUsesConventionalCommon() && ok;
 	ok = testSupplementalBudgetDoesNotConsumeSelectionBudget() && ok;

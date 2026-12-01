@@ -122,6 +122,10 @@ def opening(client, output):
         print(f"talked to {name}: {state['variables']}", flush=True)
     expected = dict(NanGongCaiHong="2", ZhangRuMeng="1", HeiSha="1", BaiSha="1")
     assert all(state["variables"].get(key) == value for key, value in expected.items()), state["variables"]
+    assert not any(target["kind"] == "npc" and target["name"] == "石头"
+                   and target["life"] > 0 for target in state["targets"]), "Opening stone survived Hei Sha's attack"
+    assert any(target["kind"] == "object" and target["name"] == "碎石头"
+               and target["position"] == dict(x=26, y=64) for target in state["targets"]), "Opening broken stone is absent"
     (output / "home-state.json").write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
     return state
 

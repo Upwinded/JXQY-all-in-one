@@ -304,8 +304,8 @@ assets	yycs/ini/ui/top/top.menu.ini	component5	control	CheckBox	magicBtn
 assets	yycs/ini/ui/top/top.menu.ini	component6	control	CheckBox	notesBtn
 assets	yycs/ini/ui/top/top.menu.ini	component7	control	CheckBox	optionBtn
 assets	yycs/ini/ui/xiulian/xiulian.menu.ini	component7	control	Item	magic
-assets	\u5251\u4e4b\u7f182\u9ad8\u6e05\u7248/ini/ui/choose/choose.menu.ini	component2	control	ChooseTextButton	selectA
-assets	\u5251\u4e4b\u7f182\u9ad8\u6e05\u7248/ini/ui/choose/choose.menu.ini	component3	control	ChooseTextButton	selectB
+assets	\u5251\u4e4b\u7f182/ini/ui/choose/choose.menu.ini	component2	control	ChooseTextButton	selectA
+assets	\u5251\u4e4b\u7f182/ini/ui/choose/choose.menu.ini	component3	control	ChooseTextButton	selectB
 assets	common/ini/ui/qingyu/bottom/bottom.menu.ini	component11	control	Item	goodsItem3
 assets	common/ini/ui/qingyu/bottom/bottom.menu.ini	component14	control	Item	magicItem1
 assets	common/ini/ui/qingyu/bottom/bottom.menu.ini	component17	control	Item	magicItem2

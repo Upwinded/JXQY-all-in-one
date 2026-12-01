@@ -1,3 +1,5 @@
+#include "SceneFixtureMembers.h"
+#include "../Game/Config/Config.h"
 #include "../Game/Data/CollisionDetector.h"
 #include "../Game/Data/NPCManager.h"
 #include "../Game/Data/Magic.h"
@@ -17,12 +19,25 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <string_view>
 
 bool runGambleMenuRuntimeTests();
+bool runMoreSettingsRuntimeTests();
+bool runGamblePromptRenderingTests();
 bool runAttackAnimationRuntimeTests();
 bool runReleaseTimingRealResourceTests();
 bool runReleaseTimingProductionTests();
 bool runProjectileCollisionRuntimeTests();
+bool runOriginalMovementRuntimeTests();
+bool runMovementSpatialRuntimeTests();
+bool runMapSpatialIndexTests();
+bool runMovementSpatialMatrixTests();
+bool runSpatialMovementCancellationTests();
+bool runSpatialWorldRoundTripTests();
+bool runSpatialReadersRuntimeTests();
+bool runSpatialEntryPointsRuntimeTests();
+bool runSpatialOriginalResourceTests();
+bool runNpcAttackRangeRuntimeTests();
 bool runMagicDerivedRuntimeTests();
 bool runMagicExperienceTests();
 bool runSkillTreeRuntimeTests();
@@ -34,7 +49,9 @@ bool runEffectRuntimePersistenceTests();
 bool runNpcRuntimePersistenceTests();
 bool runObjectAnimationRuntimeTests();
 bool runMediaRuntimeTests();
+bool runFontSelectionTests();
 bool runCoreLifecycleTests();
+bool runDesktopDisplaySettingsTests();
 bool runScriptMovementRuntimeTests();
 bool runCurrentModCompatibilityTests();
 bool runQingyuUiTests(bool interactionOnly = false);
@@ -48,6 +65,7 @@ bool runXiaoxiangCompanionHistoryTests(int requestedLoadMode = -1);
 bool runXiaoxiangLegacyEntranceTests();
 bool runMoonlightTrapRouteTests();
 bool runMoonlightDepartureTests();
+bool runMoonlightCliffTests();
 bool runNewSwordBoatRouteTests();
 bool runNewSwordYangYingRouteTests();
 bool runMoonlightEndingTwoRouteTests();
@@ -57,6 +75,8 @@ bool runBilibiliStoryFeedbackTests();
 bool runMergedEntitySaveTests();
 bool runProductionAttackFileRuntimeTests();
 bool runFullAttackSaveRuntimeTests();
+bool runMagicHitSaveComparisonTests(bool environmentCases = false);
+bool runWarningLifecycleDiagnostic();
 bool runEquipmentReplacementSaveRuntimeTests();
 bool runDynamicMagicListSaveRuntimeTests();
 bool runFullExperienceSaveRuntimeTests();
@@ -68,7 +88,10 @@ bool runPartnerMechanicsTests();
 bool runWorldInteractionRuntimeTests();
 bool runGamepadWorldRuntimeTests();
 bool runGamepadEssentialUITests();
+bool runTitleResourceReturnTests(int scenario);
 bool runGamepadRPGMenuActionTests();
+bool runMenuMouseWheelTests();
+bool runItemDragRenderingTests();
 bool runGamepadSurfaceContractTests();
 bool runMobileExternalInputRuntimeTests();
 bool runScriptEngineRuntimeTests();
@@ -173,7 +196,7 @@ private:
 
 bool testModeUsesProductionResources(const std::string& mode)
 {
-	return mode == "--core-lifecycle" || mode == "--gameplay-automation" ||
+	return mode == "--more-settings" || mode == "--core-lifecycle" || mode == "--gameplay-automation" || mode == "--gamble-menu-rendering" ||
 		mode == "--save-write-sharing" || mode == "--ui-text-layout" ||
 		mode == "--save-stability" ||
 		mode == "--xiaoxiang-missing-object-routes" ||
@@ -193,7 +216,7 @@ bool testModeUsesProductionResources(const std::string& mode)
 		mode == "--bilibili-story-feedback" ||
 		mode == "--merged-entity-save" ||
 		mode == "--production-attack-files" ||
-		mode == "--full-attack-save" || mode == "--release-timing" ||
+		mode == "--full-attack-save" || mode == "--magic-hit-save-comparison" || mode == "--magic-hit-environment" || mode == "--warning-lifecycle-diagnostic" || mode == "--release-timing" ||
 		mode == "--release-timing-production" ||
 		mode == "--equipment-replacement-save" ||
 		mode == "--dynamic-magic-list-save" ||
@@ -202,7 +225,10 @@ bool testModeUsesProductionResources(const std::string& mode)
 		mode == "--ui-focus" ||
 		mode == "--gamepad-world-runtime" ||
 		mode == "--gamepad-essential-ui" ||
+		mode.find("--title-resource-return") == 0 ||
 		mode == "--gamepad-rpg-menu-actions" ||
+		mode == "--menu-mouse-wheel" ||
+		mode == "--item-drag-rendering" ||
 		mode == "--gamepad-surface-contract" ||
 		mode == "--mobile-external-input-runtime";
 }
@@ -348,7 +374,7 @@ bool runMapObstacleSemanticsTest()
 	map.data->head.width = 5;
 	map.data->head.height = 5;
 	map.data->tile.resize(5, std::vector<MapTile>(5));
-	map.dataMap.tile.resize(5, std::vector<DataTile>(5));
+	map.spatialIndex.prepareDimensions(5, 5);
 	bool ok = check(truthTableMatches,
 		"all 256 obstacle bytes match original bit formulas");
 	auto previousData = map.data;
@@ -432,7 +458,7 @@ bool runMapObstacleSemanticsTest()
 	fence.data->head.width = 5;
 	fence.data->head.height = 9;
 	fence.data->tile.assign(9, std::vector<MapTile>(5));
-	fence.dataMap.tile.assign(9, std::vector<DataTile>(5));
+	fence.spatialIndex.prepareDimensions(5, 9);
 	for (auto& row : fence.data->tile)
 		for (MapTile& tile : row)
 			tile.obstacle = 0x40;
@@ -465,7 +491,7 @@ bool runMapObstacleSemanticsTest()
 	map.data->head.width = 32;
 	map.data->head.height = 64;
 	map.data->tile.assign(64, std::vector<MapTile>(32));
-	map.dataMap.tile.assign(64, std::vector<DataTile>(32));
+	map.spatialIndex.prepareDimensions(32, 64);
 	for (int y = 0; y < map.data->head.height; ++y)
 	{
 		map.data->tile[y][16].obstacle = 0x80;
@@ -509,7 +535,7 @@ bool runNonCombatPartnerTargetingTest()
 	enemy->relation = nrHostile;
 	enemy->life = 100;
 	enemy->setPosition({ 9, 7 }, false);
-	gameManager.npcManager->npcList = { partner, enemy };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { partner, enemy });
 	gameManager.map->createDataMap();
 	NPCActionRes action = makeActionWithDirections(8);
 	action.imagePackage->interval = 100;
@@ -684,7 +710,7 @@ bool runFollowerAttackAIGateTest()
 			target->npcName = "AI_GATE_TARGET";
 			target->life = 100;
 			target->setPosition({ 5, 7 }, false);
-			gameManager.npcManager->npcList = { follower, target };
+			SceneFixtureMembers::replace(*gameManager.npcManager, { follower, target });
 			gameManager.map->createDataMap();
 
 			NPCActionRes action = makeActionWithDirections(8);
@@ -864,7 +890,7 @@ bool runProjectileTilePathTest()
 	target->relation = nrFriendly;
 	target->radius = 0.4f;
 	target->setPosition({25, 35}, false);
-	gameManager.npcManager->npcList.push_back(target);
+	SceneFixtureMembers::add(*gameManager.npcManager, target);
 	map.createDataMap();
 	// Exercise real movement, width expansion and collision at different frame durations.
 	for (UTime milliseconds : {1, 8, 16, 17, 33, 50})
@@ -913,16 +939,17 @@ bool runSharedMagicHitRateTest()
 	ally->relation = nrFriendly;
 	enemy->defend = ally->defend = player->info.defend = 50;
 	enemy->lifeMax = ally->lifeMax = player->info.lifeMax = 10000;
-	gameManager.npcManager->npcList = { enemy, ally };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { enemy, ally });
 	bool ok = true;
 	const auto assetsRoot = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets";
-	for (const auto& pack : { "jxqy2", "yycs", "xjxqy", u8"潇湘行" })
+	for (const auto& pack : { u8"潇湘行", u8"江湖余尘", "xjxqy_test_mod" })
 	{
 		std::ifstream input(assetsRoot / std::filesystem::u8path(pack) / "game_profile.ini", std::ios::binary);
 		const std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
 		ResourceManifest manifest;
 		if (!check(manifest.loadFromBuffer(bytes.data(), static_cast<int>(bytes.size())),
-			"load the actual trilogy and MOD combat profiles")) return false;
+			"load the MOD combat fixture")) return false;
+		manifest.combatDamageProfile = OrdinaryMagicDamageRules::Shared;
 		gameManager.global.applyResourceManifestFeatures(manifest);
 		const auto verify = [&](const std::shared_ptr<NPC>& caster,
 			const std::shared_ptr<NPC>& target, int attackerEvade, int targetEvade,
@@ -930,6 +957,8 @@ bool runSharedMagicHitRateTest()
 		{
 			target->evade = targetEvade;
 			if (target == player) player->info.evade = targetEvade;
+			const int minimumDamage = gameManager.global.minimumMagicDamage;
+			const int reducedDamage = target == player ? (minimumDamage * 80 + 50) / 100 : minimumDamage;
 			int hits = 0;
 			bool valid = true;
 			for (int attempt = 0; attempt < 256; ++attempt)
@@ -947,13 +976,13 @@ bool runSharedMagicHitRateTest()
 				effect->width = 0.5f;
 				valid = CollisionDetector::detectCollision(target, effect) && valid;
 				const int damage = 10000 - target->life;
-				valid = (damage == 0 || damage == expectedDamage) && valid;
-				hits += damage > 0;
+				valid = (damage == reducedDamage || damage == expectedDamage) && valid;
+				hits += damage == expectedDamage;
 			}
 			std::cout << "Shared hit rate: pack=" << pack << " route=" << route
 				<< " hits=" << hits << "/256" << std::endl;
 			valid = check(valid && hits > 0 && hits < 256,
-				"real collisions retain hits and misses above 100 evade difference with unchanged damage");
+				"real collisions retain full-power hits and evaded hits with the configured damage floor");
 			target->evade = 100;
 			if (target == player) player->info.evade = 100;
 			int damageHits = 0, statusHits = 0;
@@ -978,11 +1007,11 @@ bool runSharedMagicHitRateTest()
 				const int damage = 10000 - target->life;
 				damageHits += damage > 0;
 				statusHits += statusHit;
-				valid = check(damage == (roll < 60 ? expectedDamage : 0)
+				valid = check(damage == (roll < 60 ? expectedDamage : reducedDamage)
 					&& statusHit == (roll < 50) && target->poisoned == statusHit
 					&& (target->disableMoveMilliseconds > 0) == statusHit
 					&& (target->disableSkillMilliseconds > 0) == statusHit,
-					"damage, immobilization, equipment poison and action locks share one hit roll") && valid;
+					"damage and negative states retain their ratio curves while evasion reduces power") && valid;
 			}
 			target->clearAbnormalState();
 			target->disableMoveMilliseconds = target->disableSkillMilliseconds = 0;
@@ -994,6 +1023,337 @@ bool runSharedMagicHitRateTest()
 		ok = verify(enemy, player, 121, 225, 120, "NPC-to-player") && ok;
 		ok = verify(enemy, ally, 121, 225, 150, "NPC-to-NPC") && ok;
 	}
+	auto effect = std::make_shared<Effect>();
+	effect->damage = 205;
+	effect->damage2 = 99;
+	effect->damage3 = 89;
+	enemy->defend = 3;
+	enemy->defend2 = 4;
+	enemy->defend3 = 10;
+	gameManager.global.minimumMagicDamage = 5;
+	ok = check(enemy->calculateEffectDamage(effect, true) == 22
+		&& effect->damage == 205 && effect->damage2 == 99 && effect->damage3 == 89,
+		"evasion divides each incoming life channel before defense without changing the shared effect") && ok;
+	gameManager.global.minimumMagicDamage = 10;
+	effect->damage = effect->damage2 = effect->damage3 = 1;
+	ok = check(enemy->calculateEffectDamage(effect, true) == 10,
+		"the existing Sword2 minimum applies after evasion and defense") && ok;
+	enemy->clearAbnormalState();
+	enemy->disableMoveMilliseconds = enemy->disableSkillMilliseconds = 0;
+	enemy->defend = enemy->defend2 = enemy->defend3 = enemy->evade = 0;
+	effect->damage = 562;
+	effect->damage2 = effect->damage3 = 0;
+	effect->evade = 3;
+	effect->doing = ekFlying;
+	effect->width = 0.5f;
+	effect->position = enemy->getPosition();
+	for (int roll = 0; roll < 100; ++roll)
+	{
+		enemy->life = 10000;
+		enemy->nowAction = acStand;
+		enemy->hurt(effect, roll);
+		ok = check(enemy->life == 10000 - (roll < 61 ? 562 : 56),
+			"Hei Sha retains the existing full-power probability and deals one-tenth power on evasion") && ok;
+	}
+	effect->damage = 1;
+	enemy->life = 1;
+	enemy->hurt(effect, 99);
+	ok = check(enemy->life == 0,
+		"the existing minimum destroys the stone when evaded power truncates to zero") && ok;
+	return ok;
+}
+
+bool runOriginalMagicDamageTest()
+{
+	const auto assetsRoot = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets";
+	const auto previousRoot = File::getActiveResourceRoot();
+	GameManager gameManager;
+	auto player = gameManager.player;
+	auto enemy = std::make_shared<NPC>();
+	auto ally = std::make_shared<NPC>();
+	enemy->kind = ally->kind = nkBattle;
+	enemy->relation = nrHostile;
+	ally->relation = nrFriendly;
+	SceneFixtureMembers::replace(*gameManager.npcManager, { enemy, ally });
+	const int previousReduction = Config::partyDamageReductionPercent;
+	const bool previousEvadeSync = Config::evadeAttachedNegativeEffects;
+	Config::partyDamageReductionPercent = 0;
+	Config::evadeAttachedNegativeEffects = false;
+	bool ok = true;
+	using Rules = OrdinaryMagicDamageRules;
+	for (const auto& [pack, expectedRules] : {
+		std::pair{ "jxqy2", Rules::Sword2 }, std::pair{ "yycs", Rules::MoonShadow },
+		std::pair{ "xjxqy", Rules::NewSword }, std::pair{ u8"剑二改承合版", Rules::Sword2 },
+		std::pair{ u8"潇湘行", Rules::MoonShadow }, std::pair{ u8"江湖余尘", Rules::MoonShadow },
+		std::pair{ "xjxqy_test_fallback", Rules::NewSword } })
+	{
+		const auto packRoot = assetsRoot / std::filesystem::u8path(pack);
+		std::ifstream input(packRoot / "game_profile.ini", std::ios::binary);
+		const std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+		ResourceManifest manifest;
+		if (!check(manifest.loadFromBuffer(bytes.data(), static_cast<int>(bytes.size())),
+			"load the original combat profile"))
+		{
+			ok = false;
+			continue;
+		}
+		File::setActiveResourceRoot(packRoot.u8string());
+		gameManager.global.applyResourceManifestFeatures(manifest);
+		gameManager.global.loadMagicDamageAffinities();
+		const bool sword2 = expectedRules == Rules::Sword2;
+		ally->kind = sword2 ? nkBattle : nkPartner;
+		const int expectedFloor = sword2 ? 50 : 38;
+		const int hitRoll = sword2 ? 98 : 52;
+		const int evadeRoll = sword2 ? 99 : 53;
+		ok = check(gameManager.global.ordinaryMagicDamageRules == expectedRules,
+			(std::string("select the original damage profile for ") + pack).c_str()) && ok;
+		player->info.attack = 200;
+		auto damageMagic = std::make_shared<Magic>();
+		damageMagic->level[1].effect = 300;
+		ok = check(Magic::calculatePrimaryEffectAmount(damageMagic, player, 1, 0)
+			== (expectedRules == Rules::NewSword ? 500 : 300),
+			(std::string("player spell strength follows the damage profile for ") + pack).c_str()) && ok;
+
+		const auto verify = [&](const std::shared_ptr<NPC>& caster, const std::shared_ptr<NPC>& target)
+		{
+			caster->level = target->level = 38;
+			caster->evade = sword2 ? 100 : 171;
+			target->evade = sword2 ? 100 : 167;
+			target->defend = 50;
+			target->lifeMax = 10000;
+			if (caster == player) player->info.evade = caster->evade;
+			if (target == player)
+			{
+				player->info.evade = target->evade;
+				player->info.defend = target->defend;
+				player->info.lifeMax = target->lifeMax;
+			}
+			const auto landAttack = [&](int power, int roll, int expectedDamage)
+			{
+				target->life = 10000;
+				target->nowAction = acStand;
+				target->testMagicHitRoll = roll;
+				auto effect = std::make_shared<Effect>();
+				effect->user = caster;
+				effect->launcherKind = lkFriend;
+				effect->level = 1;
+				effect->evade = caster->evade;
+				effect->doing = ekFlying;
+				effect->position = target->getPosition();
+				effect->width = 0.5f;
+				effect->damage = power;
+				return CollisionDetector::detectCollision(target, effect)
+					&& target->life == 10000 - expectedDamage;
+			};
+			bool routeOk = check(landAttack(200, hitRoll, 150)
+				&& landAttack(70, hitRoll, expectedFloor)
+				&& landAttack(20, hitRoll, expectedFloor)
+				&& landAttack(200, evadeRoll, sword2 ? expectedFloor : 0)
+				&& landAttack(1200, evadeRoll, sword2 ? 70 : 0),
+				(std::string("original ordinary damage, minimum, and evasion for ") + pack).c_str());
+			if (!sword2)
+			{
+				routeOk = check(landAttack(200, 100, 0)
+					&& !target->shouldBeginOrdinaryMagicHurt(expectedFloor, false, true),
+					"Moon Shadow and New Sword evasion skips damage and the hurt roll") && routeOk;
+			}
+			target->testMagicHitRoll = -1;
+			return routeOk;
+		};
+		ok = verify(player, enemy) && ok;
+		ok = verify(enemy, player) && ok;
+		ok = verify(enemy, ally) && ok;
+
+		const auto verifyStatus = [&](const std::shared_ptr<NPC>& caster, const std::shared_ptr<NPC>& target)
+		{
+			caster->level = target->level = 50;
+			target->defend = 0;
+			if (target == player) player->info.defend = 0;
+			const auto setEvades = [&](int evade)
+			{
+				caster->evade = target->evade = evade;
+				if (caster == player || target == player) player->info.evade = evade;
+			};
+			const auto landAttack = [&](int specialKind, int roll, int expectedDamage,
+				int weaponStatus = maeNone, int initialLife = 10000, int disableMoveMilliseconds = 0)
+			{
+				target->clearAbnormalState();
+				target->disableMoveMilliseconds = 0;
+				target->life = initialLife;
+				target->nowAction = acStand;
+				target->testMagicHitRoll = roll;
+				auto effect = std::make_shared<Effect>();
+				effect->user = caster;
+				effect->launcherKind = caster == enemy ? lkEnemy : lkSelf;
+				effect->level = 1;
+				effect->magic.level[1].specialKind = specialKind;
+				effect->magic.disableMoveMilliseconds = disableMoveMilliseconds;
+				effect->additionalEffect = weaponStatus;
+				effect->evade = caster->getEvade();
+				effect->doing = ekFlying;
+				effect->position = target->getPosition();
+				effect->width = 0.5f;
+				effect->damage = 200;
+				return CollisionDetector::detectCollision(target, effect)
+					&& target->life == std::max(0, initialLife - expectedDamage);
+			};
+			bool statusOk;
+			if (sword2)
+			{
+				setEvades(9);
+				statusOk = check(landAttack(mskImmobilize, 99, 50) && target->immobilized && !target->frozen
+					&& landAttack(mskPoison, 99, 50) && target->poisoned,
+					"Sword2 evaded hits still apply immobilize and poison when the independent roll succeeds");
+				setEvades(109);
+				statusOk = check(landAttack(mskImmobilize, 0, 200) && !target->immobilized,
+					"Sword2 full-damage contact alone does not determine immobilization") && statusOk;
+			}
+			else
+			{
+				setEvades(100);
+				statusOk = check(landAttack(mskPetrify, 45, 0) && target->petrified
+					&& landAttack(mskFreeze, 100, 0) && target->frozen
+					&& landAttack(mskPoison, 39, 200) && target->poisoned,
+					"Moon Shadow and New Sword apply spell states independently of the damage roll");
+				statusOk = check(landAttack(mskPoison, 100, 0, maePetrified) && target->petrified && !target->poisoned,
+					"weapon status is selected for an equipment-imbued normal attack") && statusOk;
+				if (target == player)
+				{
+					auto shield = std::make_shared<Effect>();
+					shield->doing = ekFlying;
+					for (const int shieldLevel : { 5, 6 })
+					{
+						auto& info = shield->magic.level[shieldLevel];
+						info.moveKind = mmkSelf;
+						info.specialKind = mskAddDamageReduceShield;
+						info.effect = 1;
+					}
+					target->shieldEffects = { shield };
+					shield->level = 5;
+					statusOk = check(landAttack(mskPetrify, 39, 199) && target->petrified,
+						"a level-five protective skill reduces damage and permits petrification") && statusOk;
+					shield->level = 6;
+					statusOk = check(landAttack(mskPetrify, 39, 199) && !target->petrified
+						&& landAttack(mskPetrify, 45, 0, maeFrozen) && !target->frozen,
+						"a level-six protective skill blocks weapon and spell states") && statusOk;
+					shield->vanishing = true;
+					statusOk = check(landAttack(mskPetrify, 45, 0) && target->petrified,
+						"an expired protective skill permits petrification again") && statusOk;
+				}
+			}
+			Config::evadeAttachedNegativeEffects = true;
+			setEvades(sword2 ? 9 : 100);
+			if (sword2)
+			{
+				statusOk = check(landAttack(mskImmobilize, 99, 50) && !target->immobilized
+					&& landAttack(mskPoison, 99, 50) && !target->poisoned
+					&& landAttack(mskImmobilize, 0, 200) && target->immobilized,
+					"optional Sword2 synchronization blocks status without removing reduced evasion damage") && statusOk;
+			}
+			else
+			{
+				statusOk = check(landAttack(mskPetrify, 45, 0, maeNone, 10000, 1000)
+					&& !target->petrified && target->disableMoveMilliseconds == 0
+					&& landAttack(mskPoison, 45, 0, maeFrozen) && !target->poisoned && !target->frozen
+					&& landAttack(mskPetrify, 39, 200, maeNone, 10000, 1000)
+					&& target->petrified && target->disableMoveMilliseconds == 1000,
+					"optional synchronization uses the ordinary evade result for spells, weapon status and movement locks") && statusOk;
+				target->shieldLife = 200;
+				statusOk = check(landAttack(mskPetrify, 39, 0) && target->petrified && target->shieldLife == 0,
+					"a capacity shield blocking life damage does not count as evasion") && statusOk;
+			}
+			Config::evadeAttachedNegativeEffects = false;
+			if (target == enemy)
+			{
+				setEvades(9);
+				statusOk = check(landAttack(sword2 ? mskPoison : mskPetrify, 0, 200, maeNone, 1)
+					&& !target->poisoned && !target->petrified,
+					"a lethal contact does not add an original status to the defeated target") && statusOk;
+			}
+			target->clearAbnormalState();
+			target->testMagicHitRoll = -1;
+			return statusOk;
+		};
+		if (std::string_view(pack) == "yycs")
+		{
+			auto effect = std::make_shared<Effect>();
+			effect->damage = 200;
+			effect->magic.belong = 1;
+			ally->belong = 0;
+			ok = check(ally->calculateEffectDamage(effect, false, gameManager.global.ordinaryMagicDamageRules) == 300,
+				"the original Moon Shadow relation table doubles damage after defense") && ok;
+			ally->belong = 9;
+			ok = check(ally->calculateEffectDamage(effect, false, gameManager.global.ordinaryMagicDamageRules) == 50,
+				"the original Moon Shadow relation table divides matched damage after defense by three") && ok;
+			ally->belong = 0;
+		}
+		else if (std::string_view(pack) == "xjxqy")
+		{
+			ok = check(gameManager.global.getMagicDamageAffinity(1, 0) == 0,
+				"New Sword without a relation table uses neutral damage after switching from Moon Shadow") && ok;
+		}
+		ok = verifyStatus(enemy, player) && ok;
+		ok = verifyStatus(enemy, ally) && ok;
+		ok = verifyStatus(player, enemy) && ok;
+	}
+	File::setActiveResourceRoot(previousRoot);
+	Config::partyDamageReductionPercent = previousReduction;
+	Config::evadeAttachedNegativeEffects = previousEvadeSync;
+	return ok;
+}
+
+bool runPartyDamageReductionTest()
+{
+	GameManager gameManager;
+	gameManager.global.ordinaryMagicDamageRules = OrdinaryMagicDamageRules::MoonShadow;
+	auto player = gameManager.player;
+	auto partner = std::make_shared<NPC>();
+	auto enemy = std::make_shared<NPC>();
+	player->info.lifeMax = 1000;
+	player->info.defend = 0;
+	partner->kind = nkPartner;
+	partner->relation = nrFriendly;
+	enemy->kind = nkBattle;
+	enemy->relation = nrHostile;
+	SceneFixtureMembers::replace(*gameManager.npcManager, { partner, enemy });
+	auto effect = std::make_shared<Effect>();
+	effect->launcherKind = lkEnemy;
+	effect->level = 1;
+	effect->damage = 101;
+
+	const int previousReduction = Config::partyDamageReductionPercent;
+	bool ok = true;
+	for (int percent : { 0, 10, 20, 30, 40, 50 })
+	{
+		Config::partyDamageReductionPercent = percent;
+		for (const auto& target : { std::static_pointer_cast<NPC>(player), partner, enemy })
+		{
+			target->life = target->lifeMax = 1000;
+			target->testMagicHitRoll = 0;
+			target->nowAction = acStand;
+			target->hurt(effect);
+			const int expectedLoss = target == enemy ? 101 : 101 - percent;
+			ok = check(target->life == 1000 - expectedLoss,
+				"ordinary hit applies each shared reduction once to the player and partner and leaves enemies at full damage") && ok;
+		}
+	}
+	for (const auto& target : { std::static_pointer_cast<NPC>(player), partner })
+	{
+		target->life = 75;
+		target->nowAction = acStand;
+		target->directHurt(effect);
+		ok = check(target->life == 24 && !target->isDying(),
+			"direct hit applies rounded damage reduction before deciding death") && ok;
+		target->life = 1000;
+		target->shieldLife = 21;
+		target->hurtLife(101, true);
+		ok = check(target->life == 960 && target->shieldLife == 0,
+			"raw hurtLife applies the reduction after the capacity shield") && ok;
+		target->addLife(-33);
+		target->addLife(10);
+		ok = check(target->life == 953, "signed damage rounds half points away from zero and recovery keeps its amount") && ok;
+	}
+	Config::partyDamageReductionPercent = previousReduction;
 	return ok;
 }
 
@@ -1010,7 +1370,7 @@ bool runNeutralProjectileCollisionTest()
 	auto target = std::make_shared<NPC>();
 	target->invincible = 1;
 	target->setPosition({ 5, 5 }, false);
-	gameManager.npcManager->npcList = { caster, target };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { caster, target });
 	gameManager.map->createDataMap();
 
 	auto verifyCollision = [&](int kind, int relation, int casterRelation,
@@ -1068,7 +1428,7 @@ bool runInvisibleProjectileCollisionTest()
 	target->invincible = 1;
 	target->life = target->lifeMax = 100;
 	target->setPosition({ 5, 5 }, false);
-	gameManager.npcManager->npcList = { target };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { target });
 	gameManager.map->createDataMap();
 	auto projectile = [&](std::shared_ptr<NPC> recipient, bool attackAll = false)
 	{
@@ -1127,7 +1487,7 @@ bool runSweptProjectileCollisionTest()
 	target->kind = nkBattle;
 	target->relation = nrHostile;
 	target->radius = 0.4f;
-	gameManager.npcManager->npcList.push_back(target);
+	SceneFixtureMembers::add(*gameManager.npcManager, target);
 	target->setPosition({ 5, 5 }, false);
 	gameManager.map->createDataMap();
 
@@ -1488,7 +1848,7 @@ bool runProjectileCreationFrameTest()
 	collisionTarget->relation = nrHostile;
 	collisionTarget->radius = 0.4f;
 	collisionTarget->setPosition(collisionEffect->position, false);
-	gameManager.npcManager->npcList.push_back(collisionTarget);
+	SceneFixtureMembers::add(*gameManager.npcManager, collisionTarget);
 	const bool collisionTriggered =
 		CollisionDetector::detectCollision(collisionTarget, collisionEffect);
 	auto collisionChildEffect = gameManager.effectManager->effectList.empty()
@@ -1553,6 +1913,10 @@ int main(int argc, char** argv)
 	{
 		return runGambleMenuRuntimeTests() ? 0 : 1;
 	}
+	if (argc > 1 && std::string(argv[1]) == "--gamble-menu-rendering")
+	{
+		return runGamblePromptRenderingTests() ? 0 : 1;
+	}
 	if (argc > 1 && std::string(argv[1]) == "--gameplay-automation")
 	{
 		return runGameplayAutomationRuntimeTests() ? 0 : 1;
@@ -1560,6 +1924,14 @@ int main(int argc, char** argv)
 	if (argc > 1 && std::string(argv[1]) == "--script-movement")
 	{
 		return runScriptMovementRuntimeTests() ? 0 : 1;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--original-movement")
+	{
+		return runOriginalMovementRuntimeTests() ? 0 : 1;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--npc-attack-range")
+	{
+		return runNpcAttackRangeRuntimeTests() ? 0 : 1;
 	}
 	if (argc > 1 && std::string(argv[1]) == "--magic-derived")
 	{
@@ -1589,9 +1961,21 @@ int main(int argc, char** argv)
 	{
 		return runMediaRuntimeTests() ? 0 : 1;
 	}
+	if (argc > 1 && std::string(argv[1]) == "--font-selection")
+	{
+		return runFontSelectionTests() ? 0 : 1;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--more-settings")
+	{
+		return runMoreSettingsRuntimeTests() ? 0 : 1;
+	}
 	if (argc > 1 && std::string(argv[1]) == "--core-lifecycle")
 	{
 		return runCoreLifecycleTests() ? 0 : 1;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--desktop-display-settings")
+	{
+		return runDesktopDisplaySettingsTests() ? 0 : 1;
 	}
 	if (argc > 1 && std::string(argv[1]) == "--current-mod-compatibility")
 	{
@@ -1653,6 +2037,42 @@ int main(int argc, char** argv)
 	{
 		return runMoonlightDepartureTests() ? 0 : 1;
 	}
+	if (argc > 1 && std::string(argv[1]) == "--movement-spatial")
+	{
+		return runMovementSpatialRuntimeTests() ? 0 : 1;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--map-spatial-index")
+	{
+		return runMapSpatialIndexTests() ? 0 : 1;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--movement-spatial-matrix")
+	{
+		return runMovementSpatialMatrixTests() ? 0 : 1;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--spatial-movement-cancellation")
+	{
+		return runSpatialMovementCancellationTests() ? 0 : 1;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--spatial-world-roundtrip")
+	{
+		return runSpatialWorldRoundTripTests() ? 0 : 1;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--spatial-readers")
+	{
+		return runSpatialReadersRuntimeTests() ? 0 : 1;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--spatial-entrypoints")
+	{
+		return runSpatialEntryPointsRuntimeTests() ? 0 : 1;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--spatial-original-resources")
+	{
+		return runSpatialOriginalResourceTests() ? 0 : 1;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--moonlight-cliff")
+	{
+		return runMoonlightCliffTests() ? 0 : 1;
+	}
 	if (argc > 1 && std::string(argv[1]) == "--new-sword-boat-routes")
 	{
 		return runNewSwordBoatRouteTests() ? 0 : 1;
@@ -1701,6 +2121,18 @@ int main(int argc, char** argv)
 	{
 		return runFullAttackSaveRuntimeTests() ? 0 : 1;
 	}
+	if (argc > 1 && std::string(argv[1]) == "--magic-hit-save-comparison")
+	{
+		return runMagicHitSaveComparisonTests() ? 0 : 1;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--magic-hit-environment")
+	{
+		return runMagicHitSaveComparisonTests(true) ? 0 : 1;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--warning-lifecycle-diagnostic")
+	{
+		return runWarningLifecycleDiagnostic() ? 0 : 1;
+	}
 	if (argc > 1 && std::string(argv[1]) == "--equipment-replacement-save")
 	{
 		return runEquipmentReplacementSaveRuntimeTests() ? 0 : 1;
@@ -1741,9 +2173,26 @@ int main(int argc, char** argv)
 	{
 		return runGamepadEssentialUITests() ? 0 : 1;
 	}
+	if (argc > 1 && std::string(argv[1]).find("--title-resource-return") == 0)
+	{
+		const std::string mode = argv[1];
+		const int scenario = mode == "--title-resource-return-single" ? 1
+			: mode == "--title-resource-return-list-exit" ? 2
+			: mode == "--title-resource-return-startup" ? 3
+			: mode == "--title-resource-return-window-close" ? 4 : 0;
+		return runTitleResourceReturnTests(scenario) ? 0 : 1;
+	}
 	if (argc > 1 && std::string(argv[1]) == "--gamepad-rpg-menu-actions")
 	{
 		return runGamepadRPGMenuActionTests() ? 0 : 1;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--menu-mouse-wheel")
+	{
+		return runMenuMouseWheelTests() ? 0 : 1;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--item-drag-rendering")
+	{
+		return runItemDragRenderingTests() ? 0 : 1;
 	}
 	if (argc > 1 && std::string(argv[1]) == "--gamepad-surface-contract")
 	{
@@ -1769,9 +2218,9 @@ int main(int argc, char** argv)
 	if (argc > 1)
 	{
 		std::cerr << "Unknown test mode: " << argv[1] << '\n'
-			<< "Expected one of: --gamble-menu, --magic-derived, "
+			<< "Expected one of: --gamble-menu, --magic-derived, --original-movement, --npc-attack-range, "
 				"--effect-persistence, --npc-persistence, --object-animation, --current-mod-compatibility, "
-				"--release-timing, --attack-animation, --media-runtime, --core-lifecycle, --save-write-sharing, --xiaoxiang-missing-object-routes, --xiaoxiang-tournament-routes, --xiaoxiang-prison-ending, --xiaoxiang-companion-history, --xiaoxiang-companion-history-sync, --xiaoxiang-companion-history-async, --xiaoxiang-legacy-entrances, --production-attack-files, --full-attack-save, --script-engine-runtime, "
+				"--release-timing, --attack-animation, --media-runtime, --core-lifecycle, --desktop-display-settings, --save-write-sharing, --xiaoxiang-missing-object-routes, --xiaoxiang-tournament-routes, --xiaoxiang-prison-ending, --xiaoxiang-companion-history, --xiaoxiang-companion-history-sync, --xiaoxiang-companion-history-async, --xiaoxiang-legacy-entrances, --production-attack-files, --full-attack-save, --magic-hit-save-comparison, --script-engine-runtime, "
 				"--merged-entity-save, "
 				"--equipment-replacement-save, "
 				"--dynamic-magic-list-save, "
@@ -1782,6 +2231,8 @@ int main(int argc, char** argv)
 				"--partner-equipment-transfer, --world-interaction-runtime, "
 				"--gamepad-world-runtime, --gamepad-essential-ui, "
 				"--gamepad-rpg-menu-actions, "
+				"--menu-mouse-wheel, "
+				"--item-drag-rendering, "
 				"--gamepad-surface-contract, "
 				"--mobile-external-input-runtime, "
 				"--map-v3-load\n";
@@ -1798,10 +2249,14 @@ int main(int argc, char** argv)
 	ok = runFollowerAttackAIGateTest() && ok;
 	ok = runProjectileTilePathTest() && ok;
 	ok = runSharedMagicHitRateTest() && ok;
+	ok = runOriginalMagicDamageTest() && ok;
+	ok = runPartyDamageReductionTest() && ok;
 	ok = runNeutralProjectileCollisionTest() && ok;
 	ok = runInvisibleProjectileCollisionTest() && ok;
 	ok = runSweptProjectileCollisionTest() && ok;
 	ok = runProjectileCollisionRuntimeTests() && ok;
+	ok = runOriginalMovementRuntimeTests() && ok;
+	ok = runNpcAttackRangeRuntimeTests() && ok;
 	ok = runAttackAnimationRuntimeTests() && ok;
 	ok = runSweptProjectileInteractionTest() && ok;
 	ok = runProjectileCreationFrameTest() && ok;

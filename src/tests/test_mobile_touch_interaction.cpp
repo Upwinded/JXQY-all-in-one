@@ -1,7 +1,10 @@
 #include "../Game/Data/MobileTouchInteraction.h"
 #include "../Game/Data/PlayerMovementIntent.h"
+#include "../Game/Menu/TouchLayout.h"
 #include "../Component/ItemTouchPolicy.h"
 
+#include <algorithm>
+#include <cmath>
 #include <iostream>
 #include <vector>
 
@@ -39,11 +42,213 @@ bool checkDirectionList(
 	std::cerr << '\n';
 	return false;
 }
+
+TouchLayout::Inputs touchLayoutInputs(int width, int height)
+{
+	using TouchLayout::Control;
+	using TouchLayout::index;
+	TouchLayout::Inputs inputs;
+	inputs.safeArea = { 0, 0, width, height };
+	inputs.controls[index(Control::Joystick)] = { 40, height - 270, 240, 240 };
+	inputs.controls[index(Control::Attack)] = { width - 80, height - 90, 75, 75 };
+	constexpr std::array<Point, 5> skillInsets{
+		Point{ 230, 85 }, Point{ 205, 160 }, Point{ 155, 220 },
+		Point{ 155, 100 }, Point{ 100, 170 }
+	};
+	for (std::size_t i = 0; i < skillInsets.size(); ++i)
+	{
+		inputs.controls[index(Control::Skill1) + i] = {
+			width - skillInsets[i].x, height - skillInsets[i].y, 75, 75
+		};
+	}
+	inputs.controls[index(Control::Jump)] = { width - 80, height - 340, 75, 75 };
+	inputs.controls[index(Control::Sit)] = { width - 80, height - 245, 75, 75 };
+	inputs.controls[index(Control::Minimap)] = { width - 150, height - 300, 75, 75 };
+	for (std::size_t i = 0; i < inputs.fastInteractions.size(); ++i)
+	{
+		inputs.fastInteractions[i] = { width - 480, height - 206 - static_cast<int>(i) * 57, 260, 55 };
+	}
+	inputs.occupiedAreas = { { width / 2 - 214, 0, 428, 41 }, { width / 2 - 320, height - 69, 640, 69 } };
+	return inputs;
+}
+
+bool circleOverlap(const Rect& first, const Rect& second)
+{
+	const double dx = (first.x + first.w * 0.5) - (second.x + second.w * 0.5);
+	const double dy = (first.y + first.h * 0.5) - (second.y + second.h * 0.5);
+	const double radii = (std::min(first.w, first.h) + std::min(second.w, second.h)) * 0.5;
+	return dx * dx + dy * dy < radii * radii;
+}
+
+bool checkCustomTouchLayoutConflicts()
+{
+	using namespace TouchLayout;
+	const auto attack = index(Control::Attack);
+	const auto jump = index(Control::Jump);
+	const auto group = index(Control::FastInteractions);
+	Inputs inputs;
+	inputs.safeArea = { 0, 0, 500, 500 };
+	inputs.controls[attack] = { 300, 260, 40, 40 };
+	inputs.controls[jump] = { 360, 260, 40, 40 };
+	inputs.fastInteractions = {
+		Rect{ 50, 30, 100, 20 }, Rect{ 50, 110, 100, 20 },
+		Rect{ 50, 190, 100, 20 }, Rect{ 50, 270, 100, 20 }
+	};
+	const Rect groupPlacement{ 50, 30, 100, 260 };
+	Settings settings;
+	settings.overrides[jump] = toPlacement({ 340, 260, 40, 40 }, inputs.safeArea);
+	const auto adjacent = preview(inputs, settings);
+	bool ok = check(adjacent.valid && !adjacent.conflicts[attack] && !adjacent.conflicts[jump],
+		"touching circular hit areas are allowed in a custom layout");
+	settings.overrides[jump] = toPlacement({ 339, 260, 40, 40 }, inputs.safeArea);
+	const auto overlapping = preview(inputs, settings);
+	ok = check(!overlapping.valid && overlapping.conflicts[attack] && overlapping.conflicts[jump]
+		&& !overlapping.conflicts[group], "a true overlap flags both affected controls") && ok;
+
+	settings = {};
+	settings.overrides[group] = toPlacement(groupPlacement, inputs.safeArea);
+	settings.overrides[attack] = toPlacement({ 75, 60, 30, 30 }, inputs.safeArea);
+	inputs.occupiedAreas = { { 125, 145, 20, 30 } };
+	const auto betweenRows = preview(inputs, settings);
+	ok = check(betweenRows.valid && !betweenRows.conflicts[attack] && !betweenRows.conflicts[group],
+		"a button and HUD can use empty gutters within the interaction group") && ok;
+	settings.overrides[attack] = toPlacement({ 75, 45, 30, 30 }, inputs.safeArea);
+	const auto onRow = preview(inputs, settings);
+	ok = check(!onRow.valid && onRow.conflicts[group] && onRow.conflicts[attack]
+		&& !onRow.conflicts[jump], "overlapping a real interaction row flags the group and the button") && ok;
+	settings.overrides[attack] = toPlacement({ -1, 60, 30, 30 }, inputs.safeArea);
+	const auto outside = preview(inputs, settings);
+	ok = check(!outside.valid && outside.conflicts[attack] && !outside.conflicts[group],
+		"custom controls still have to fit within the safe area") && ok;
+	return ok;
+}
+
+bool checkTouchLayout()
+{
+	using namespace TouchLayout;
+	bool ok = true;
+	const Inputs phone = touchLayoutInputs(1100, 500);
+	const auto defaults = resolve(phone, Settings{});
+	ok = check(circleOverlap(phone.controls[index(Control::Skill3)], phone.controls[index(Control::Skill5)]),
+		"common resource positions include an authored circle overlap") && ok;
+	ok = check(defaults.valid && defaults.arranged && defaults.controls[index(Control::Skill5)].w > 0
+		&& defaults.controls[index(Control::Medicine1)].w == 0,
+		"default layout shows five skills and zero medicines") && ok;
+
+	for (const Point size : { Point{ 640, 480 }, Point{ 1100, 500 }, Point{ 1280, 720 } })
+	{
+		const Inputs inputs = touchLayoutInputs(size.x, size.y);
+		for (int skillCount = 3; skillCount <= 5; ++skillCount)
+		{
+			for (int medicineCount = 0; medicineCount <= 3; ++medicineCount)
+			{
+				Settings settings;
+				settings.skillCount = skillCount;
+				settings.medicineCount = medicineCount;
+				const auto layout = resolve(inputs, settings);
+				bool correct = layout.valid;
+				for (int slot = 0; slot < 5; ++slot)
+				{
+					correct = correct && ((layout.controls[index(Control::Skill1) + slot].w > 0) == (slot < skillCount));
+				}
+				for (int slot = 0; slot < 3; ++slot)
+				{
+					const auto& medicine = layout.controls[index(Control::Medicine1) + slot];
+					correct = correct && ((medicine.w > 0) == (slot < medicineCount))
+						&& (medicine.w == 0 || medicine.x >= size.x / 2);
+				}
+				const Rect& group = layout.controls[index(Control::FastInteractions)];
+				correct = correct && group.w > 0;
+				for (const Rect& row : layout.fastInteractions)
+				{
+					correct = correct && row.h > 0 && row.x >= group.x && row.y >= group.y
+						&& row.x + row.w <= group.x + group.w && row.y + row.h <= group.y + group.h;
+				}
+				for (std::size_t first = 0; first < index(Control::FastInteractions); ++first)
+				{
+					const Rect& a = layout.controls[first];
+					if (a.w <= 0)
+					{
+						continue;
+					}
+					correct = correct && a.x >= 0 && a.y >= 0 && a.x + a.w <= size.x && a.y + a.h <= size.y;
+					for (std::size_t second = first + 1; second < index(Control::FastInteractions); ++second)
+					{
+						const Rect& b = layout.controls[second];
+						correct = correct && (b.w <= 0 || !circleOverlap(a, b));
+					}
+				}
+				if (!correct)
+				{
+					std::cerr << "Layout " << size.x << 'x' << size.y << ": " << skillCount
+						<< " skills, " << medicineCount << " medicines\n";
+				}
+				ok = check(correct, "each count combination fits without overlapping, with all medicines on the right") && ok;
+			}
+		}
+	}
+
+	Inputs notched = phone;
+	notched.safeArea = { 52, 5, 1000, 480 };
+	Settings maximum;
+	maximum.medicineCount = 3;
+	const auto fitted = resolve(notched, maximum);
+	ok = check(fitted.valid && fitted.controls[index(Control::Joystick)].x >= 52
+		&& fitted.controls[index(Control::Medicine3)].w > 0,
+		"automatic arrangement preserves all keys in a landscape inset safe area") && ok;
+
+	Settings reassigned;
+	reassigned.skillCount = 3;
+	reassigned.skillSlots = { 4, 0, 2, 1, 3 };
+	reassigned.medicineCount = 2;
+	const auto replacement = resolve(phone, reassigned);
+	ok = check(replacement.valid && replacement.controls[index(Control::Skill5)].w > 0
+		&& replacement.controls[index(Control::Skill1)].w > 0
+		&& replacement.controls[index(Control::Skill3)].w > 0
+		&& replacement.controls[index(Control::Skill2)].w == 0
+		&& replacement.controls[index(Control::Skill4)].w == 0,
+		"three visible keys keep the selected weapon slot identities") && ok;
+
+	Settings edited;
+	const Rect movedMap{ 1000, 30, 60, 60 };
+	const auto groupIndex = index(Control::FastInteractions);
+	const Rect oldGroup = defaults.controls[groupIndex];
+	const int newGroupHeight = static_cast<int>(std::lround(oldGroup.h * 145.0 / oldGroup.w));
+	const Rect movedGroup{ 12, 8, 145, newGroupHeight };
+	edited.overrides[index(Control::Minimap)] = toPlacement(movedMap, phone.safeArea);
+	edited.overrides[groupIndex] = toPlacement(movedGroup, phone.safeArea);
+	const auto previewed = preview(phone, edited);
+	const Rect& resultingGroup = previewed.controls[groupIndex];
+	const Rect& resultingMap = previewed.controls[index(Control::Minimap)];
+	ok = check(previewed.valid && previewed.overridden[groupIndex] && previewed.overridden[index(Control::Minimap)]
+		&& resultingGroup.x == movedGroup.x && resultingGroup.y == movedGroup.y && resultingGroup.w == movedGroup.w
+		&& resultingMap.x == movedMap.x && resultingMap.y == movedMap.y && resultingMap.w == movedMap.w,
+		"minimap and the whole interaction group can be moved and resized independently") && ok;
+	for (std::size_t row = 0; row < previewed.fastInteractions.size(); ++row)
+	{
+		const auto& oldRow = defaults.fastInteractions[row];
+		const auto& newRow = previewed.fastInteractions[row];
+		const double expectedY = resultingGroup.y + (oldRow.y - oldGroup.y)
+			* (static_cast<double>(resultingGroup.h) / oldGroup.h);
+		ok = check(newRow.x == resultingGroup.x && newRow.w == resultingGroup.w
+			&& std::abs(newRow.y - expectedY) <= 1.0 && newRow.h > 0,
+			"all four interaction rows move and scale together") && ok;
+	}
+
+	edited.overrides[groupIndex] = toPlacement(defaults.controls[index(Control::Joystick)], phone.safeArea);
+	const auto conflicting = preview(phone, edited);
+	const auto recovered = resolve(phone, edited);
+	ok = check(!conflicting.valid && recovered.valid && !recovered.overridden[groupIndex]
+		&& recovered.controls[groupIndex].x == oldGroup.x,
+		"editor exposes conflicting placements while play uses the valid automatic layout") && ok;
+	return ok;
+}
 }
 
 int main()
 {
-	bool ok = true;
+	bool ok = checkCustomTouchLayoutConflicts();
+	ok = checkTouchLayout() && ok;
 
 	ok = check(shouldDeferMobileRightScriptChoice("primary.lua", "right.lua"),
 		"both primary and right scripts defer touch choice until finger-up") && ok;

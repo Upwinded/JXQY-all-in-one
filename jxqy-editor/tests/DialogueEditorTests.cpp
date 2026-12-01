@@ -3,6 +3,7 @@
 #include "../core/DialogueDocument.h"
 #include "../core/TranslationManager.h"
 #include "../ui/DialogueEditorWindow.h"
+#include "../ui/GoodsShopEditorWindow.h"
 #include "../ui/MainWindow.h"
 #include "../ui/MpcPreviewLabel.h"
 #include "../ui/NpcDataEditorWindow.h"
@@ -13,12 +14,14 @@
 #include <QComboBox>
 #include <QDir>
 #include <QFileInfo>
+#include <QFile>
 #include <QImage>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTemporaryDir>
+#include <QTableWidget>
 #include <QUndoStack>
 
 
@@ -144,6 +147,160 @@ bool testDialogueReferences()
     return ok;
 }
 
+bool testDialogueStructure()
+{
+    DialogueDocument document;
+    bool ok = document.load(dialogueFixture());
+    const QByteArray original = document.serializedBytes();
+    ok = check(document.moveLine("greeting", 2, 1) &&
+        document.line("greeting", 1).text == QString::fromUtf8("无头像变更") &&
+        document.resolvedPortrait("greeting", 1).reference == "hero.mpc" &&
+        document.resolvedPortrait("greeting", 2).reference.isEmpty(),
+        "moving a line across portrait sides preserves the portrait attached to its text") && ok;
+    ok = check(document.insertLine("greeting", 1, "inserted") && document.removeLine("greeting", 0) &&
+        document.line("greeting", 1).text == QString::fromUtf8("无头像变更") &&
+        document.resolvedPortrait("greeting", 1).reference == "hero.mpc",
+        "inserting and removing a portrait source does not change later inherited portraits") && ok;
+    ok = check(document.copySection("greeting", "copied") && document.renameSection("copied", "renamed") &&
+        document.serializedBytes().count("FutureKey=keep-me") == 2 &&
+        document.serializedBytes().count(QString::fromUtf8("（作者场景说明）").toUtf8()) == 2 &&
+        document.serializedBytes().count(QByteArray::fromHex("efbbbf")) == 1 &&
+        document.removeSection("renamed") && !document.hasSection("renamed"),
+        "copy and rename sections preserve unknown keys, legacy lines, comments and one leading BOM") && ok;
+    DialogueDocument sparse;
+    sparse.load("[gap]\r\n1=one\r\n3=three\r\nhead3=portrait.mpc\r\n");
+    const QByteArray sparseBytes = sparse.serializedBytes();
+    ok = check(!sparse.canReorderLines("gap") && !sparse.insertLine("gap", 1, "new") &&
+        sparse.serializedBytes() == sparseBytes,
+        "sparse legacy numbering is retained instead of being overwritten by insertion") && ok;
+    DialogueDocument inherited;
+    inherited.load("[part]\r\n1=first\r\nhead1=hero.mpc\r\n2=second\r\n3=third\r\nhead3=NoHeadChange\r\n");
+    ok = check(inherited.line("part", 2).portraitMode == DialoguePortraitMode::KeepPrevious &&
+        inherited.resolvedPortrait("part", 2).reference == "hero.mpc" &&
+        inherited.setPortrait("part", 2, DialoguePortraitMode::KeepPrevious) &&
+        inherited.serializedBytes().contains("head3=NoHeadChange"),
+        "runtime NoHeadChange means inheritance and is retained on an unchanged save") && ok;
+    const QString calls = "-- talk('comment')\nlocal text = \"talk('text')\"\nobj.talk('member')\nfunction talk(x) end\ntalk([=[real]=])\n";
+    const auto references = DialogueDocument::findLiteralTalkReferences(calls);
+    ok = check(references.size() == 1 && references.front().section == "real" && references.front().line == 5,
+        "dialogue entry discovery parses real Lua calls, including long strings, rather than comments or ordinary text") && ok;
+    return ok;
+}
+
+QByteArray dialogueBytes(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+bool testDialogueAuthoringLifecycle()
+{
+    QTemporaryDir directory;
+    const QString root = directory.filePath("assets");
+    const QString talk = QDir(root).filePath("script/map/test/talk.txt");
+    QDir().mkpath(QFileInfo(talk).path());
+    if (!writeRawFile(talk, "[Name]\r\n1=test\r\n")) return false;
+    DialogueEditorWindow window;
+    window.setAssetsBasePath(root);
+    QString error;
+    if (!window.openFile(talk) || !window.createSection("hello", false, &error)) return false;
+    auto* text = window.findChild<QPlainTextEdit*>("dialogueTextEdit");
+    auto* speaker = window.findChild<QLineEdit*>("dialogueSpeakerEdit");
+    text->setPlainText(QString::fromUtf8("第一句"));
+    speaker->setText(QString::fromUtf8("少侠"));
+    bool ok = check(window.desktopRunDocumentSnapshot().bytes.contains(QString::fromUtf8("少侠：第一句").toUtf8()) &&
+        window.saveFile(), "new section and focused text enter the saved dialogue and playtest snapshot");
+    ok = check(window.insertLine(1, &error), "insert a dialogue line: " + error) && ok;
+    text->setPlainText(QString::fromUtf8("第二句"));
+    ok = check(window.saveFile() && window.createSection("copy", true, &error) && window.currentSectionName() == "copy",
+        "copy a whole section and select the copy for editing") && ok;
+    ok = check(window.deleteSection(&error), "delete an unused section") && ok;
+    auto* undo = window.findChild<QUndoStack*>("dialogueUndoStack");
+    undo->undo();
+    DialogueDocument snapshot;
+    snapshot.load(window.desktopRunDocumentSnapshot().bytes);
+    ok = check(snapshot.hasSection("copy"), "undo restores deleted section and its complete lines") && ok;
+    undo->redo();
+    if (!window.saveFile() || !window.selectSection("hello")) return false;
+    const QString call = QDir(root).filePath("script/map/test/use.lua");
+    const QString other = QDir(root).filePath("script/map/other/use.lua");
+    const QString common = QDir(root).filePath("script/common/use.lua");
+    QDir().mkpath(QFileInfo(other).path());
+    QDir().mkpath(QFileInfo(common).path());
+    writeRawFile(call, "-- talk('hello')\ntalk('hello')\ntalk(part)\n");
+    writeRawFile(other, "talk('hello')\n");
+    writeRawFile(common, "talk('hello')\n");
+    const auto report = window.currentReferences();
+    ok = check(report.occurrences.size() == 1 && report.dynamicReferences.size() == 2 && report.errors.isEmpty(),
+        "dialogue references distinguish matching-map calls, other maps and unresolved caller context") && ok;
+    ok = check(!window.deleteSection(&error) && window.renameSection("renamed", &error) &&
+        dialogueBytes(call).contains("talk(\"renamed\")") && dialogueBytes(call).contains("-- talk('hello')") &&
+        dialogueBytes(other) == "talk('hello')\n" && dialogueBytes(common) == "talk('hello')\n",
+        "referenced section cannot be deleted; rename updates only established matching-map calls: " + error) && ok;
+    DialogueDocument saved;
+    ok = check(saved.openFile(talk) && saved.hasSection("renamed") && saved.lineCount("renamed") == 2 &&
+        !saved.hasSection("copy"), "reopen the renamed dialogue with its final line order") && ok;
+    const QByteArray external = dialogueBytes(talk) + "; external\r\n";
+    writeRawFile(talk, external);
+    ok = check(!window.renameSection("race", &error) && dialogueBytes(talk) == external &&
+        dialogueBytes(call).contains("talk(\"renamed\")"),
+        "external dialogue changes reject the multi-file rename without touching scripts") && ok;
+    return ok;
+}
+
+bool testInheritedContentAuthoring()
+{
+    QTemporaryDir directory;
+    const QString base = directory.filePath("base");
+    const QString local = directory.filePath("local");
+    for (const QString& folder : {"base/ini/goods", "base/ini/buy", "base/script/map/test", "base/asf/goods",
+                                  "base/asf/portrait", "local", "common"})
+        if (!QDir().mkpath(directory.filePath(folder))) return false;
+    writeRawFile(directory.filePath("resources.ini"), "[Collection]\nCommonPath=common\n");
+    writeRawFile(QDir(base).filePath("game_profile.ini"), "[Game]\nId=BASE\nType=1\nVersion=1.0.0\n");
+    writeRawFile(QDir(local).filePath("game_profile.ini"),
+        "[Game]\nId=LOCAL\nType=1\nVersion=1.0.0\n[Resource]\nDependencyId=BASE\n");
+    const QByteArray goodsBytes = "[Init]\r\nName=Inherited\r\nKind=0\r\nImage=drug.png\r\nLife=40\r\nUnknown=keep\r\n";
+    const QByteArray shopBytes = "[Head]\r\nCount=1\r\n[1]\r\nIniFile=inherited.ini\r\nNumber=1\r\n";
+    const QByteArray talkBytes = "[part]\r\n1=Hello\r\nhead1=hero.png\r\nFuture=keep\r\n";
+    writeRawFile(QDir(base).filePath("ini/goods/inherited.ini"), goodsBytes);
+    writeRawFile(QDir(base).filePath("ini/buy/inherited.ini"), shopBytes);
+    writeRawFile(QDir(base).filePath("script/map/test/talk.txt"), talkBytes);
+    QImage image(16, 16, QImage::Format_ARGB32);
+    image.fill(Qt::green);
+    image.save(QDir(base).filePath("asf/goods/drug.png"), "PNG");
+    image.save(QDir(base).filePath("asf/portrait/hero.png"), "PNG");
+    GoodsShopEditorWindow goods;
+    goods.setAssetsBasePath(local);
+    const QString localGoods = QDir(local).filePath("ini/goods/inherited.ini");
+    if (!goods.openFile(localGoods)) return false;
+    bool ok = check(ContentAuthoring::resources(ContentKind::Goods, local).size() == 1 &&
+        !goods.findChild<MpcPreviewLabel*>("goodsImagePreview")->currentPixmapSize().isEmpty(),
+        "inherited goods appear in the catalog and resolve their image") ;
+    goods.findChild<QLineEdit*>("goodsNameEdit")->setText("Project override");
+    ok = check(goods.saveFile() && dialogueBytes(QDir(base).filePath("ini/goods/inherited.ini")) == goodsBytes &&
+        dialogueBytes(localGoods).contains("Unknown=keep"), "saving inherited goods only writes the project override") && ok;
+    QString error;
+    ok = check(goods.deleteContentFile(&error) && !QFileInfo::exists(localGoods) && goods.displayName() == "Inherited",
+        "deleting an inherited-goods override restores the base while preserving its shop reference: " + error) && ok;
+    GoodsShopEditorWindow shop;
+    shop.setAssetsBasePath(local);
+    if (!shop.openFile(QDir(local).filePath("ini/buy/inherited.ini"))) return false;
+    const auto* items = shop.findChild<QTableWidget*>("shopItemsTable");
+    ok = check(items->rowCount() == 1 && items->item(0, 1)->text() == "Inherited",
+        "inherited shop rows resolve the effective inherited goods name") && ok;
+    DialogueEditorWindow dialogue;
+    dialogue.setAssetsBasePath(local);
+    const QString localTalk = QDir(local).filePath("script/map/test/talk.txt");
+    if (!dialogue.openFile(localTalk, "part")) return false;
+    ok = check(!dialogue.findChild<MpcPreviewLabel*>("dialoguePortraitPreview")->currentPixmapSize().isEmpty(),
+        "inherited dialogue resolves its real portrait") && ok;
+    dialogue.findChild<QPlainTextEdit*>("dialogueTextEdit")->setPlainText("Project dialogue");
+    ok = check(dialogue.saveFile() && dialogueBytes(QDir(base).filePath("script/map/test/talk.txt")) == talkBytes &&
+        dialogueBytes(localTalk).contains("Future=keep"), "saving inherited dialogue preserves the base and unknown fields") && ok;
+    return ok;
+}
+
 bool testDialogueEditorMinimumLoop()
 {
     QTemporaryDir directory;
@@ -250,7 +407,7 @@ bool testDialogueEditorMinimumLoop()
                            .toUtf8()) &&
                    snapshot.bytes.contains("head1=hero.mpc") &&
                    snapshot.bytes.contains("FutureKey=keep-me"),
-               "flush pending dialogue fields into the playtest snapshot") && ok;
+               "include pending dialogue fields in the playtest snapshot") && ok;
 
     window.setCaller(scriptPath, 1, 1);
     QString returnedPath;
@@ -267,7 +424,9 @@ bool testDialogueEditorMinimumLoop()
                    returnedLine == 1,
                "return to the exact script call location") && ok;
 
-    undo->undo();
+    auto* pendingUndo = window.findChild<QAction*>("dialogueUndoAction");
+    ok = check(pendingUndo && pendingUndo->isEnabled(), "focused dialogue fields enable the author undo action") && ok;
+    pendingUndo->trigger();
     QApplication::processEvents();
     ok = check(speaker->text() == QStringLiteral("飞云") &&
                    text->toPlainText() == QStringLiteral("你好\n少侠") &&
@@ -435,6 +594,9 @@ int main(int argc, char* argv[])
     bool ok = true;
     ok = testDialogueDocument() && ok;
     ok = testDialogueReferences() && ok;
+    ok = testDialogueStructure() && ok;
+    ok = testDialogueAuthoringLifecycle() && ok;
+    ok = testInheritedContentAuthoring() && ok;
     ok = testDialogueEditorMinimumLoop() && ok;
     ok = testMainWindowDialogueEntryPoints() && ok;
     return ok ? 0 : 1;

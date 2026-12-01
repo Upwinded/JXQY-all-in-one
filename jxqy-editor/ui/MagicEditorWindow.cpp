@@ -1310,6 +1310,7 @@ void MagicEditorWindow::refreshLevelEffectControls()
             specialKindCombo->addItem(tr("冻结"), 1);
             specialKindCombo->addItem(tr("中毒"), 2);
             specialKindCombo->addItem(tr("石化"), 3);
+            specialKindCombo->addItem(tr("定身"), 10);
         }
         int specialIndex = specialKindCombo->findData(specialKind);
         if (specialIndex < 0)

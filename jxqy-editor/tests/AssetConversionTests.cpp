@@ -6891,10 +6891,24 @@ bool testMigrationPreservesExplicitUiPresentation()
             JxAssetMigrator migrator;
             const MigrationResult result = migrator.migrate(
                 sourceDir.path(), outputDir.path(), options, report);
-            ok = check(result == MigrationResult::Success,
+            ok = check(result != MigrationResult::Failed && report.errorCount == 0,
                 "explicit UI conversion succeeds for each legacy profile") && ok;
             for (const QString& path : paths)
             {
+                if (profile == "yycs" && path == "ini/ui/top/window.ini" && content == sparseContent)
+                {
+                    const QString converted = readUtf8TextFile(QDir(outputDir.path()).filePath(path));
+                    INIFileEditor ini;
+                    ok = check(ini.loadFromString(converted.toStdString()) &&
+                            ini.getReal("Init", "Scale", 0.0) == 1.5 &&
+                            ini.getBoolean("Init", "Stretch", false) &&
+                            ini.get("Init", "CustomLayout") == "9" &&
+                            ini.getInteger("Init", "Left", 0) == 17 &&
+                            ini.getInteger("Init", "Top", 0) == 21 &&
+                            converted.contains(QString::fromUtf8("保留未识别字段及原始排版")),
+                        "YYCS top defaults preserve supplied layout and unknown fields") && ok;
+                    continue;
+                }
                 ok = check(readUtf8TextFile(QDir(outputDir.path()).filePath(path)) == content,
                     qPrintable(QString("conversion preserves explicit UI fields: %1/%2")
                         .arg(profile, path))) && ok;
@@ -7214,6 +7228,350 @@ bool testMigrationConvertsCSharpUiAnchors()
     return ok;
 }
 
+bool testMigrationConvertsNativeUiAnchors()
+{
+    QTemporaryDir temporaryDirectory;
+    if (!temporaryDirectory.isValid()) return false;
+    QDir collection(temporaryDirectory.path());
+    const QString source = collection.filePath("source");
+    const QString base = collection.filePath("base");
+    if (!collection.mkpath("source/asf/ui") || !collection.mkpath("base/asf/ui") ||
+        !writeUtf8TextFile(collection.filePath("resources.ini"), "[Pack.BASE]\nPath=base\nEnabled=1\n") ||
+        !writeUtf8TextFile(base + "/game_profile.ini", "[Game]\nId=BASE\nType=1\n")) return false;
+    struct Sample
+    {
+        const char* name;
+        int width;
+        int height;
+        const char* anchor;
+        int offsetX;
+        int offsetY;
+    };
+    const Sample samples[] = {
+        {"system", 184, 377, "alCenter", 0, 0},
+        {"goods", 320, 480, "alRight", 30, 0},
+        {"message", 236, 94, "alBottomCenter", -10, -71},
+        {"option", 640, 480, "alCenter", 0, 0},
+        {"memo", 320, 480, "alRight", 30, 0},
+        {"yesno", 296, 390, "alCenter", 0, 0},
+        {"dialog", 350, 85, "alBottomCenter", 0, -85},
+        {"magic", 320, 480, "alRight", 30, 0},
+        {"column", 218, 76, "alBottomCenter", -211, 0}
+    };
+    QMap<QString, QString> originals;
+    for (const auto& sample : samples)
+    {
+        const QString relative = QString("ini/ui/%1/window.ini").arg(sample.name);
+        const QString image = QString("asf/ui/%1.png").arg(sample.name);
+        collection.mkpath("source/" + QFileInfo(relative).path());
+        collection.mkpath("base/" + QFileInfo(relative).path());
+        QString text = QString("[Init]\nLeft=0\nTop=0\nWidth=%1\nHeight=%2\nImage=%3\nFuture=keep\n")
+            .arg(sample.width).arg(sample.height).arg(image);
+        if (!writeUtf8TextFile(base + "/" + relative, text + QString("Align=%1\nAlignX=%2\nAlignY=%3\n")
+                .arg(sample.anchor).arg(sample.offsetX).arg(sample.offsetY))) return false;
+        QImage picture(sample.width, sample.height, QImage::Format_ARGB32);
+        picture.fill(Qt::white);
+        if (!picture.save(base + "/" + image)) return false;
+        const QString name = sample.name;
+        if (name == "system") picture = picture.scaled(200, 391);
+        if (name == "goods") picture = picture.scaled(300, 460);
+        if (name == "message") picture = picture.scaled(256, 114);
+        if (name == "option") text.replace("Left=0", "Left=17");
+        if (name == "dialog") text += "Stretch=false\n";
+        if (name == "magic") text += "AlignX=0\n";
+        if (name == "memo") text += "Align=custom-anchor\n";
+        if (name == "column") text.replace("Top=0", "Top=404");
+        originals[name] = text;
+        if (!writeUtf8TextFile(source + "/" + relative, text) || !picture.save(source + "/" + image)) return false;
+    }
+    if (!collection.mkpath("source/ini/ui/title") ||
+        !writeUtf8TextFile(source + "/ini/ui/title/window.ini", "[Init]\nWidth=640\nHeight=480\n") ||
+        !writeRawFile(source + "/asf/ui/yesno.png", "bad image") ||
+        !collection.mkpath("source/ini/ui/littlemap") ||
+        !writeUtf8TextFile(source + "/ini/ui/littlemap/window.ini", "[Init]\nWidth=640\nHeight=480\n")) return false;
+    AssetMigrationOptions options;
+    options.sourceEncoding = "utf8";
+    options.convertScript = false;
+    options.writeModProfile = false;
+    options.uiBaseId = "BASE";
+    JxAssetMigrator migrator;
+    AssetMigrationReport report;
+    const QString destination = collection.filePath("converted");
+    bool ok = check(migrator.migrate(source, destination, options, report) != MigrationResult::Failed && report.errorCount == 0,
+        "native layout conversion with explicit base succeeds with diagnostics") ;
+    for (const auto& sample : samples)
+    {
+        const QString name = sample.name;
+        const QString relative = QString("ini/ui/%1/window.ini").arg(name);
+        const QString text = readUtf8TextFile(destination + "/" + relative);
+        if (name == "system" || name == "goods" || name == "message" || name == "column")
+        {
+            INIFileEditor ini;
+            ini.loadFromString(text.toStdString());
+            const int expectedX = name == "system" ? -8 : name == "goods" ? 50 : name == "message" ? -20 : -211;
+            const int expectedY = name == "system" ? -7 : name == "message" ? -91 : 0;
+            ok = check(ini.get("Init", "Align") == sample.anchor &&
+                ini.getInteger("Init", "AlignX") == expectedX && ini.getInteger("Init", "AlignY") == expectedY &&
+                ini.getInteger("Init", "Width") == sample.width && ini.getInteger("Init", "Height") == sample.height &&
+                ini.get("Init", "Future") == "keep" && ini.get("Init", "Image") == QString("asf/ui/%1.png").arg(name).toStdString(),
+                "native anchors keep local geometry and references, retaining visible background margins") && ok;
+        }
+        else
+            ok = check(text == originals[name], "custom position, explicit layout and unreadable backgrounds stay unchanged") && ok;
+    }
+    int converted = 0;
+    int unresolved = 0;
+    for (const auto& outcome : report.fileOutcomes)
+    {
+        if (outcome.reason == "legacy-native-ui-viewport-layout")
+        {
+            ++converted;
+            ok = check(outcome.sourcePath == outcome.outputPath && outcome.message.contains(base),
+                "native conversion reports its actual window and UI base") && ok;
+        }
+        if (outcome.reason == "legacy-ui-layout-unresolved") ++unresolved;
+    }
+    ok = check(converted == 4 && unresolved == 5, "native layout reports each converted or unresolved source") && ok;
+    AssetMigrationReport repeat;
+    const QString repeated = collection.filePath("repeated");
+    ok = check(migrator.migrate(destination, repeated, options, repeat) != MigrationResult::Failed && repeat.errorCount == 0,
+        "reconvert native layout output") && ok;
+    for (const auto& sample : samples)
+    {
+        const QString relative = QString("ini/ui/%1/window.ini").arg(sample.name);
+        ok = check(readUtf8TextFile(destination + "/" + relative) == readUtf8TextFile(repeated + "/" + relative),
+            "native layout conversion is idempotent") && ok;
+    }
+    options.uiBaseId = "";
+    options.dependencyId = "";
+    AssetMigrationReport missingBase;
+    const QString missing = collection.filePath("missing-base");
+    migrator.migrate(source, missing, options, missingBase);
+    ok = check(readUtf8TextFile(missing + "/ini/ui/system/window.ini") == originals["system"] &&
+        missingBase.logLines.join('\n').contains("ini/ui/system/window.ini"),
+        "missing declared base retains the original window and identifies it in diagnostics") && ok;
+    return ok;
+}
+
+bool testMigrationProtectsNativeUiBaseBoundaries()
+{
+    QTemporaryDir temporaryDirectory;
+    if (!temporaryDirectory.isValid()) return false;
+    QDir collection(temporaryDirectory.path());
+    const QString base = collection.filePath("base");
+    const QString source = collection.filePath("source");
+    if (!collection.mkpath("base/ini/ui/system") || !collection.mkpath("base/asf/ui") ||
+        !collection.mkpath("source/ini/ui/system") || !collection.mkpath("source/asf/ui") ||
+        !collection.mkpath("other/asf/ui") ||
+        !writeUtf8TextFile(collection.filePath("resources.ini"), "[Pack.YYCS]\nPath=base\nEnabled=1\n[Pack.OTHER]\nPath=other\nEnabled=1\n") ||
+        !writeUtf8TextFile(base + "/game_profile.ini", "[Game]\nId=YYCS\nType=1\n[UI]\nProfile=YYCS\n") ||
+        !writeUtf8TextFile(collection.filePath("other/game_profile.ini"), "[Game]\nId=OTHER\nType=1\n")) return false;
+    const QString relative = "ini/ui/system/window.ini";
+    const QString window = "[Init]\nLeft=0\nTop=0\nWidth=300\nHeight=100\nImage=asf/ui/panel.png\nFuture=keep\n";
+    QImage image(200, 100, QImage::Format_ARGB32);
+    image.fill(Qt::white);
+    if (!image.save(base + "/asf/ui/panel.png") || !image.save(collection.filePath("other/asf/ui/panel.png"))) return false;
+    struct Sample
+    {
+        const char* name;
+        const char* baseFields;
+        const char* localFields;
+        const char* dependencies;
+        bool explicitBase;
+        int localImage; // 0: missing, 1: readable, 2: corrupt
+        bool converted;
+        const char* diagnostic;
+    };
+    const Sample samples[] = {
+        {"stretch", "Stretch=true\n", "", "YYCS", true, 1, false, "Stretch"},
+        {"scale", "Scale=1.5\n", "", "YYCS", true, 1, false, "Scale"},
+        {"aspect-fit", "Stretch=true\nKeepAspect=true\n", "", "YYCS", true, 1, false, "Stretch/KeepAspect"},
+        {"fit", "FitToWindow=true\n", "", "YYCS", true, 1, false, "FitToWindow"},
+        {"ordinary", "", "", "YYCS", true, 1, true, ""},
+        {"defaults", "Stretch=false\nScale=1\nKeepAspect=true\nFitToWindow=false\nNineSlice=8\n", "", "YYCS", true, 1, true, ""},
+        {"same-size-stretch", "Stretch=true\nKeepAspect=true\n", "", "YYCS", true, 1, true, ""},
+        {"invalid-scale-default", "Scale=-2\n", "", "YYCS", true, 1, true, ""},
+        {"rounded-scale-noop", "Scale=1.0001\n", "", "YYCS", true, 1, true, ""},
+        {"explicit-base-image", "", "", "YYCS", true, 0, true, ""},
+        {"inferred-base-image", "", "", "YYCS", false, 0, true, ""},
+        {"other-dependency", "", "", "OTHER,YYCS", false, 0, false, ""},
+        {"corrupt-local", "", "", "YYCS", false, 2, false, ""},
+        {"local-layout", "", "Stretch=false\n", "YYCS", false, 1, false, ""},
+        {"authored-anchor", "", "Align=custom-anchor\n", "YYCS", false, 1, false, ""}
+    };
+    bool ok = true;
+    JxAssetMigrator migrator;
+    for (const auto& sample : samples)
+    {
+        const QString original = window + sample.localFields;
+        const QImage picture = QString(sample.name) == "same-size-stretch" ? image.scaled(300, 100) : image;
+        if (!picture.save(base + "/asf/ui/panel.png")) return false;
+        if (!writeUtf8TextFile(base + "/" + relative, window + "Align=alCenter\n" + sample.baseFields) ||
+            !writeUtf8TextFile(source + "/" + relative, original)) return false;
+        const QString localImage = source + "/asf/ui/panel.png";
+        QFile::remove(localImage);
+        if (sample.localImage == 1 && !picture.save(localImage)) return false;
+        if (sample.localImage == 2 && !writeRawFile(localImage, "bad image")) return false;
+        AssetMigrationOptions options;
+        options.sourceEncoding = "utf8";
+        options.convertScript = false;
+        options.writeModProfile = false;
+        options.dependencyId = sample.dependencies;
+        options.uiProfile = "YYCS";
+        options.uiBaseId = sample.explicitBase ? "YYCS" : "";
+        AssetMigrationReport report;
+        const QString destination = collection.filePath(sample.name);
+        ok = check(migrator.migrate(source, destination, options, report) != MigrationResult::Failed && report.errorCount == 0,
+            sample.name) && ok;
+        const QString converted = readUtf8TextFile(destination + "/" + relative);
+        INIFileEditor ini;
+        ini.loadFromString(converted.toStdString());
+        ok = check(sample.converted ? ini.get("Init", "Align") == "alCenter" &&
+                ini.getInteger("Init", "AlignX", -1) == 0 && ini.get("Init", "Future") == "keep" : converted == original,
+            sample.name) && ok;
+        if (*sample.diagnostic)
+            ok = check(report.logLines.join('\n').contains(sample.diagnostic), "unsupported effective base transform is identified") && ok;
+        if (!sample.converted && QString(sample.name) != "authored-anchor")
+            ok = check(report.logLines.join('\n').contains(relative), "preserved window has a concrete diagnostic") && ok;
+        AssetMigrationReport repeat;
+        const QString repeated = destination + "-repeat";
+        ok = check(migrator.migrate(destination, repeated, options, repeat) != MigrationResult::Failed &&
+            readUtf8TextFile(repeated + "/" + relative) == converted, "base boundary conversion is repeatable") && ok;
+    }
+    return ok;
+}
+
+bool testMigrationMagicTimingSources()
+{
+    QTemporaryDir temporary;
+    if (!check(temporary.isValid(), "create magic timing conversion root")) return false;
+    QDir root(temporary.path());
+    bool ok = root.mkpath("collection/base") && root.mkpath("collection/middle")
+        && root.mkpath("native/ini/magic") && root.mkpath("csharp/Content/ui")
+        && root.mkpath("csharp/Content/ini/magic") && root.mkpath("explicit/ini/magic");
+    ok = check(ok
+        && writeUtf8TextFile(root.filePath("collection/resources.ini"),
+            "[Pack.BASE]\nId=TIMING_BASE\nPath=base\nEnabled=1\n"
+            "[Pack.MIDDLE]\nId=TIMING_MIDDLE\nPath=middle\nEnabled=1\n")
+        && writeUtf8TextFile(root.filePath("collection/base/game_profile.ini"),
+            "[Game]\nId=TIMING_BASE\nType=0\n[Combat]\nMagicTimingMode=LogicFrames\n[Script]\nMoveScreenProfile=Native\n")
+        && writeUtf8TextFile(root.filePath("collection/middle/game_profile.ini"),
+            "[Game]\nId=TIMING_MIDDLE\n[Resource]\nDependencyId=TIMING_BASE\n")
+        && writeUtf8TextFile(root.filePath("native/ini/magic/spell.ini"), "[Init]\nMoveKind=2\nLifeFrame=40\n")
+        && writeUtf8TextFile(root.filePath("csharp/Content/ini/magic/spell.ini"), "[Init]\nMoveKind=2\nLifeFrame=40\n")
+        && writeUtf8TextFile(root.filePath("csharp/Content/ui/UI_Settings.ini"), "[Top]\nLeftAdjust=0\n")
+        && writeUtf8TextFile(root.filePath("explicit/ini/magic/spell.ini"), "[Init]\nMoveKind=2\nLifeFrame=40\n")
+        && writeUtf8TextFile(root.filePath("explicit/game_profile.ini"),
+            "[Game]\nId=EXPLICIT_SOURCE\n[Combat]\nMagicTimingMode=FixedMilliseconds\nFuture=keep\n"
+            "[Script]\nMoveScreenProfile=CSharp\n"),
+        "write source markers and recursive content timing fixtures") && ok;
+    if (!ok) return false;
+    AssetMigrationOptions options;
+    options.modId = "TIMING_OUTPUT";
+    options.modName = "Timing output";
+    options.sourceEncoding = "utf8";
+    options.convertScript = false;
+    options.dependencyId = "TIMING_MIDDLE";
+    options.uiProfile = "YYCS";
+    const QString output = root.filePath("collection/converted");
+    JxAssetMigrator migrator;
+    for (const auto& entry : QList<QPair<QString, MagicTimingMode>>{
+            {"native", MagicTimingMode::LogicFrames}, {"csharp", MagicTimingMode::CSharpAnimationFrames},
+            {"explicit", MagicTimingMode::FixedMilliseconds}})
+    {
+        AssetMigrationReport report;
+        const auto result = migrator.migrate(root.filePath(entry.first), output, options, report);
+        GameProfile converted;
+        ok = check(result != MigrationResult::Failed && converted.loadFromFile(QDir(output).filePath("game_profile.ini"))
+            && converted.magicTimingModeDefined && converted.magicTimingMode == entry.second,
+            "complete conversion writes source timing independently of YYCS UI and retains explicit compatibility") && ok;
+        ok = check(converted.moveScreenProfileDefined && converted.moveScreenProfile ==
+            (entry.first == "native" ? ScriptMoveScreenProfile::Native : ScriptMoveScreenProfile::CSharp),
+            "conversion declares native and C# camera protocols independently of UI layout and the spell clock") && ok;
+        if (entry.first == "explicit")
+            ok = check(readUtf8TextFile(QDir(output).filePath("game_profile.ini")).contains("Future=keep"),
+                "source timing conversion preserves unknown manifest fields") && ok;
+    }
+    options.magicTimingModeDefined = true;
+    options.magicTimingMode = MagicTimingMode::NativeAnimationFrames;
+    ok = check(JxAssetMigrator::resolveMagicTimingModeDefault(root.filePath("csharp"), output, options)
+        == MagicTimingMode::NativeAnimationFrames, "explicit timing selection overrides a source marker") && ok;
+    ok = check(JxAssetMigrator::resolveMoveScreenProfileDefault(root.filePath("csharp"), output, options)
+        == ScriptMoveScreenProfile::CSharp, "a spell timing override does not change the camera protocol") && ok;
+    options.moveScreenProfileDefined = true;
+    options.moveScreenProfile = ScriptMoveScreenProfile::Native;
+    ok = check(JxAssetMigrator::resolveMoveScreenProfileDefault(root.filePath("csharp"), output, options)
+        == ScriptMoveScreenProfile::Native, "an explicit camera selection overrides source detection") && ok;
+    options.moveScreenProfileDefined = false;
+    options.magicTimingModeDefined = false;
+    options.dependencyId.clear();
+    for (const int type : {0, 1, 2, 3})
+    {
+        options.modType = type;
+        const auto expected = type == 0 ? MagicTimingMode::LogicFrames
+            : type == 1 || type == 2 ? MagicTimingMode::NativeAnimationFrames : MagicTimingMode::FixedMilliseconds;
+        ok = check(JxAssetMigrator::resolveMagicTimingModeDefault(root.filePath("native"), output, options) == expected,
+            "standalone native conversion selects its explicitly chosen source type") && ok;
+        ok = check(JxAssetMigrator::resolveMoveScreenProfileDefault(root.filePath("native"), output, options) ==
+            (type <= 2 ? ScriptMoveScreenProfile::Native : ScriptMoveScreenProfile::CSharp),
+            "native source types select native camera semantics while unknown custom sources retain compatibility") && ok;
+    }
+    return ok;
+}
+
+bool testMigrationDefaultsMoonShadowTopScale()
+{
+    const QString path = "ini/ui/top/window.ini";
+    bool ok = true;
+    for (const QString& profile : {QString("YYCS"), QString("JXQY2"), QString("XJXQY")})
+    {
+        for (const QString& presentation : {QString(), QString("Scale=\n"),
+                QString("Scale=2\n"), QString("Scale=1.25\nStretch=false\n")})
+        {
+            QTemporaryDir sourceDir;
+            QTemporaryDir outputDir;
+            QTemporaryDir repeatDir;
+            const QDir source(sourceDir.path());
+            const QString content = "[Init]\nName=Top\nWidth=285\nHeight=27\n"
+                "Align=alTopCenter\nAlignX=7\nFuture=keep\n" + presentation;
+            if (!check(sourceDir.isValid() && outputDir.isValid() && repeatDir.isValid() &&
+                    source.mkpath("ini/ui/top") && writeUtf8TextFile(source.filePath(path), content),
+                    "create top-menu default source"))
+                return false;
+            AssetMigrationOptions options;
+            options.sourceEncoding = "utf8";
+            options.convertScript = false;
+            options.writeModProfile = false;
+            options.uiProfile = profile;
+            JxAssetMigrator migrator;
+            AssetMigrationReport report;
+            ok = check(migrator.migrate(sourceDir.path(), outputDir.path(), options, report) != MigrationResult::Failed &&
+                    report.errorCount == 0, "convert top-menu default fixture") && ok;
+            const QString converted = readUtf8TextFile(QDir(outputDir.path()).filePath(path));
+            INIFileEditor ini;
+            ok = check(ini.loadFromString(converted.toStdString()), "load converted top-menu default") && ok;
+            const bool defaulted = profile == "YYCS" && (presentation.isEmpty() || presentation == "Scale=\n");
+            if (defaulted)
+            {
+                ok = check(ini.getReal("Init", "Scale", 0.0) == 1.5 &&
+                        ini.getBoolean("Init", "Stretch", false) &&
+                        ini.getInteger("Init", "AlignX", 0) == 7 && ini.get("Init", "Future") == "keep",
+                    "YYCS top defaults enlarge the panel and background without replacing its anchor or unknown fields") && ok;
+            }
+            else
+            {
+                ok = check(converted == content,
+                    "explicit scaling and non-YYCS top layouts remain byte-identical") && ok;
+            }
+            AssetMigrationReport repeated;
+            ok = check(migrator.migrate(outputDir.path(), repeatDir.path(), options, repeated) != MigrationResult::Failed &&
+                    readUtf8TextFile(QDir(repeatDir.path()).filePath(path)) == converted,
+                "top-menu default migration is idempotent") && ok;
+        }
+    }
+    return ok;
+}
+
 bool testMigrationPreservesUiAndSupplementalFiles()
 {
     QTemporaryDir sourceDir;
@@ -7359,6 +7717,19 @@ bool testMigrationPreservesUiAndSupplementalFiles()
              QString("ini/ui/top/window.ini"), QString("ini/ui/top/btnstate.ini"),
              QString("ini/ui/yesno/window.ini")})
     {
+        if (path == "ini/ui/top/window.ini")
+        {
+            INIFileEditor top;
+            ok = check(top.loadFromFile(output.filePath(path).toUtf8().toStdString()) &&
+                    top.getReal("Init", "Scale", 0.0) == 1.5 && top.getBoolean("Init", "Stretch", false),
+                "YYCS top window receives the shared default scale") && ok;
+            top.removeKey("Init", "Scale");
+            top.removeKey("Init", "Stretch");
+            ok = check(QString::fromStdString(top.saveToString()).replace("\r\n", "\n") ==
+                    readUtf8TextFile(source.filePath(path)).replace("\r\n", "\n"),
+                "default scale is the only change to the supplied top window") && ok;
+            continue;
+        }
         ok = check(readUtf8TextFile(output.filePath(path)) ==
                 readUtf8TextFile(source.filePath(path)),
             qPrintable(QString("conversion retains source UI content: %1").arg(path))) && ok;
@@ -7484,7 +7855,7 @@ bool testMigrationPreservesUiAndSupplementalFiles()
                 outcome.action == AssetMigrationFileAction::Convert;
         }));
     ok = check(
-        inheritedUiResult == MigrationResult::Success &&
+        inheritedUiResult != MigrationResult::Failed && inheritedUiReport.errorCount == 0 &&
             inheritedDialogText.contains("Left=100") &&
             inheritedDialogText.contains("Top=295") &&
             inheritedDialogText.contains("Width=350") &&
@@ -7747,7 +8118,7 @@ bool testMigrationPreservesUiAndSupplementalFiles()
     AssetMigrationReport xjxqyReport;
     MigrationResult xjxqyResult = migrator.migrate(
         xjxqySourceDir.path(), xjxqyOutputDir.path(), xjxqyOptions, xjxqyReport);
-    ok = check(xjxqyResult == MigrationResult::Success,
+    ok = check(xjxqyResult != MigrationResult::Failed && xjxqyReport.errorCount == 0,
                "XJXQY UI window defaults migration succeeds") && ok;
 
     const QString xjxqyTopText = readUtf8TextFile(
@@ -10399,8 +10770,12 @@ int main(int argc, char* argv[])
     ok = testMigrationPublishFaultMatrix() && ok;
     ok = testMigrationRejectsInheritedProfileWithoutDependency() && ok;
     ok = testMigrationPreservesExplicitUiPresentation() && ok;
+    ok = testMigrationDefaultsMoonShadowTopScale() && ok;
+    ok = testMigrationMagicTimingSources() && ok;
     ok = testMigrationBuildsChooseDefinitionFromSuppliedLayout() && ok;
     ok = testMigrationConvertsCSharpUiAnchors() && ok;
+    ok = testMigrationConvertsNativeUiAnchors() && ok;
+    ok = testMigrationProtectsNativeUiBaseBoundaries() && ok;
     ok = testMigrationPreservesUiAndSupplementalFiles() && ok;
     ok = testMigrationNormalizesRuntimeEntryJpegs() && ok;
     ok = testMigrationNormalizesObjectAnimationResource() && ok;

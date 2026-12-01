@@ -81,7 +81,7 @@ MenuPageContext MenuPageContext::resolve(const QString& activePackRoot)
 
 QStringList MenuPageContext::pages()
 {
-    return {"goods", "equip", "state", "tooltip", "title", "titleteam", "system", "option", "saveload", "buysell", "yesno", "partnerhead", "magic", "xiulian", "memo", "dialog", "choose", "message", "timer", "systemnotice", "scriptmessages", "top", "bottom", "column", "mapthumbnail", "npcinfo", "joystick", "skills", "controllerhelp", "dicegame"};
+    return {"goods", "equip", "state", "tooltip", "title", "titleteam", "system", "option", "moresettings", "saveload", "buysell", "yesno", "partnerhead", "magic", "xiulian", "memo", "dialog", "choose", "message", "timer", "systemnotice", "scriptmessages", "top", "bottom", "column", "mapthumbnail", "npcinfo", "joystick", "skills", "controllerhelp", "dicegame"};
 }
 
 QStringList MenuPageContext::menuPages(const QString& theme) const
@@ -90,6 +90,7 @@ QStringList MenuPageContext::menuPages(const QString& theme) const
     if (!valid) return result;
     for (const auto& page : pages())
     {
+        if (page == "moresettings" && (!canLoad(page, theme) || resource(page, theme) == resource("option", theme))) continue;
         if (page == "top" && !hudTopButtons(theme)) continue;
         if (page == "column" && hudColumnHost(theme) == "generic-submenu") continue;
         if (page == "titleteam" && manifest.teamInfoFile.empty() && manifest.titleTeamVideo.empty()) continue;
@@ -215,6 +216,7 @@ QString MenuPageContext::resource(const QString& page, const QString& theme, boo
         return result;
     };
     QString document = page;
+    if (page == "option" && themed && hasComponentData("ini/ui/qingyu/moresettings/moresettings.menu.ini")) document = "moresettings";
     if (page == "state" || page == "magic")
     {
         const auto equipment = components("ini/ui/equip/equip.menu.ini");

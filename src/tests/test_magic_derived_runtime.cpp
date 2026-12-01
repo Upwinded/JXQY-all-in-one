@@ -1,3 +1,4 @@
+#include "SceneFixtureMembers.h"
 #include "../File/File.h"
 #include "../File/INIReader.h"
 #include "../Engine/Engine.h"
@@ -17,6 +18,7 @@
 #include "../Resource/ResourceManager.h"
 #include "TestTemporaryDirectory.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <cmath>
@@ -99,6 +101,8 @@ public:
 
 namespace
 {
+using CompensationMode = FlyingImageDirectionCompensationMode;
+
 constexpr char MagicDerivedSaveNamespace[] =
 	"magic-derived-runtime";
 
@@ -152,6 +156,214 @@ bool runEffectProjectedDirectionTest()
 	}
 	ok = check(Magic::getDirection(1.0f, 0) == 0 && Magic::getDirection(-0.01f, 1) == 0,
 		"single-direction and absent direction metadata select the first frame") && ok;
+	return ok;
+}
+
+bool runEffectScreenImageDirectionTest()
+{
+	auto makeImage = [](int directions)
+	{
+		auto image = std::make_shared<IMPImage>();
+		image->directions = directions;
+		image->interval = 60;
+		image->frame.resize(static_cast<std::size_t>(directions) * 3);
+		for (std::size_t index = 0; index < image->frame.size(); ++index)
+		{
+			image->frame[index].xOffset = static_cast<int>(index);
+		}
+		return image;
+	};
+	Effect effect;
+	effect.level = 1;
+	effect.magic.level[1].moveKind = mmkFly;
+	effect.doing = ekFlying;
+	effect.direction = 7;
+	auto selectedDirection = [&]()
+	{
+		int frameIndex = -1;
+		effect.loadImage(&frameIndex, nullptr);
+		return frameIndex < 0 ? -1 : frameIndex / 3;
+	};
+	bool ok = true;
+	for (const int directionCount : { 1, 8, 16, 32 })
+	{
+		effect.magic.flyImage = makeImage(directionCount);
+		for (int expectedDirection = 0; expectedDirection < directionCount; ++expectedDirection)
+		{
+			const double angle = 2.0 * std::acos(-1.0) * expectedDirection / directionCount;
+			effect.flyingDirection = {
+				(int)std::lround(-std::sin(angle) * 1000.0),
+				(int)std::lround(std::cos(angle) * 1000.0 * MapXRatio)
+			};
+			ok = check(selectedDirection() == expectedDirection && effect.direction == 7,
+				"drawn flight frames follow screen motion without changing the stored direction") && ok;
+		}
+	}
+	effect.magic.flyImage = makeImage(16);
+	effect.flyingDirection = { -1000, 390 };
+	ok = check(selectedDirection() == 4, "slightly downward left flight retains the horizontal texture") && ok;
+	effect.flyingDirection = { -1000, 410 };
+	ok = check(selectedDirection() == 3, "left flight switches texture after the screen angle boundary") && ok;
+	effect.flyingDirection = { -1000, -390 };
+	ok = check(selectedDirection() == 4, "slightly upward left flight retains the horizontal texture") && ok;
+	effect.flyingDirection = { -1000, -410 };
+	ok = check(selectedDirection() == 5, "upward left flight switches texture symmetrically") && ok;
+	effect.magic.flyImage = makeImage(32);
+	effect.magic.leapImage = makeImage(16);
+	effect.leapFlying = true;
+	effect.flyingDirection = { -1000, 390 };
+	ok = check(selectedDirection() == 4, "leap frames use the leap image direction count") && ok;
+	effect.leapFlying = false;
+	effect.magic.explodeImage = makeImage(8);
+	effect.magic.level[1].moveKind = mmkThrow;
+	effect.flyingDirection = { 1000, 1000 };
+	ok = check(selectedDirection() == 7, "airborne throw frames use their selected image direction count") && ok;
+	effect.doing = ekThrowing;
+	ok = check(selectedDirection() == 26, "throwing flight frames follow the screen movement") && ok;
+	effect.magic.level[1].moveKind = mmkFly;
+	effect.doing = ekFlying;
+	effect.flyingDirection = { 0, 0 };
+	ok = check(selectedDirection() == 7, "stationary frames retain the stored direction") && ok;
+	effect.doing = ekExploding;
+	effect.direction = 3;
+	effect.flyingDirection = { 1000, 1000 };
+	ok = check(selectedDirection() == 3, "explosion frames retain their existing direction rule") && ok;
+
+	effect.magic.flyImage = makeImage(16);
+	auto calibration = std::make_shared<ImageRotationCalibration>();
+	calibration->centerOffset = {0.5f, -48.5f};
+	calibration->directionAngleOffsets.assign(16, 0.0f);
+	calibration->directionAngleOffsets[4] = -0.16f;
+	effect.magic.flyImage->rotationCalibration = calibration;
+	effect.magic.flyImage->rotationCalibrationPrepared = true;
+	effect.magic.level[1].moveKind = mmkFly;
+	effect.doing = ekFlying;
+	effect.speed = 8;
+	effect.flyingDirection = {-1000, 390};
+	EffectImageRotation rotation;
+	int frameOffset = 0;
+	effect.loadImage(&frameOffset, nullptr, &rotation);
+	ok = check(rotation.angle == 0.0f && frameOffset / 3 == 4,
+		"flight compensation defaults off while retaining the screen-vector frame") && ok;
+	effect.magic.flyingImageDirectionCompensation = CompensationMode::Calibrated;
+	effect.loadImage(&frameOffset, nullptr, &rotation);
+	const double expectedRotation = std::atan2(2000.0, 390.0) - std::acos(-1.0) / 2.0 + 0.16;
+	ok = check(std::abs(rotation.angle - expectedRotation) < 1e-5
+		&& rotation.center == PointEx{frameOffset + 0.5f, -48.5f} && frameOffset / 3 == 4,
+		"flight rotation corrects the residual artwork angle around a stable subpixel center") && ok;
+	effect.magic.flyingImageDirectionCompensation = CompensationMode::Disabled;
+	effect.loadImage(nullptr, nullptr, &rotation);
+	ok = check(rotation.angle == 0.0f && selectedDirection() == 4,
+		"the per-magic switch disables rotation while preserving the screen-vector frame selection") && ok;
+	effect.magic.flyingImageDirectionCompensation = CompensationMode::Simple;
+	effect.magic.flyImage = makeImage(16);
+	effect.flyingDirection = {-1000, 2000};
+	effect.loadImage(&frameOffset, nullptr, &rotation);
+	ok = check(std::abs(rotation.angle + std::atan(1.0 / 3.0)) < 1e-5
+		&& frameOffset / 3 == 2 && !effect.magic.flyImage->rotationCalibrationPrepared,
+		"simple compensation removes the 2:1 projection bias without pixel calibration") && ok;
+	effect.leapFlying = true;
+	effect.magic.leapImage = makeImage(32);
+	effect.loadImage(&frameOffset, nullptr, &rotation);
+	ok = check(std::abs(rotation.angle + std::atan(1.0 / 3.0)) < 1e-5 && frameOffset / 3 == 4,
+		"simple leap compensation uses the actual leap direction count") && ok;
+	effect.leapFlying = false;
+	effect.magic.level[1].moveKind = mmkThrow;
+	effect.magic.explodeImage = makeImage(8);
+	effect.loadImage(&frameOffset, nullptr, &rotation);
+	ok = check(std::abs(rotation.angle + std::atan(1.0 / 3.0)) < 1e-5 && frameOffset / 3 == 1,
+		"simple airborne throw compensation uses the throwing stage image") && ok;
+	const auto flyingImage = makeImage(16);
+	for (const auto mode : {CompensationMode::Calibrated, CompensationMode::Simple})
+	{
+		effect.magic.flyingImageDirectionCompensation = mode;
+		effect.magic.flyImage = flyingImage;
+		effect.magic.flyImage->rotationCalibration = calibration;
+		effect.magic.flyImage->rotationCalibrationPrepared = true;
+		for (int kind : {mmkSelf, mmkPoint, mmkFullScreen, mmkSummon})
+		{
+			effect.magic.level[1].moveKind = kind;
+			effect.loadImage(nullptr, nullptr, &rotation);
+			ok = check(rotation.angle == 0.0f, "stationary magic stages never receive either compensation mode") && ok;
+		}
+		effect.magic.level[1].moveKind = mmkFly;
+		effect.doing = ekExploding;
+		effect.loadImage(nullptr, nullptr, &rotation);
+		ok = check(rotation.angle == 0.0f, "explosions never receive either flight compensation mode") && ok;
+		effect.doing = ekFlying;
+		effect.speed = 0;
+		effect.loadImage(nullptr, nullptr, &rotation);
+		ok = check(rotation.angle == 0.0f, "zero-speed effects retain their original orientation") && ok;
+		effect.speed = 8;
+		effect.flyingDirection = {0, 0};
+		effect.loadImage(nullptr, nullptr, &rotation);
+		ok = check(rotation.angle == 0.0f, "zero-vector effects never acquire an arbitrary rotation") && ok;
+		effect.flyingDirection = {-1000, 390};
+		effect.magic.flyImage = makeImage(1);
+		effect.magic.flyImage->rotationCalibration = calibration;
+		effect.loadImage(nullptr, nullptr, &rotation);
+		ok = check(rotation.angle == 0.0f, "single-direction flight images are preserved in both modes") && ok;
+		effect.magic.flyImage = makeImage(32);
+		effect.magic.flyImage->frame.resize(16);
+		effect.magic.flyImage->rotationCalibration = calibration;
+		effect.loadImage(nullptr, nullptr, &rotation);
+		ok = check(rotation.angle == 0.0f, "insufficient direction frames are treated as a single direction") && ok;
+	}
+	return ok;
+}
+
+bool runImageRotationCalibrationTest()
+{
+	auto image = std::make_shared<IMPImage>();
+	image->directions = 16;
+	image->frame.resize(16);
+	for (int direction = 0; direction < 16; ++direction)
+	{
+		auto& frame = image->frame[direction];
+		frame.pixelWidth = frame.pixelHeight = 64;
+		frame.xOffset = 20;
+		frame.yOffset = 48;
+		frame.pixelData.assign(64 * 64 * 4, 0);
+		const double angle = direction * std::acos(-1.0) / 8.0
+			+ (direction == 2 ? std::acos(-1.0) / 10.0 : 0.0);
+		const double sine = std::sin(angle), cosine = std::cos(angle);
+		for (int y = 0; y < 64; ++y)
+		{
+			for (int x = 0; x < 64; ++x)
+			{
+				const double along = -(x - 32) * sine + (y - 32) * cosine;
+				const double across = (x - 32) * cosine + (y - 32) * sine;
+				if (std::abs(along - 9) < 8 && std::abs(across) < 2)
+				{
+					frame.pixelData[(y * 64 + x) * 4 + 3] = 255;
+				}
+			}
+		}
+	}
+	const auto* calibration = IMP::prepareRotationCalibration(image);
+	bool ok = check(calibration != nullptr
+		&& calibration->directionAngleOffsets.size() == 16
+		&& std::abs(calibration->centerOffset.x - 12.0f) < 0.5f
+		&& std::abs(calibration->centerOffset.y + 16.0f) < 0.5f,
+		"alpha geometry recovers a common pivot outside the cropped-frame origin");
+	bool correctedDirections = calibration != nullptr;
+	for (int direction = 0; calibration != nullptr && direction < 16; ++direction)
+	{
+		const double expected = direction == 2 ? std::acos(-1.0) / 10.0 : 0.0;
+		correctedDirections = correctedDirections && std::abs(calibration->directionAngleOffsets[direction] - expected) < 0.04f;
+	}
+	ok = check(correctedDirections
+		&& IMP::prepareRotationCalibration(image) == calibration,
+		"stable artwork bias beyond half a direction sector is corrected and cached") && ok;
+	auto copy = std::make_shared<IMPImage>();
+	IMP::copyIMPImage(copy, image);
+	ok = check(copy->rotationCalibrationPrepared && copy->rotationCalibration == image->rotationCalibration
+		&& copy->frame[0].pixelData == image->frame[0].pixelData,
+		"image copies share immutable calibration without consuming frame pixels") && ok;
+	auto single = std::make_shared<IMPImage>();
+	single->frame.resize(16);
+	ok = check(IMP::prepareRotationCalibration(single) == nullptr,
+		"single-direction animation frames are not interpreted as multiple flight directions") && ok;
 	return ok;
 }
 
@@ -254,7 +466,7 @@ bool runDirectDamageShieldTest(GameManager& gameManager)
 	caster->relation = nrHostile;
 	caster->lifeMax = 1000;
 	caster->attack = 100;
-	gameManager.npcManager->npcList = { caster };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { caster });
 	bool ok = true;
 	for (int kind : { nkPlayer, nkBattle, nkPartner })
 	{
@@ -268,8 +480,8 @@ bool runDirectDamageShieldTest(GameManager& gameManager)
 		target->invincible = 0;
 		target->disableMoveMilliseconds = 0;
 		if (kind == nkPlayer) gameManager.player->calInfo();
-		gameManager.npcManager->npcList = { caster };
-		if (kind != nkPlayer) gameManager.npcManager->npcList.push_back(target);
+		SceneFixtureMembers::replace(*gameManager.npcManager, { caster });
+		if (kind != nkPlayer) SceneFixtureMembers::add(*gameManager.npcManager, target);
 		auto block = std::make_shared<Effect>();
 		block->level = 1;
 		block->doing = ekFlying;
@@ -308,9 +520,10 @@ bool runDirectDamageShieldTest(GameManager& gameManager)
 		ok = check(gameManager.effectManager->effectList.size() == effectCount + 4,
 			"blocked hits still trigger one counterattack each") && ok;
 		block->vanishing = true;
-		const int loss = kind == nkPlayer ? static_cast<int>(std::round(100 * DAMAGE_RATE)) : 100;
+		const bool isPartyMember = kind == nkPlayer || kind == nkPartner;
+		const int loss = isPartyMember ? 80 : 100;
 		RageSystemTestAccess::updateParasiticEffect(*incoming, 100);
-		ok = check(target->life == 1000 - loss && target->mana == 90 && caster->life == 550
+		ok = check(target->life == 1000 - loss && target->mana == 90 && caster->life == 500 + loss / 2
 			&& target->shieldLife == 300,
 			"parasitic damage resumes after immunity expires, bypasses hit rolls and retains capacity-shield behavior") && ok;
 		block->vanishing = false;
@@ -318,7 +531,7 @@ bool runDirectDamageShieldTest(GameManager& gameManager)
 		block->magic.level[1].effect = 20;
 		target->shieldEffects = { block };
 		target->directHurt(incoming);
-		const int reducedLoss = kind == nkPlayer ? static_cast<int>(std::round(80 * DAMAGE_RATE)) : 80;
+		const int reducedLoss = isPartyMember ? 64 : 80;
 		ok = check(target->life == 1000 - loss - reducedLoss && target->shieldLife == 300,
 			"direct damage retains numeric reduction without consuming capacity shields") && ok;
 		target->attack = 60;
@@ -346,8 +559,7 @@ bool runDirectDamageShieldTest(GameManager& gameManager)
 		target->shieldLife = 0;
 		target->hurtLife(100, true);
 		const int rawLoss = std::max(0, 100 - primaryReduction);
-		const int reducedRawLoss = kind == nkPlayer
-			? static_cast<int>(std::round(rawLoss * DAMAGE_RATE)) : rawLoss;
+		const int reducedRawLoss = isPartyMember ? (rawLoss * 80 + 50) / 100 : rawLoss;
 		ok = check(target->life == 1000 - reducedRawLoss,
 			"raw life damage uses the same zero-Effect reduction for player, NPC and partner") && ok;
 		block->level = 2;
@@ -355,8 +567,7 @@ bool runDirectDamageShieldTest(GameManager& gameManager)
 		block->magic.level[2].effectExt = 5;
 		target->life = 1000;
 		target->hurtLife(100, true);
-		const int explicitLoss = kind == nkPlayer
-			? static_cast<int>(std::round(70 * DAMAGE_RATE)) : 70;
+		const int explicitLoss = isPartyMember ? 56 : 70;
 		ok = check(target->life == 1000 - explicitLoss,
 			"explicit numeric reduction keeps its amount and adds only the current level extension") && ok;
 		block->vanishing = true;
@@ -768,6 +979,115 @@ bool runAutomaticSelfMagicAdmissionContract(GameManager& gameManager)
 	return ok;
 }
 
+bool runPublishedAreaMagicDamageContract(GameManager& gameManager)
+{
+	class AreaTarget : public NPC
+	{
+	public:
+		void hurt(std::shared_ptr<Effect> effect, int = -1) override
+		{
+			NPC::hurt(effect, 0);
+		}
+	};
+	const auto originalRoot = File::getActiveResourceRoot();
+	const auto originalMap = gameManager.map->data;
+	const auto originalPosition = gameManager.player->getPosition();
+	const auto originalTiming = gameManager.global.magicTimingMode;
+	const auto assets = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets";
+	gameManager.map->data = std::make_shared<MapData>();
+	gameManager.map->data->head.width = gameManager.map->data->head.height = 64;
+	gameManager.map->data->tile.assign(64, std::vector<MapTile>(64));
+	gameManager.player->setPosition({ 30, 30 }, false);
+	auto target = std::make_shared<AreaTarget>();
+	target->npcName = "PUBLISHED_AREA_TARGET";
+	target->kind = nkBattle;
+	target->relation = nrHostile;
+	target->lifeMax = 1000000;
+	gameManager.npcManager->addNPC(target);
+	bool ok = true;
+	const struct
+	{
+		const char* pack;
+		const char* file;
+		std::vector<std::string> fallback;
+	} definitions[] = {
+		{ "jxqy2", u8"player-magic-风雪狂刀.ini", {} },
+		{ "jxqy2", u8"player-magic-洗髓经.ini", {} },
+		{ "jxqy2", u8"player-magic-江翻海沸.ini", {} },
+		{ "jxqy2", u8"magic-葵花宝典.ini", {} },
+		{ u8"剑二改承合版", u8"0player-magic-风雪狂刀.ini", { "jxqy2" } },
+		{ u8"剑二改承合版", u8"0player-magic-洗髓经.ini", { "jxqy2" } },
+		{ u8"剑二改承合版", u8"江翻海沸.ini", { "jxqy2" } },
+		{ u8"剑二改承合版", u8"player-magic-破雪狂攻.ini", { "jxqy2" } },
+		{ u8"剑二改承合版", u8"player-magie-洗髓易经.ini", { "jxqy2" } },
+		{ u8"剑之缘4", u8"00刀阵.ini", { u8"剑之缘公共媒体", "xjxqy", "yycs" } },
+		{ u8"剑之缘5", u8"00刀阵.ini", { u8"剑之缘5-6公共媒体", u8"剑之缘公共媒体", "xjxqy", "yycs" } },
+		{ u8"剑之缘6", u8"00刀阵.ini", { u8"剑之缘5-6公共媒体", u8"剑之缘公共媒体", "xjxqy", "yycs" } },
+	};
+	for (const auto& definition : definitions)
+	{
+		const auto* file = definition.file;
+		File::setActiveResourceRoot((assets / std::filesystem::u8path(definition.pack)).u8string());
+		std::vector<std::string> fallback;
+		for (const auto& pack : definition.fallback)
+		{
+			fallback.push_back((assets / std::filesystem::u8path(pack)).u8string());
+		}
+		File::setResourceFallbackRoots(fallback);
+		auto magic = std::make_shared<Magic>();
+		magic->initFromIni(file);
+		ok = check(magic->loadSucceeded, "load the published area magic definition") && ok;
+		magic->flyingSound.clear();
+		magic->vanishSound.clear();
+		for (auto mode : { MagicTimingMode::FixedMilliseconds, MagicTimingMode::LogicFrames,
+			MagicTimingMode::NativeAnimationFrames, MagicTimingMode::CSharpAnimationFrames })
+		{
+			gameManager.global.magicTimingMode = mode;
+			for (int level : { 1, 10 })
+			{
+				if (magic->level[level].moveKind != mmkRegion) continue;
+				for (UTime frameTime : { 16u, 50u, 200u })
+				{
+					gameManager.effectManager->freeResource();
+					target->life = target->lifeMax;
+					const auto effects = Magic::addEffect(magic, gameManager.player,
+						{ 30, 30 }, { 32, 30 }, level, 100, 1000, lkSelf, target);
+					if (!check(!effects.empty(), "area magic creates its native effect tiles"))
+					{
+						ok = false;
+						continue;
+					}
+					target->setPosition(effects.front()->position, false);
+					gameManager.map->createDataMap();
+					const UTime timeLimit = magic->meteorMove > 0 ? 10000 : 3000;
+					for (UTime elapsed = 0; elapsed < timeLimit && target->life == target->lifeMax; elapsed += frameTime)
+					{
+						const auto active = gameManager.effectManager->effectList;
+						for (const auto& effect : active) RageSystemTestAccess::advanceEffect(*effect, frameTime);
+						gameManager.effectManager->onUpdate();
+					}
+					if (target->life == target->lifeMax)
+					{
+						std::cerr << "Area pack=" << definition.pack << " magic=" << file << " mode=" << static_cast<int>(mode)
+							<< " level=" << level << " frame=" << frameTime << '\n';
+					}
+					ok = check(target->life < target->lifeMax,
+						"published area magic damages a target on an actual effect tile") && ok;
+				}
+			}
+		}
+	}
+	gameManager.effectManager->freeResource();
+	gameManager.npcManager->deleteNPC(target->npcName);
+	gameManager.map->data = originalMap;
+	gameManager.player->setPosition(originalPosition, false);
+	gameManager.map->createDataMap();
+	gameManager.global.magicTimingMode = originalTiming;
+	File::setActiveResourceRoot(originalRoot);
+	File::setResourceFallbackRoots({});
+	return ok;
+}
+
 bool runInvisibleRangeContract(GameManager& gameManager)
 {
 	class RangeTarget : public NPC
@@ -813,6 +1133,30 @@ bool runInvisibleRangeContract(GameManager& gameManager)
 	RageSystemTestAccess::updateRangeEffect(*effect, 1);
 	ok = check(target->hitCount == 1 && ally->life == 60,
 		"range effects still exclude characters hidden by a script") && ok;
+	const auto previousRules = gameManager.global.ordinaryMagicDamageRules;
+	const bool previousEvadeSync = Config::evadeAttachedNegativeEffects;
+	const int previousPlayerLevel = gameManager.player->level;
+	const int previousPlayerEvade = gameManager.player->info.evade;
+	gameManager.global.ordinaryMagicDamageRules = OrdinaryMagicDamageRules::MoonShadow;
+	Config::evadeAttachedNegativeEffects = true;
+	target->scriptHidden = false;
+	target->level = gameManager.player->level = 50;
+	target->evade = gameManager.player->info.evade = effect->evade = 100;
+	target->life = 1000;
+	effect->magic.level[1].rangeDamage = 200;
+	effect->magic.level[1].rangePetrifyMilliseconds = 1000;
+	target->testMagicHitRoll = 45;
+	RageSystemTestAccess::updateRangeEffect(*effect, 1);
+	ok = check(target->hitCount == 2 && target->life == 1000 && !target->petrified,
+		"range damage and attached petrification share the Moon Shadow evade result") && ok;
+	target->testMagicHitRoll = 39;
+	RageSystemTestAccess::updateRangeEffect(*effect, 1);
+	ok = check(target->hitCount == 3 && target->life == 800 && target->petrified,
+		"a successful range hit still applies damage and its status") && ok;
+	gameManager.global.ordinaryMagicDamageRules = previousRules;
+	Config::evadeAttachedNegativeEffects = previousEvadeSync;
+	gameManager.player->level = previousPlayerLevel;
+	gameManager.player->info.evade = previousPlayerEvade;
 	gameManager.npcManager->deleteNPC(target->npcName);
 	gameManager.npcManager->deleteNPC(ally->npcName);
 	return ok;
@@ -1021,9 +1365,15 @@ bool runCarryWallCollisionContract(GameManager& gameManager)
 				gameManager.map->createDataMap();
 				if (scenario == Scenario::BoxWall)
 				{
-					auto box = std::make_shared<Object>();
-					box->kind = okBox;
-					for (auto& row : gameManager.map->dataMap.tile) row[10].objList.push_back(box);
+                    for (int y = 0; y < gameManager.map->spatialIndex.height(); ++y)
+                    {
+                        auto box = std::make_shared<Object>();
+                        box->objName = "CARRY_WALL_BOX";
+                        box->kind = okBox;
+                        box->setPosition({ 10, y });
+                        gameManager.objectManager->objectList.push_back(box);
+                    }
+                    gameManager.map->createDataMap();
 				}
 				auto magic = std::make_shared<Magic>();
 				magic->loadSucceeded = true;
@@ -1097,6 +1447,7 @@ bool runCarryWallCollisionContract(GameManager& gameManager)
 				gameManager.effectManager->freeResource();
 				gameManager.npcManager->deleteNPC(caster->npcName);
 				gameManager.npcManager->deleteNPC(target->npcName);
+				if (scenario == Scenario::BoxWall) gameManager.objectManager->deleteObject("CARRY_WALL_BOX");
 			}
 		}
 	}
@@ -1160,6 +1511,269 @@ bool writeTextFile(const std::filesystem::path& path, const std::string& content
 	return true;
 }
 
+bool runZeroFrameAreaMagicLifetimeContract(GameManager& gameManager, const std::filesystem::path& root)
+{
+	class AreaTarget : public NPC
+	{
+	public:
+		int hitCount = 0;
+		std::shared_ptr<Effect> lastHit;
+		void hurt(std::shared_ptr<Effect> effect, int = -1) override
+		{
+			++hitCount;
+			lastHit = effect;
+			NPC::hurt(effect, 0);
+		}
+	};
+	if (!check(writeTextFile(root / "ini/magic/zero-frame-area.ini",
+		"[Init]\nMoveKind=11\nRegion=6\nLifeFrame=0\nFlyingImage=\n"),
+		"write the zero-frame area snapshot definition")) return false;
+	const auto originalMap = gameManager.map->data;
+	const auto originalPosition = gameManager.player->getPosition();
+	const auto originalTiming = gameManager.global.magicTimingMode;
+	const float originalSpeed = Config::getGameSpeed();
+	Config::setGameSpeed(SPEED_TIME_MAX);
+	gameManager.map->data = std::make_shared<MapData>();
+	gameManager.map->data->head.width = gameManager.map->data->head.height = 64;
+	gameManager.map->data->tile.assign(64, std::vector<MapTile>(64));
+	gameManager.player->setPosition({ 30, 30 }, false);
+	auto target = std::make_shared<AreaTarget>();
+	target->npcName = "ZERO_FRAME_AREA_TARGET";
+	target->kind = nkBattle;
+	target->relation = nrHostile;
+	target->lifeMax = 1000000;
+	gameManager.npcManager->addNPC(target);
+	bool snapshotChecked = false;
+	const auto runCase = [&](int region, int waitFrames, UTime frameTime, MagicTimingMode mode,
+		bool hasVanish, bool withTarget = true, bool passThrough = false, bool noEndExplosion = false)
+	{
+		gameManager.effectManager->freeResource();
+		gameManager.global.magicTimingMode = mode;
+		target->life = target->lifeMax;
+		target->hitCount = 0;
+		target->lastHit.reset();
+		auto magic = std::make_shared<Magic>();
+		magic->iniName = "zero-frame-area.ini";
+		magic->loadSucceeded = true;
+		magic->level[1].moveKind = mmkRegion;
+		magic->level[1].region = region;
+		magic->level[1].waitFrame = waitFrames;
+		magic->level[1].lifeFrame = 0;
+		magic->regionFileLoaded = true;
+		magic->regionFile.assign(8, { MagicRegionFileItem{} });
+		magic->passThrough = passThrough ? 1 : 0;
+		magic->noExplodeWhenLifeFrameEnd = noEndExplosion ? 1 : 0;
+		if (hasVanish)
+		{
+			magic->explodeImage = std::make_shared<IMPImage>();
+			magic->explodeImage->directions = 1;
+			magic->explodeImage->interval = 40;
+			magic->explodeImage->frame.resize(27);
+		}
+		const auto effects = Magic::addEffect(magic, gameManager.player,
+			{ 30, 30 }, { 32, 30 }, 1, 100, 1000, lkSelf, target);
+		if (!check(!effects.empty(), "zero-frame area creates its native shape")) return false;
+		const auto first = effects.front();
+		target->setPosition(withTarget ? first->position : Point{ 60, 60 }, false);
+		gameManager.map->createDataMap();
+		const auto advance = [&](UTime elapsed)
+		{
+			const auto active = gameManager.effectManager->effectList;
+			for (const auto& effect : active) RageSystemTestAccess::advanceEffect(*effect, elapsed);
+			if (!snapshotChecked && region == mrRegionFile && waitFrames == 0 && frameTime == 200
+				&& mode == MagicTimingMode::LogicFrames && hasVanish && withTarget && !passThrough)
+			{
+				INIReader saved;
+				first->saveToIni(&saved, "Effect");
+				Effect restored;
+				restored.initFromIni(&saved, "Effect");
+				INIReader roundTrip;
+				restored.saveToIni(&roundTrip, "Effect");
+				snapshotChecked = check(saved.GetBoolean("Effect", "FlightExpirationPending", false)
+					&& roundTrip.GetBoolean("Effect", "FlightExpirationPending", false),
+					"a pending final collision survives an effect snapshot");
+			}
+			gameManager.effectManager->onUpdate();
+		};
+		bool ok = check(target->hitCount == 0, "area creation does not bypass its activation update");
+		if (waitFrames > 0)
+		{
+			advance(1);
+			ok = check(first->doing == ekHiding && target->hitCount == 0 && target->life == target->lifeMax,
+				"zero-frame area cannot damage a target before its wait ends") && ok;
+		}
+		if (withTarget)
+		{
+			for (UTime elapsed = 0; elapsed < 2000 && target->hitCount == 0; elapsed += frameTime) advance(frameTime);
+			ok = check(target->hitCount == 1 && target->life < target->lifeMax,
+				"a zero-frame area damages its generated tile exactly once") && ok;
+			if (!target->lastHit) return false;
+		}
+		else
+		{
+			advance(frameTime);
+			ok = check(target->hitCount == 0, "an empty area does not damage a distant target") && ok;
+			target->setPosition(first->position, false);
+			gameManager.map->createDataMap();
+		}
+		const auto completed = withTarget ? target->lastHit : first;
+		if (hasVanish && (withTarget || !noEndExplosion))
+		{
+			const UTime vanishBegin = completed->beginTime;
+			ok = check(completed->doing == ekExploding && completed->lifeTime == 1080,
+				"the original vanish animation starts with its full duration") && ok;
+			advance(1079);
+			ok = check(completed->doing == ekExploding && completed->beginTime == vanishBegin,
+				"the vanish animation remains visible without restarting") && ok;
+			advance(1);
+			ok = check(completed->doing == ekHiding
+				&& std::find(gameManager.effectManager->effectList.begin(), gameManager.effectManager->effectList.end(), completed)
+					== gameManager.effectManager->effectList.end(),
+				"the vanish animation is removed at the end of its 1080 milliseconds") && ok;
+		}
+		else
+		{
+			ok = check(completed->doing == ekHiding,
+				"an effect with no end animation is removed after its final collision") && ok;
+		}
+		advance(2000);
+		ok = check(target->hitCount == (withTarget ? 1 : 0) && gameManager.effectManager->effectList.empty(),
+			"finished zero-frame area effects neither repeat their hit nor remain alive") && ok;
+		if (!ok) std::cerr << "Zero-frame region=" << region << " wait=" << waitFrames
+			<< " frame=" << frameTime << " mode=" << static_cast<int>(mode) << " vanish=" << hasVanish << '\n';
+		return ok;
+	};
+	bool ok = true;
+	for (int region : { mrSquare, mrCross, mrWave, mrTriangle, mrVType, mrRegionFile })
+	{
+		for (int waitFrames : { 0, 4 })
+		{
+			for (UTime frameTime : { 16u, 50u, 200u })
+			{
+				for (auto mode : { MagicTimingMode::FixedMilliseconds, MagicTimingMode::LogicFrames,
+					MagicTimingMode::NativeAnimationFrames, MagicTimingMode::CSharpAnimationFrames })
+				{
+					for (bool hasVanish : { false, true }) ok = runCase(region, waitFrames, frameTime, mode, hasVanish) && ok;
+				}
+			}
+		}
+	}
+	ok = runCase(mrRegionFile, 4, 200, MagicTimingMode::LogicFrames, true, true, true) && ok;
+	ok = runCase(mrRegionFile, 4, 200, MagicTimingMode::LogicFrames, true, false) && ok;
+	ok = runCase(mrRegionFile, 4, 200, MagicTimingMode::LogicFrames, true, false, false, true) && ok;
+	ok = runCase(mrRegionFile, 4, static_cast<UTime>(EFFECT_FRAME_TIME * 4) - 1,
+		MagicTimingMode::FixedMilliseconds, true, false) && ok;
+	ok = check(snapshotChecked, "the zero-frame matrix checks the pending collision snapshot") && ok;
+	gameManager.effectManager->freeResource();
+	gameManager.npcManager->deleteNPC(target->npcName);
+	gameManager.map->data = originalMap;
+	gameManager.player->setPosition(originalPosition, false);
+	gameManager.map->createDataMap();
+	gameManager.global.magicTimingMode = originalTiming;
+	Config::setGameSpeed(originalSpeed);
+	return ok;
+}
+
+bool runMagicCompensationConfigurationTest(const std::filesystem::path& root)
+{
+	for (int directions : {1, 16})
+	{
+		std::string image(imgHeadString, imgHeadLen);
+		auto appendInteger = [&](int value)
+		{
+			for (int byte = 0; byte < 4; ++byte)
+			{
+				image.push_back(static_cast<char>((static_cast<unsigned int>(value) >> (byte * 8)) & 255));
+			}
+		};
+		for (int value : {directions, directions, 60, 0, 0, 0, 0, 0})
+		{
+			appendInteger(value);
+		}
+		const unsigned char pixel[] =
+		{
+			'q', 'o', 'i', 'f', 0, 0, 0, 1, 0, 0, 0, 1, 4, 0,
+			255, 255, 255, 255, 128, 0, 0, 0, 0, 0, 0, 0, 1
+		};
+		for (int direction = 0; direction < directions; ++direction)
+		{
+			for (int value : {static_cast<int>(sizeof(pixel)), direction, -direction, 0})
+			{
+				appendInteger(value);
+			}
+			image.append(reinterpret_cast<const char*>(pixel), sizeof(pixel));
+		}
+		if (!check(writeTextFile(root / "asf/effect" / ("rotation-" + std::to_string(directions) + ".img"), image),
+			"write the encoded flight calibration image fixture"))
+		{
+			return false;
+		}
+	}
+	Magic initial;
+	bool ok = check(initial.flyingImageDirectionCompensation == CompensationMode::Disabled,
+		"a new magic object defaults to disabled flight compensation");
+	const std::pair<std::string, CompensationMode> configurations[] =
+	{
+		{"", CompensationMode::Disabled},
+		{"FlyingImageDirectionCompensation=\n", CompensationMode::Disabled},
+		{"FlyingImageDirectionCompensation=0\n", CompensationMode::Disabled},
+		{"FlyingImageDirectionCompensation=1\n", CompensationMode::Calibrated},
+		{"FlyingImageDirectionCompensation=2\n", CompensationMode::Simple},
+		{"FlyingImageDirectionCompensation=-1\n", CompensationMode::Calibrated},
+	};
+	for (const auto& configuration : configurations)
+	{
+		ok = check(writeTextFile(root / "ini/magic/rotation-switch.ini", "[Init]\nName=rotation-switch\n"
+			"MoveKind=2\nSpeed=8\nFlyingImage=rotation-16.img\nLeapImage=rotation-16.img\n"
+			"VanishImage=rotation-16.img\nSuperModeImage=rotation-16.img\nHitCountFlyingImage=rotation-16.img\n"
+			+ configuration.first + "[Level2]\nMoveKind=17\n"),
+			"write the flight compensation configuration fixture") && ok;
+		Magic magic;
+		magic.initFromIni("rotation-switch.ini", false);
+		const auto mode = configuration.second;
+		const bool calibrated = mode == CompensationMode::Calibrated;
+		ok = check(magic.loadSucceeded && magic.flyingImageDirectionCompensation == mode,
+			"flight compensation preserves disabled, calibrated and simple configuration modes") && ok;
+		for (const auto& image : {magic.flyImage, magic.leapImage, magic.explodeImage})
+		{
+			ok = check(image != nullptr && image->rotationCalibrationPrepared == calibrated
+				&& (image->rotationCalibration != nullptr) == calibrated,
+				"only calibrated mode precomputes flying, leap and throwing images") && ok;
+		}
+		ok = check(magic.superImage != nullptr && !magic.superImage->rotationCalibrationPrepared
+			&& magic.hitCountFlyingImage != nullptr && !magic.hitCountFlyingImage->rotationCalibrationPrepared,
+			"resource loading does not calibrate unrelated visual stages") && ok;
+		Magic copy;
+		copy.copy(magic);
+		ok = check(copy.flyingImageDirectionCompensation == mode && copy.flyImage == magic.flyImage
+			&& copy.leapImage == magic.leapImage && copy.explodeImage == magic.explodeImage,
+			"effect magic copies share the loaded calibration and authored switch") && ok;
+		copy.reset();
+		ok = check(copy.flyingImageDirectionCompensation == CompensationMode::Disabled,
+			"reusing a magic object restores the disabled default") && ok;
+	}
+	Magic ordinary;
+	ordinary.flyingImageDirectionCompensation = CompensationMode::Calibrated;
+	ordinary.flyingImage = "rotation-1.img";
+	ordinary.vanishImage = "rotation-16.img";
+	ordinary.loadRes();
+	ok = check(ordinary.flyImage != nullptr && ordinary.flyImage->rotationCalibrationPrepared
+		&& ordinary.flyImage->rotationCalibration == nullptr
+		&& ordinary.explodeImage != nullptr && !ordinary.explodeImage->rotationCalibrationPrepared,
+		"single-direction images skip calibration and ordinary explosions are not precomputed") && ok;
+	Effect unprepared;
+	unprepared.magic.flyImage = ordinary.explodeImage;
+	unprepared.magic.flyingImageDirectionCompensation = CompensationMode::Calibrated;
+	unprepared.magic.level[1].moveKind = mmkFly;
+	unprepared.speed = 8;
+	unprepared.flyingDirection = {1000, 390};
+	EffectImageRotation rotation;
+	unprepared.loadImage(nullptr, nullptr, &rotation);
+	ok = check(!unprepared.magic.flyImage->rotationCalibrationPrepared && rotation.angle == 0.0f,
+		"drawing never starts calibration for an unprepared image") && ok;
+	return ok;
+}
+
 bool runMagicLevelRuntimeTest(const std::filesystem::path& root)
 {
 	// 剑之缘 2 高清 1.10 分身术的 Init、Level1、Level2、Level10 数值。
@@ -1212,7 +1826,7 @@ bool runMagicLevelRuntimeTest(const std::filesystem::path& root)
 	for (int level : { 1, 2, 10 })
 	{
 		game.effectManager->clearEffect();
-		game.npcManager->npcList.clear();
+		SceneFixtureMembers::replace(*game.npcManager, {});
 		const UTime duration = level == 10 ? 260000 : level == 2 ? 50000 : 40000;
 		for (int count = 0; count <= level; ++count)
 		{
@@ -1233,7 +1847,7 @@ bool runMagicLevelRuntimeTest(const std::filesystem::path& root)
 		&& levelTwoSnapshot->magic.keepMilliseconds == 50000,
 		"level casts preserve both the shared Init definition and an earlier level's effect snapshot") && ok;
 	game.effectManager->clearEffect();
-	game.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*game.npcManager, {});
 	auto timedSummon = Magic::addEffect(summon, game.player, { 20, 20 }, { 22, 20 }, 2, 0, 0, lkSelf, nullptr);
 	if (!check(timedSummon.size() == 1, "create a level-two summon for expiry verification")) return false;
 	auto timedNpc = timedSummon.front()->summonedNPC.lock();
@@ -1244,7 +1858,7 @@ bool runMagicLevelRuntimeTest(const std::filesystem::path& root)
 	ok = check(timedNpc != nullptr && timedNpc->life == 0,
 		"a level-two summon expires at its own configured duration") && ok;
 	game.effectManager->clearEffect();
-	game.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*game.npcManager, {});
 	auto states = std::make_shared<Magic>();
 	states->initFromIni("level-states.ini");
 	auto target = std::make_shared<NPC>();
@@ -1252,7 +1866,7 @@ bool runMagicLevelRuntimeTest(const std::filesystem::path& root)
 	target->relation = nrHostile;
 	target->level = 40;
 	target->setPosition({ 22, 20 }, false);
-	game.npcManager->npcList = { target };
+	SceneFixtureMembers::replace(*game.npcManager, { target });
 	auto controlled = Magic::addEffect(states, game.player, { 20, 20 }, { 22, 20 }, 2, 0, 0, lkSelf, target);
 	ok = check(controlled.size() == 1 && game.player->isControllingCharacter(),
 		"control admission uses the current spell level's target MaxLevel") && ok;
@@ -2092,7 +2706,7 @@ bool runEffectReferencePersistenceTest(GameManager& gameManager)
 	auto partnerB = std::make_shared<NPC>();
 	partnerB->kind = nkPartner;
 
-	gameManager.npcManager->npcList = { mapNpcA, partnerA, mapNpcB, partnerB };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { mapNpcA, partnerA, mapNpcB, partnerB });
 	INIReader ini;
 	Effect savedEffect;
 	savedEffect.level = 1;
@@ -2108,7 +2722,7 @@ bool runEffectReferencePersistenceTest(GameManager& gameManager)
 		&& ini.GetInteger("PRO1", "TargetReferenceIndex", -1) == 1,
 		"map target is saved by persisted NPC ordinal") && ok;
 
-	gameManager.npcManager->npcList = { partnerA, partnerB, mapNpcA, mapNpcB };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { partnerA, partnerB, mapNpcA, mapNpcB });
 	Effect loadedEffect;
 	loadedEffect.initFromIni(&ini, "PRO1");
 	ok = check(loadedEffect.user.lock() == partnerB,
@@ -2128,7 +2742,7 @@ bool runEffectReferencePersistenceTest(GameManager& gameManager)
 	ok = check(loadedPlayerEffect.target.lock() == partnerA,
 		"partner target survives Effect save/load") && ok;
 
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	return ok;
 }
 
@@ -2888,7 +3502,7 @@ bool runFriendlySelfMagicTargetTest(GameManager& gameManager)
 	recipient->lifeMax = 100;
 	recipient->life = 30;
 	recipient->setPosition({ 12, 12 }, false);
-	gameManager.npcManager->npcList = { recipient };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { recipient });
 
 	auto magic = std::make_shared<Magic>();
 	magic->iniName = "friendly-self-magic.ini";
@@ -2955,12 +3569,12 @@ bool runFriendlySelfMagicTargetTest(GameManager& gameManager)
 	ok = check(recipient->life == 30 && player->life == 50,
 		"a hidden friendly target cannot receive a redirected effect") && ok;
 	recipient->nowAction = acStand;
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	player->life = 20;
 	cast(recipient);
 	ok = check(recipient->life == 30 && player->life == 50,
 		"a retained pointer to a removed character cannot receive a redirected effect") && ok;
-	gameManager.npcManager->npcList = { recipient };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { recipient });
 
 	player->life = 20;
 	cast(nullptr);
@@ -2984,7 +3598,7 @@ bool runFriendlySelfMagicTargetTest(GameManager& gameManager)
 		"direct self-effect callers such as level-up effects retain their original owner") && ok;
 
 	gameManager.effectManager->effectList = originalEffects;
-	gameManager.npcManager->npcList = originalNpcs;
+	SceneFixtureMembers::replace(*gameManager.npcManager, originalNpcs);
 	gameManager.player = originalPlayer;
 	return ok;
 }
@@ -3009,7 +3623,7 @@ bool runSelfMagicRecoveryAmountsTest(GameManager& gameManager, const std::filesy
 	recipient->relation = nrFriendly;
 	recipient->attack = 40;
 	recipient->lifeMax = recipient->thewMax = 1000;
-	gameManager.npcManager->npcList = { recipient };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { recipient });
 	auto magic = std::make_shared<Magic>();
 	magic->level[1].moveKind = mmkSelf;
 	magic->level[1].effectExt = 5;
@@ -3079,7 +3693,7 @@ bool runSelfMagicRecoveryAmountsTest(GameManager& gameManager, const std::filesy
 	ok = check(Magic::calculatePrimaryEffectAmount(magic, player, 1) == 0,
 		"a zero shield amount is not converted into attack-based recovery") && ok;
 	gameManager.effectManager->effectList = originalEffects;
-	gameManager.npcManager->npcList = originalNpcs;
+	SceneFixtureMembers::replace(*gameManager.npcManager, originalNpcs);
 	gameManager.player = originalPlayer;
 	gameManager.global.magicEffectCalculationMode = originalMode;
 	return ok;
@@ -3127,17 +3741,17 @@ bool runFriendlySelfMagicReleaseTest(GameManager& gameManager)
 		recipient->lifeMax = 100;
 		recipient->life = 30;
 		recipient->setPosition({ 12, 12 }, false);
-		gameManager.npcManager->npcList = { recipient };
+		SceneFixtureMembers::replace(*gameManager.npcManager, { recipient });
 		player->beginMagic(info, recipient->getPosition(), recipient, slot);
 		ok = check(player->isMagicing() && player->mana == 80,
 			"a friendly cast queues its animation before charging resources") && ok;
 		if (invalidation == 0) recipient->life = 0;
 		if (invalidation == 1) recipient->nowAction = acHide;
-		if (invalidation == 2) gameManager.npcManager->npcList.clear();
+		if (invalidation == 2) SceneFixtureMembers::replace(*gameManager.npcManager, {});
 		if (invalidation == 3) recipient->relation = nrNeutral;
 		if (invalidation == 4)
 		{
-			gameManager.npcManager->npcList.clear();
+			SceneFixtureMembers::replace(*gameManager.npcManager, {});
 			recipient.reset();
 		}
 		RageSystemTestAccess::advancePlayerMagic(*player);
@@ -3161,22 +3775,55 @@ bool runFriendlySelfMagicReleaseTest(GameManager& gameManager)
 		auto recipient = std::make_shared<NPC>();
 		recipient->kind = nkPartner;
 		recipient->life = 30;
-		gameManager.npcManager->npcList = { recipient };
+		SceneFixtureMembers::replace(*gameManager.npcManager, { recipient });
 		NextAction action;
 		action.action = acMagic;
 		action.actionParam = 0;
 		action.dest = recipient->getPosition();
 		action.destGE = recipient;
 		ok = check(player->addNextAction(action), "queue a friendly skill through the shared input action path") && ok;
-		gameManager.npcManager->npcList.clear();
+		SceneFixtureMembers::replace(*gameManager.npcManager, {});
 		RageSystemTestAccess::updatePlayer(*player);
 		ok = check(!player->isMagicing() && player->life == 80 && player->mana == 80
 			&& info.remainColdMilliseconds == 0 && gameManager.effectManager->effectList.empty(),
 			"a queued friendly cast, including immediate cleanse, cancels if its target leaves before animation") && ok;
 	}
+	const bool originalPartyHealing = gameManager.global.feature.sharePartnerHealingMagic;
+	gameManager.global.feature.sharePartnerHealingMagic = true;
+	magic->level[1].specialKind = mskAddLife;
+	info.remainColdMilliseconds = 0;
+	player->life = 100;
+	player->mana = player->thew = 80;
+	std::vector<std::shared_ptr<NPC>> party;
+	for (int life : { 30, 85, 0, 30, 30 })
+	{
+		auto member = std::make_shared<NPC>();
+		member->kind = nkPartner;
+		member->relation = nrFriendly;
+		member->lifeMax = 100;
+		member->life = life;
+		party.push_back(member);
+	}
+	party[3]->relation = nrNeutral;
+	party[4]->nowAction = acHide;
+	SceneFixtureMembers::replace(*gameManager.npcManager, party);
+	gameManager.effectManager->effectList.clear();
+	ok = check(!magic->supportsFriendlyTarget(1), "party healing does not offer a friendly target") && ok;
+	player->beginMagic(info, player->getPosition(), nullptr, slot);
+	RageSystemTestAccess::advancePlayerMagic(*player);
+	ok = check(player->life == 100 && player->mana == 73 && player->thew == 75
+		&& party[0]->life == 60 && party[1]->life == 100 && party[2]->life == 0
+		&& party[3]->life == 30 && party[4]->life == 30
+		&& info.remainColdMilliseconds == 400 && gameManager.effectManager->effectList.size() == 1,
+		"a full-life player heals both eligible partners with one cost, cooldown and spell effect") && ok;
+	magic->level[1].effect = -25;
+	Magic::addEffect(magic, player, player->getPosition(), player->getPosition(), 1, -25, 0, lkSelf, nullptr);
+	ok = check(player->life == 80 && party[0]->life == 60 && party[1]->life == 100,
+		"negative life exchange stays on the caster in a party-healing game") && ok;
+	gameManager.global.feature.sharePartnerHealingMagic = originalPartyHealing;
 	gameManager.magicManager.magicList[slot] = originalInfo;
 	gameManager.effectManager->effectList = originalEffects;
-	gameManager.npcManager->npcList = originalNpcs;
+	SceneFixtureMembers::replace(*gameManager.npcManager, originalNpcs);
 	gameManager.player = originalPlayer;
 	return ok;
 }
@@ -3286,7 +3933,7 @@ bool runPartnerCheatProtectionTest(GameManager& gameManager)
 	auto enemy = std::make_shared<NPC>();
 	enemy->kind = nkBattle;
 	enemy->relation = nrHostile;
-	gameManager.npcManager->npcList = { partner, enemy };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { partner, enemy });
 	gameManager.performCheatAction(GameManager::CheatAction::ToggleInvincibility);
 	auto hasNoAbnormalState = [](const NPC& npc)
 	{
@@ -3326,7 +3973,7 @@ bool runPartnerCheatProtectionTest(GameManager& gameManager)
 	auto latePartner = std::make_shared<PartnerTestNPC>();
 	latePartner->kind = nkPartner;
 	latePartner->life = 80;
-	gameManager.npcManager->npcList.push_back(latePartner);
+	SceneFixtureMembers::add(*gameManager.npcManager, latePartner);
 	latePartner->addLife(-10000);
 	latePartner->poisoned = latePartner->immobilized = true;
 	latePartner->poisonedLastTime = latePartner->immobilizedLastTime = 10000;
@@ -3344,12 +3991,12 @@ bool runPartnerCheatProtectionTest(GameManager& gameManager)
 	gameManager.performCheatAction(GameManager::CheatAction::ToggleInvincibility);
 	partner->addLife(-10);
 	partner->applyPreDamageMagicStatus(*effect, 1);
-	ok = check(partner->life == 90 && partner->immobilized,
+	ok = check(partner->life == 92 && partner->immobilized,
 		"turning invincibility off restores partner damage and statuses immediately") && ok;
 	gameManager.performCheatAction(GameManager::CheatAction::ToggleInvincibility);
 	gameManager.setCheatModeEnabled(false);
 	partner->addLife(-10);
-	ok = check(partner->life == 80 && !partner->isProtectedByCheatInvincibility(),
+	ok = check(partner->life == 84 && !partner->isProtectedByCheatInvincibility(),
 		"turning cheat mode off also removes partner protection") && ok;
 	gameManager.setCheatModeEnabled(true);
 	gameManager.performCheatAction(GameManager::CheatAction::ToggleInvincibility);
@@ -3373,14 +4020,14 @@ bool runPartnerCheatProtectionTest(GameManager& gameManager)
 	hiddenPartner->kind = nkPartner;
 	hiddenPartner->life = 30;
 	hiddenPartner->nowAction = acHide;
-	gameManager.npcManager->npcList.push_back(secondPartner);
-	gameManager.npcManager->npcList.push_back(hiddenPartner);
+	SceneFixtureMembers::add(*gameManager.npcManager, secondPartner);
+	SceneFixtureMembers::add(*gameManager.npcManager, hiddenPartner);
 	gameManager.performCheatAction(GameManager::CheatAction::RestorePlayerResources);
 	ok = check(partner->life == 1050 && secondPartner->life == 200
 		&& secondPartner->mana == 7 && secondPartner->thew == 7
 		&& latePartner->life == 0 && hiddenPartner->life == 30 && enemy->life == 990,
 		"resource restoration heals all living partners to their equipped maximum without reviving dead or hidden actors or healing enemies") && ok;
-	gameManager.npcManager->npcList = originalNpcs;
+	SceneFixtureMembers::replace(*gameManager.npcManager, originalNpcs);
 	return ok;
 }
 }
@@ -3401,6 +4048,9 @@ bool runMagicDerivedRuntimeTests()
 	auto firstFallbackRoot = root / "dependency_fallback_first";
 	auto secondFallbackRoot = root / "dependency_fallback_second";
 	bool ok = runEffectProjectedDirectionTest();
+	ok = runEffectScreenImageDirectionTest() && ok;
+	ok = runImageRotationCalibrationTest() && ok;
+	ok = runMagicCompensationConfigurationTest(root) && ok;
 	ok = runEffectPathWidthTest() && ok;
 	ok = runLinkedMagicGraphLoadingTest(root, firstFallbackRoot, secondFallbackRoot) && ok;
 	ok = runExplodeMagicLevelLoadingTest(root, copiedParent) && ok;
@@ -3413,6 +4063,8 @@ bool runMagicDerivedRuntimeTests()
 	ok = runPositionCastRangeContract(gameManager) && ok;
 	ok = runMagicAdmissionContract(gameManager) && ok;
 	ok = runAutomaticSelfMagicAdmissionContract(gameManager) && ok;
+	ok = runPublishedAreaMagicDamageContract(gameManager) && ok;
+	ok = runZeroFrameAreaMagicLifetimeContract(gameManager, root) && ok;
 	ok = runInvisibleRangeContract(gameManager) && ok;
 	ok = runCarryFlyMagicDamageContract(gameManager) && ok;
 	ok = runCarryWallCollisionContract(gameManager) && ok;
@@ -3910,6 +4562,255 @@ bool runReplacementExperienceOwnershipTests()
 	return ok;
 }
 
+namespace
+{
+bool runProductionSupportCastExperienceTests()
+{
+	using ExperienceMode = SupportMagicExperienceMode;
+	const auto assetsRoot = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets";
+	File::setAssetsCollectionRoot(assetsRoot.u8string());
+	struct SupportSpell
+	{
+		const char* pack;
+		const char* file;
+		int specialKind;
+		ExperienceMode inheritedMode;
+		bool optInToImmediateExperience = false;
+	};
+	const SupportSpell spells[] = {
+		{ "XJXQY", u8"magic008_云蒸霞蔚.ini", mskAddLife, ExperienceMode::OnEffectEnd },
+		{ "XJXQY", u8"magic007_混元护体.ini", mskAddDamageReduceShield, ExperienceMode::OnEffectEnd },
+		{ "YYCS", u8"player-magic-清心咒.ini", mskAddLife, ExperienceMode::Disabled },
+		{ "JIAN_ZHI_YUAN_4_HD", u8"magic008_云蒸霞蔚.ini", mskAddLife, ExperienceMode::OnEffectEnd },
+		{ "JIAN_ZHI_YUAN_4_HD", u8"001易筋经.ini", mskClearAbnormalState, ExperienceMode::OnEffectEnd, true }
+	};
+	bool ok = true;
+	for (const char* id : { "JXQY2", "XIAOXIANGXING_1_022", "YYCS_PLAYER_REVISION" })
+	{
+		const auto selected = RuntimeResource::resolveExactResourceSelection(assetsRoot, id);
+		const auto message = std::string(id) + " uses its base game's existing support magic growth";
+		ok = check(selected.succeeded() &&
+			selected.selection.activeManifest.resolvedSupportMagicExperienceMode() == ExperienceMode::Disabled,
+			message.c_str()) && ok;
+	}
+	for (const auto& spell : spells)
+	{
+		const auto resolved = RuntimeResource::resolveExactResourceSelection(assetsRoot, spell.pack);
+		if (!check(resolved.succeeded(), "select the real support-magic pack"))
+		{
+			return false;
+		}
+		const auto& selection = resolved.selection;
+		File::setActiveResourceRoot(selection.activeResourceRoot.u8string());
+		std::vector<std::string> fallbackRoots;
+		for (const auto& root : selection.orderedContentRoots)
+		{
+			if (root.root != selection.activeResourceRoot)
+			{
+				fallbackRoots.push_back(root.root.u8string());
+			}
+		}
+		File::setResourceFallbackRoots(fallbackRoots);
+		GameManager game;
+		auto manifest = selection.activeManifest;
+		ok = check(manifest.resolvedSupportMagicExperienceMode() == spell.inheritedMode,
+			"the real profile resolves its support experience mode") && ok;
+		if (spell.optInToImmediateExperience)
+		{
+			manifest.supportMagicExperienceMode = ExperienceMode::OnCast;
+		}
+		game.global.applyResourceManifestFeatures(manifest);
+		const auto mode = game.global.supportMagicExperienceMode;
+		auto& manager = game.magicManager;
+		manager.configureLayout();
+		auto* learned = manager.addPrimaryMagic(spell.file, false, false);
+		if (!check(learned && learned->magic && learned->level == 1
+			&& learned->magic->level[1].moveKind == mmkSelf
+			&& learned->magic->level[1].specialKind == spell.specialKind
+			&& learned->magic->level[1].levelupExp == 200,
+			"load the real supported spell and its level-two threshold"))
+		{
+			return false;
+		}
+		const int slot = manager.bottomIndex(0);
+		auto& shortcut = manager.magicList[slot];
+		std::swap(shortcut, *learned);
+		auto player = game.player;
+		player->lifeMax = player->manaMax = player->thewMax = 1000;
+		player->calInfo();
+		player->level = 3;
+		player->life = 300;
+		player->thew = 1000;
+		player->canFight = player->canUseMana = true;
+		player->magicIndex = 0;
+		player->setPosition({ 10, 10 }, false);
+		auto animation = std::make_shared<IMPImage>();
+		animation->directions = 8;
+		animation->interval = 40;
+		animation->frame.resize(8);
+		player->res.magic.imagePackage = player->res.stand.imagePackage = animation;
+		const bool isInstantCure = spell.specialKind == mskClearAbnormalState;
+		const auto finishAnimation = [&]()
+		{
+			if (!isInstantCure)
+			{
+				RageSystemTestAccess::advancePlayerMagic(*player);
+			}
+		};
+
+		player->mana = player->thew = 0;
+		player->beginMagic(player->getPosition());
+		finishAnimation();
+		ok = check(shortcut.exp == 0 && game.effectManager->effectList.empty(),
+			"a support spell rejected for insufficient resources earns no experience") && ok;
+		player->mana = player->thew = 1000;
+		if (!isInstantCure)
+		{
+			player->beginMagic(player->getPosition());
+			ok = check(player->isMagicing() && shortcut.exp == 0,
+				"starting the cast animation does not award support experience") && ok;
+			player->actionManager->forceChangeAction(acStand);
+			ok = check(shortcut.exp == 0 && player->mana == 1000 && player->thew == 1000,
+				"a support cast interrupted before release earns no experience") && ok;
+		}
+
+		player->beginMagic(shortcut, player->getPosition(), nullptr, -1, true);
+		finishAnimation();
+		if (!check(shortcut.exp == 0 && game.effectManager->effectList.size() == 1,
+			"scripted release applies the support spell without immediate experience"))
+		{
+			return false;
+		}
+		manager.updateColdTimes(shortcut.remainColdMilliseconds);
+		game.effectManager->deleteEffect(game.effectManager->effectList.front());
+		player->life = 300;
+		player->mana = player->thew = 1000;
+		if (isInstantCure)
+		{
+			player->immobilized = true;
+			player->immobilizedLastTime = 1000;
+		}
+		const bool effectEnd = mode == ExperienceMode::OnEffectEnd;
+		const bool onCast = mode == ExperienceMode::OnCast;
+		const int castCount = effectEnd ? 7 : onCast ? 23 : 1;
+		int expectedExperience = 0;
+		for (int cast = 1; cast <= castCount; ++cast)
+		{
+			if (effectEnd)
+			{
+				player->level = cast == 1 ? 3 : cast == 7 ? 8 : 4;
+			}
+			const auto& level = shortcut.magic->level[shortcut.level];
+			const int expectedMana = player->mana - level.manaCost;
+			const int expectedThew = player->thew - level.thewCost;
+			player->beginMagic(player->getPosition());
+			if (!isInstantCure && !check(player->isMagicing(),
+				"the actual support spell starts from the player's shortcut"))
+			{
+				return false;
+			}
+			finishAnimation();
+			if (onCast)
+			{
+				expectedExperience += 9;
+			}
+			ok = check(shortcut.exp == expectedExperience &&
+				player->mana == expectedMana && player->thew == expectedThew,
+				"release awards experience only in immediate mode and consumes the configured costs") && ok;
+			const bool applied = spell.specialKind == mskAddLife ? player->life > 300
+				: isInstantCure ? !player->immobilized : !player->shieldEffects.empty();
+			if (!check(applied && game.effectManager->effectList.size() == 1,
+				"the real cast applies its support effect once"))
+			{
+				return false;
+			}
+			auto effect = game.effectManager->effectList.front();
+			if (effectEnd && cast == 2 && spell.specialKind == mskAddDamageReduceShield)
+			{
+				INIReader saved;
+				effect->saveToIni(&saved, "Effect");
+				game.effectManager->deleteEffect(effect);
+				ok = check(shortcut.exp == expectedExperience,
+					"removing the active shield before expiry awards no experience") && ok;
+				effect = std::make_shared<Effect>();
+				game.effectManager->addEffect(effect);
+				effect->initFromIni(&saved, "Effect");
+				effect->restoreRuntimeBindingsAfterLoad();
+			}
+			if (effect->doing == ekHiding)
+			{
+				RageSystemTestAccess::advanceEffect(*effect, effect->waitTime + 100);
+			}
+			ok = check(effect->doing == ekExploding && shortcut.exp == expectedExperience,
+				"starting the attached effect does not award extra experience") && ok;
+			RageSystemTestAccess::advanceEffect(*effect, effect->lifeTime);
+			if (effectEnd && cast >= 2 && cast <= 5)
+			{
+				expectedExperience += 61;
+			}
+			if (effectEnd && cast == 7)
+			{
+				expectedExperience += 62;
+			}
+			ok = check(effect->vanishing && shortcut.exp == expectedExperience
+				&& shortcut.level == (expectedExperience >= 200 ? 2 : 1),
+				"natural expiry awards the original experience only at the correct hero level") && ok;
+			if (effect->lifeTime > 0)
+			{
+				RageSystemTestAccess::advanceEffect(*effect, effect->lifeTime);
+				ok = check(shortcut.exp == expectedExperience,
+					"the vanish animation cannot award the same experience again") && ok;
+			}
+			game.effectManager->clearEffect();
+			manager.updateColdTimes(shortcut.remainColdMilliseconds);
+		}
+		std::cout << "Support cast experience: " << spell.pack << " / " << spell.file
+			<< ", casts=" << castCount << " experience=" << shortcut.exp
+			<< " level=" << shortcut.level << '\n';
+		if (effectEnd && spell.specialKind == mskAddDamageReduceShield)
+		{
+			shortcut.magic->level[shortcut.level].specialKind = mskAddShield;
+			player->beginMagic(player->getPosition());
+			finishAnimation();
+			auto shield = player->shieldEffect.lock();
+			if (!check(shield != nullptr && player->shieldLife > 0, "cast an absorption shield variant"))
+			{
+				return false;
+			}
+			player->setTime(player->shieldBeginTime + player->shieldLastTime);
+			RageSystemTestAccess::updatePlayer(*player);
+			ok = check(shield->vanishing && shortcut.exp == expectedExperience + 62,
+				"the character's absorption shield timer also awards effect-end experience") && ok;
+			game.effectManager->deleteEffect(shield);
+			manager.updateColdTimes(shortcut.remainColdMilliseconds);
+			player->beginMagic(player->getPosition());
+			finishAnimation();
+			player->shieldLife = 0;
+			RageSystemTestAccess::updatePlayer(*player);
+			ok = check(shortcut.exp == expectedExperience + 62,
+				"depleting the shield does not award natural expiry experience") && ok;
+		}
+		if (effectEnd && spell.specialKind == mskAddLife)
+		{
+			player->beginMagic(player->getPosition());
+			finishAnimation();
+			if (!check(game.effectManager->effectList.size() == 1, "cast a delayed heal"))
+			{
+				return false;
+			}
+			auto effect = game.effectManager->effectList.front();
+			effect->magic.flyImage.reset();
+			ok = check(effect->doing == ekHiding && shortcut.exp == expectedExperience,
+				"the delayed heal applies before its attached effect completes") && ok;
+			RageSystemTestAccess::advanceEffect(*effect, effect->waitTime + 100);
+			ok = check(effect->vanishing && shortcut.exp == expectedExperience + 62,
+				"a delayed support effect without visual duration completes at the end of its wait") && ok;
+		}
+	}
+	return ok;
+}
+}
+
 bool runMagicExperienceTests()
 {
 	struct ExperienceMultiplierRestore
@@ -3921,6 +4822,7 @@ bool runMagicExperienceTests()
 		}
 	} restoreMultiplier;
 	Config::experienceMultiplier = 3;
+	const bool supportCastsPassed = runProductionSupportCastExperienceTests();
 	auto root = makeUniqueTestDirectory("jxqy_magic_experience_test");
 	std::error_code errorCode;
 	std::filesystem::remove_all(root, errorCode);
@@ -3940,7 +4842,7 @@ bool runMagicExperienceTests()
 	Magic copiedParent;
 	copiedParent.copy(parent);
 	GameManager gameManager;
-	bool ok = runDerivedExperienceTest(gameManager, copiedParent);
+	bool ok = runDerivedExperienceTest(gameManager, copiedParent) && supportCastsPassed;
 	for (const auto& levelDefinition : std::initializer_list<std::string>{
 		"", "levelupexp=\n", "levelupexp=0\n", "levelupexp=not-a-number\n" })
 	{
@@ -4115,8 +5017,8 @@ bool runMagicExperienceTests()
 		RageSystemTestAccess::updateRangeEffect(*statusEffect, 1);
 		const bool statusHit = gameManager.player->petrified && gameManager.player->poisoned;
 		rangeStatusHits += statusHit;
-		ok = check(!statusHit || gameManager.player->life < 100,
-			"a missed range damage roll cannot apply range negative states") && ok;
+		ok = check(gameManager.player->life < 100,
+			"range damage retains its minimum while negative states use their own probability") && ok;
 	}
 	ok = check(rangeStatusHits > 0 && rangeStatusHits < 256,
 		"range negative states can hit and be evaded when invincibility is disabled") && ok;

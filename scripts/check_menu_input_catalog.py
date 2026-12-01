@@ -1186,7 +1186,7 @@ def check_resources(
             argument = raw_argument.strip()
             if argument.startswith('"'):
                 continue
-            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", argument):
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*", argument):
                 dynamic_calls.add((relative, argument))
             elif (
                 relative == "src/Game/Menu/MapThumbnailMenu.cpp"
@@ -1203,6 +1203,7 @@ def check_resources(
         ("src/Component/ConfigDrivenPanel.cpp", "menuFile"),
         ("src/Game/Scene/Title.cpp", "menuName"),
         ("src/Game/Menu/SaveLoad.cpp", "menuDefinition"),
+        ("src/Game/Menu/PartnerHeadMenu.cpp", "PartnerHeadLayout::MenuFile"),
     }
     for relative, argument in sorted(dynamic_calls - allowed_dynamic_calls):
         errors.append(

@@ -1,3 +1,5 @@
+#include "SceneFixtureMembers.h"
+#include "SpatialTestQueries.h"
 #include "../File/File.h"
 #include "../File/INIReader.h"
 #include "../Engine/Engine.h"
@@ -136,6 +138,9 @@ bool runPlayerPermissionPersistence(GameManager& gameManager,
 {
 	const auto playerPath = saveGameFixturePath(root, "player0.ini");
 	const bool savedCanRun = gameManager.player->canRun;
+	const bool savedIgnoreRunDisabled = gameManager.global.feature.ignoreRunDisabled;
+	const bool savedRunPreference = Config::ignoreRunDisabled;
+	const bool savedJumpPreference = Config::ignoreJumpDisabled;
 	const bool savedCanJump = gameManager.player->canJump;
 	const bool savedCanFight = gameManager.player->canFight;
 	bool ok = true;
@@ -160,6 +165,13 @@ bool runPlayerPermissionPersistence(GameManager& gameManager,
 				&& gameManager.player->canJump == !disabled
 				&& gameManager.player->canFight == !disabled,
 				"legacy fallback and canonical precedence preserve player permissions") && ok;
+			gameManager.global.feature.ignoreRunDisabled = true;
+			ok = check(!gameManager.player->isRunDisabled(),
+				"the MOD override permits running after either permission format is loaded") && ok;
+			Config::ignoreRunDisabled = true;
+			Config::ignoreJumpDisabled = true;
+			ok = check(!gameManager.player->isRunDisabled() && !gameManager.player->isJumpDisabled(),
+				"application preferences override effective permissions before saving") && ok;
 			if (!check(gameManager.player->save(0), "save canonical player permissions"))
 			{
 				ok = false;
@@ -182,8 +194,21 @@ bool runPlayerPermissionPersistence(GameManager& gameManager,
 				&& gameManager.player->canJump == !disabled
 				&& gameManager.player->canFight == !disabled,
 				"canonical player permissions survive save and reload") && ok;
+			ok = check(!gameManager.player->isRunDisabled(),
+				"the MOD running override survives reloading without rewriting saved permissions") && ok;
+			ok = check(!gameManager.player->isJumpDisabled(),
+				"the jump preference survives reloading without rewriting the saved permission") && ok;
+			Config::ignoreRunDisabled = false;
+			Config::ignoreJumpDisabled = false;
+			gameManager.global.feature.ignoreRunDisabled = false;
+			ok = check(gameManager.player->isRunDisabled() == disabled
+				&& gameManager.player->isJumpDisabled() == disabled,
+				"disabling the overrides restores both loaded movement permissions") && ok;
 		}
 	}
+	gameManager.global.feature.ignoreRunDisabled = savedIgnoreRunDisabled;
+	Config::ignoreRunDisabled = savedRunPreference;
+	Config::ignoreJumpDisabled = savedJumpPreference;
 	gameManager.player->canRun = savedCanRun;
 	gameManager.player->canJump = savedCanJump;
 	gameManager.player->canFight = savedCanFight;
@@ -253,7 +278,8 @@ std::shared_ptr<NPC> makeDyingNpc(
 	GameManager& gameManager,
 	const std::string& name,
 	UTime reviveMilliseconds = 0,
-	const std::string& deathScript = "")
+	const std::string& deathScript = "",
+	bool frozen = false)
 {
 	auto npc = std::make_shared<NPC>();
 	npc->npcName = name;
@@ -261,6 +287,7 @@ std::shared_ptr<NPC> makeDyingNpc(
 	npc->relation = nrHostile;
 	npc->lifeMax = 100;
 	npc->life = 0;
+	npc->frozen = frozen;
 	npc->bodyIni = "persistence_body.ini";
 	npc->dropIni = "persistence_drop_table.ini[100]";
 	npc->reviveMilliseconds = reviveMilliseconds;
@@ -287,15 +314,13 @@ std::shared_ptr<NPC> loadNpcRoundTrip(GameManager& gameManager, INIReader& ini)
 bool isNpcInDataMap(const GameManager& gameManager, const std::shared_ptr<NPC>& npc)
 {
 	Point position = npc->getPosition();
-	const auto& npcList = gameManager.map->dataMap.tile[position.y][position.x].npcList;
-	return std::find(npcList.begin(), npcList.end(), npc) != npcList.end();
+    return SpatialTestQueries::countActorAt(gameManager.map->spatialIndex, position, NPCSpatialCategory::Occupied, npc) != 0;
 }
 
 bool isObjectInDataMap(const GameManager& gameManager, const std::shared_ptr<Object>& object)
 {
 	Point position = object->getPosition();
-	const auto& objectList = gameManager.map->dataMap.tile[position.y][position.x].objList;
-	return std::find(objectList.begin(), objectList.end(), object) != objectList.end();
+    return SpatialTestQueries::countObjectAt(gameManager.map->spatialIndex, position, object) != 0;
 }
 
 bool checkSingleBodyAndDrop(const GameManager& gameManager, const char* message)
@@ -415,8 +440,7 @@ bool runEntityLifecycleScriptContracts(GameManager& gameManager, const std::file
 	for (const auto& object : { owner, duplicate })
 	{
 		const Point position = object->getPosition();
-		const auto& entries = gameManager.map->dataMap.tile[position.y][position.x].objList;
-		ok = check(std::count(entries.begin(), entries.end(), object) == 1,
+        ok = check(SpatialTestQueries::countObjectAt(gameManager.map->spatialIndex, position, object) == 1,
 			"AddObj indexes each object exactly once even when spawn equals template position") && ok;
 		ok = check(!gameManager.map->canWalk(position),
 			"newly added boxes block walking at both unchanged and overridden template positions") && ok;
@@ -441,7 +465,7 @@ bool runEntityLifecycleScriptContracts(GameManager& gameManager, const std::file
 		"missing object context and missing or empty templates do not create placeholder objects") && ok;
 	ok = check(execute("addobj('lifecycle-box.ini',4,4); addobj('lifecycle-box.ini',7,7); "
 		"addobj('persistence_body.ini',5,5); clearbody();") == LUA_OK &&
-		gameManager.objectManager->objectList.size() == 2 && gameManager.map->dataMap.tile[5][5].objList.empty(),
+		gameManager.objectManager->objectList.size() == 2 && gameManager.map->spatialIndex.countObjectsAt({5,5}) == 0,
 		"ClearBody removes corpse objects and their occupancy without removing boxes") && ok;
 	ok = check(execute("delobj('lifecyclebox');") == LUA_OK &&
 		gameManager.objectManager->objectList.size() == 2 &&
@@ -594,7 +618,7 @@ bool runEntityPropertyScriptContracts(GameManager& gameManager, const std::files
 		first->relation == 2 && second->relation == 2 && hidden->relation == 2 &&
 		lowerCase->kind == nkNormal && lowerCase->scriptFile.empty() &&
 		first->direction == 6 && first->getPosition() == Point{ 7, 8 } && second->getPosition() == Point{ 3, 3 } &&
-		gameManager.map->dataMap.tile[2][2].npcList.empty() && isNpcInDataMap(gameManager, first),
+		gameManager.map->spatialIndex.countNPCsAt({2,2}, NPCSpatialCategory::Occupied) == 0 && isNpcInDataMap(gameManager, first),
 		"all-name bindings and kind/relation include hidden matches, but position/direction only change the first") && ok;
 	ok = check(execute("shownpc('PropertyTwin',0);") == LUA_OK && hidden->scriptHidden &&
 		!first->scriptHidden && !second->scriptHidden && !isNpcInDataMap(gameManager, hidden),
@@ -765,7 +789,8 @@ bool runEmptyNpcScriptLoad(GameManager& gameManager, const std::filesystem::path
 		object->setPosition({ 6, 6 });
 		gameManager.objectManager->objectList.push_back(object);
 		gameManager.objectManager->addChild(object);
-		gameManager.map->addObjectToDataMap(object->getPosition(), object);
+		gameManager.map->spatialIndex.registerObject(object);
+		gameManager.map->spatialIndex.synchronizeObject(*object, object->getPosition());
 		gameManager.camera->followNPC = ordinary;
 		auto controlEffect = std::make_shared<Effect>();
 		gameManager.player->beginControlCharacter(ordinary, controlEffect);
@@ -834,7 +859,8 @@ bool runNpcCollectionLoadSafety(GameManager& gameManager, const std::filesystem:
 	originalObject->setPosition({ 1, 1 });
 	gameManager.objectManager->objectList.push_back(originalObject);
 	gameManager.objectManager->addChild(originalObject);
-	gameManager.map->addObjectToDataMap(originalObject->getPosition(), originalObject);
+	gameManager.map->spatialIndex.registerObject(originalObject);
+		gameManager.map->spatialIndex.synchronizeObject(*originalObject, originalObject->getPosition());
 	bool ok = check(isObjectInDataMap(gameManager, originalObject),
 		"object load failure fixture starts in the data map");
 	ok = check(
@@ -1260,7 +1286,7 @@ bool runNpcCollectionLoadSafety(GameManager& gameManager, const std::filesystem:
 			== static_cast<size_t>(NPCPersistence::MaximumRuntimeNpcCount)
 		&& !containsNpc(gameManager, overLimitNpc),
 		"runtime NPC additions stop at the same bound accepted by persistence") && ok;
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 
 	resetRuntime(gameManager);
 	auto invalidDropNpc = makeDyingNpc(gameManager, "InvalidDropOwner");
@@ -1349,9 +1375,8 @@ bool runCompatibleStoryEntityListLoads(
 		retainedObject->setPosition({ 3, 3 });
 		gameManager.objectManager->objectList.push_back(retainedObject);
 		gameManager.objectManager->addChild(retainedObject);
-		gameManager.map->addObjectToDataMap(
-			retainedObject->getPosition(),
-			retainedObject);
+		gameManager.map->spatialIndex.registerObject(retainedObject);
+		gameManager.map->spatialIndex.synchronizeObject(*retainedObject, retainedObject->getPosition());
 		ok = check(
 			!gameManager.objectManager->load(fixture.fileName) &&
 				gameManager.objectManager->objectList.size() == 1 &&
@@ -1684,16 +1709,16 @@ bool runPlayerChangeAttributeIsolation(
 			"[Init]\nName=SwitchSourceMagic\nMoveKind=2\n[Level1]\nMoveKind=2\n"),
 		"write player-change attribute isolation fixtures");
 	gameManager.varList.ensureInitialized();
-	Script script;
-	const auto changePlayer = [&](const std::string& command)
+	const auto changePlayer = [&](const std::string& command, bool expectedSuccess = true)
 	{
 		const std::string text = command + " assign('switch_continued', 1);";
 		auto bytes = std::make_unique<char[]>(text.size());
 		std::copy(text.begin(), text.end(), bytes.get());
 		gameManager.varList.setInteger("switch_continued", 0);
-		ok = check(script.runScript(bytes, static_cast<int>(text.size())) == LUA_OK &&
-			gameManager.varList.getInteger("switch_continued") == 1,
-			"PlayerChange returns synchronously to the calling Lua script") && ok;
+		ok = check(gameManager.script.runScript(bytes, static_cast<int>(text.size())) ==
+			(expectedSuccess ? LUA_OK : LUA_ERRRUN) &&
+			gameManager.varList.getInteger("switch_continued") == (expectedSuccess ? 1 : 0),
+			"PlayerChange continues only after a successful synchronous switch") && ok;
 	};
 	const auto equip = [&](const std::string& fileName)
 	{
@@ -1759,7 +1784,7 @@ bool runPlayerChangeAttributeIsolation(
 		writeTextFile(saveGameFixturePath(root, "magic2.ini"), "[Head]\nCount=0\n") &&
 		writeTextFile(saveGameFixturePath(root, "goods2.ini"), "[Head\nCount=0\n"),
 		"prepare a later Goods failure for the equipment-expanded outgoing character") && ok;
-	changePlayer("playerchange(2);");
+	changePlayer("playerchange(2);", false);
 	ok = check(gameManager.global.data.characterIndex == 1 &&
 		gameManager.player->npcName == "SwitchTarget" &&
 		gameManager.player->life == 140 && gameManager.player->thew == 130 &&
@@ -1768,6 +1793,98 @@ bool runPlayerChangeAttributeIsolation(
 		"failed player change restores the complete outgoing attributes and equipment list") && ok;
 	gameManager.magicManager.freeResource();
 	gameManager.goodsManager.freeResource();
+	return ok;
+}
+
+bool runPlayerSnapshotScriptFailures(
+	GameManager& gameManager,
+	const std::filesystem::path& root)
+{
+	resetRuntime(gameManager);
+	gameManager.magicManager.freeResource();
+	gameManager.goodsManager.freeResource();
+	gameManager.global.data.characterIndex = 0;
+	gameManager.player->npcName = "SnapshotSource";
+	gameManager.varList.ensureInitialized();
+	const auto execute = [&](const std::string& source)
+	{
+		auto bytes = std::make_unique<char[]>(source.size());
+		std::copy(source.begin(), source.end(), bytes.get());
+		return gameManager.script.runScript(bytes, static_cast<int>(source.size()));
+	};
+	bool ok = check(
+		writeTextFile(saveGameFixturePath(root, "player91.ini"), "[Init\nName=Broken\n") &&
+		gameManager.player->save(94) && gameManager.goodsManager.save(94) &&
+		writeTextFile(saveGameFixturePath(root, "magic94.ini"), "[Head\nCount=0\n") &&
+		gameManager.player->save(95) && gameManager.magicManager.save(95) &&
+		writeTextFile(saveGameFixturePath(root, "goods95.ini"), "[Head\nCount=0\n"),
+		"prepare malformed player, magic and goods snapshots for actual Lua failures");
+	std::error_code error;
+	std::filesystem::create_directories(saveGameFixturePath(root, "player92.ini"), error);
+	if (!check(!error, "block one player snapshot write with a directory")) return false;
+	const auto verifyFailure = [&](const std::string& command)
+	{
+		const std::string child = command + "; setplayerpos(6,6); assign('SnapshotChildContinued',1);";
+		if (!check(writeTextFile(root / "script/common/snapshot-failure.txt", child),
+			"write the actual child script for a failed character command")) return false;
+		bool passed = true;
+		for (bool nested : {false, true})
+		{
+			gameManager.player->setPosition({2, 2}, false);
+			gameManager.varList.setInteger("SnapshotChildContinued", 0);
+			gameManager.varList.setInteger("SnapshotParentContinued", 0);
+			gameManager.varList.setInteger("SnapshotRecovered", 0);
+			const int result = execute(nested
+				? "runscript('snapshot-failure.txt'); assign('SnapshotParentContinued',1);" : child);
+			const bool stopped = result == LUA_ERRRUN &&
+				gameManager.varList.getInteger("SnapshotChildContinued") == 0 &&
+				gameManager.varList.getInteger("SnapshotParentContinued") == 0 &&
+				gameManager.player->getPosition() == Point{2, 2} &&
+				gameManager.global.data.characterIndex == 0 &&
+				gameManager.player->npcName == "SnapshotSource";
+			if (!stopped) std::cerr << "Snapshot failure continued: " << command << " nested=" << nested << '\n';
+			passed = check(stopped,
+				"failed character commands stop child and caller mutations and preserve the outgoing actor") && passed;
+			passed = check(execute("assign('SnapshotRecovered',1);") == LUA_OK &&
+				gameManager.varList.getInteger("SnapshotRecovered") == 1,
+				"the next independent script does not inherit a character command failure") && passed;
+		}
+		return passed;
+	};
+	for (const char* command : {
+		"loadplayer(90)", "loadplayer(91)", "loadplayersnapshot('90')",
+		"saveplayer(92)", "saveplayersnapshot('92')",
+		"playerchange(93)", "playerchange(94)", "playerchange(95)"})
+	{
+		ok = verifyFailure(command) && ok;
+	}
+	const bool previousPartnerFeature = gameManager.global.feature.partnerCharacterSystem;
+	gameManager.global.feature.partnerCharacterSystem = true;
+	if (!check(writeTextFile(root / "partneridx.ini", "[Init]\n98=SnapshotPartner\n")
+		&& writeTextFile(root / "ini/save/player98.ini", "[Init]\nName=SnapshotPartner\nLevel=1\nLifeMax=100\n"),
+		"register the partner whose unresolved equipment blocks character switching")) return false;
+	auto partner = std::make_shared<NPC>();
+	partner->npcName = "SnapshotPartner";
+	partner->kind = nkPartner;
+	partner->relation = nrFriendly;
+	partner->life = partner->lifeMax = 100;
+	partner->characterEquipmentSynchronized = false;
+	gameManager.npcManager->addNPC(partner);
+	ok = verifyFailure("playerchange(94)") && ok;
+	gameManager.npcManager->removeNPCOnlyFromList(partner);
+	std::filesystem::remove(root / "partneridx.ini", error);
+	std::filesystem::remove(root / "ini/save/player98.ini", error);
+	gameManager.global.feature.partnerCharacterSystem = previousPartnerFeature;
+	const auto outgoingPlayer = saveGameFixturePath(root, "player0.ini");
+	std::filesystem::remove(outgoingPlayer, error);
+	std::filesystem::create_directories(outgoingPlayer, error);
+	if (!check(!error, "block the outgoing character snapshot before PlayerChange")) return false;
+	ok = verifyFailure("playerchange(94)") && ok;
+	std::filesystem::remove(outgoingPlayer, error);
+	std::filesystem::remove(saveGameFixturePath(root, "player92.ini"), error);
+	ok = check(execute("saveplayer(92); loadplayer(92); assign('SnapshotRetry',1);") == LUA_OK &&
+		gameManager.varList.getInteger("SnapshotRetry") == 1,
+		"character snapshot operations can be retried after the write failure is removed") && ok;
 	return ok;
 }
 
@@ -2435,7 +2552,7 @@ bool runCounterImpactContracts(GameManager& gameManager, const std::filesystem::
 	{
 		const char* name;
 		int shield;
-		bool miss;
+		bool evaded;
 		bool blockMagic;
 		bool invincible;
 		bool lethal;
@@ -2443,7 +2560,7 @@ bool runCounterImpactContracts(GameManager& gameManager, const std::filesystem::
 	};
 	const ImpactCase cases[] =
 	{
-		{ "miss", 0, true, false, false, false },
+		{ "evaded", 0, true, false, false, false },
 		{ "hit", 0, false, false, false, false },
 		{ "absorbed shield", 1000, false, false, false, false },
 		{ "exact shield", 200, false, false, false, false },
@@ -2457,127 +2574,116 @@ bool runCounterImpactContracts(GameManager& gameManager, const std::filesystem::
 	{
 		for (const auto& impact : cases)
 		{
-			bool exercised = false;
-			for (int attempt = 0; attempt < 64 && !exercised; ++attempt)
+			resetRuntime(gameManager);
+			gameManager.effectManager->effectList.clear();
+			gameManager.player = std::make_shared<Player>();
+			std::shared_ptr<NPC> actor = playerTarget ? gameManager.player
+				: addTestNpc(gameManager, "ImpactTarget", nkBattle, { 4, 4 });
+			actor->kind = playerTarget ? nkPlayer : nkBattle;
+			actor->relation = nrHostile;
+			actor->lifeMax = 1000;
+			actor->life = impact.lethal ? 1 : 1000;
+			actor->evade = impact.evaded ? 1000 : 0;
+			actor->testMagicHitRoll = impact.evaded ? 99 : 0;
+			actor->defend = 0;
+			actor->attackLevel = 2;
+			actor->invincible = impact.invincible ? 1 : 0;
+			actor->shieldLife = impact.shield;
+			actor->magicToUseWhenBeAttacked = counterMagic;
+			actor->magicToUseWhenBeAttackedFile = "CounterCase.ini";
+			actor->magicDirectionWhenBeAttacked = 0;
+			actor->equipmentMagicToUseWhenAttacked.push_back({ "CounterCase.ini", counterMagic, 0 });
+			actor->res.death.imagePackage = std::make_shared<IMPImage>();
+			actor->res.death.imagePackage->directions = 8;
+			actor->res.death.imagePackage->interval = 50;
+			actor->res.death.imagePackage->frame.resize(16);
+			if (playerTarget)
 			{
-				resetRuntime(gameManager);
-				gameManager.effectManager->effectList.clear();
-				gameManager.player = std::make_shared<Player>();
-				std::shared_ptr<NPC> actor = playerTarget ? gameManager.player
-					: addTestNpc(gameManager, "ImpactTarget", nkBattle, { 4, 4 });
-				actor->kind = playerTarget ? nkPlayer : nkBattle;
-				actor->relation = nrHostile;
-				actor->lifeMax = 1000;
-				actor->life = impact.lethal ? 1 : 1000;
-				actor->evade = impact.miss ? 1000 : 0;
-				actor->defend = 0;
-				actor->attackLevel = 2;
-				actor->invincible = impact.invincible ? 1 : 0;
-				actor->shieldLife = impact.shield;
-				actor->magicToUseWhenBeAttacked = counterMagic;
-				actor->magicToUseWhenBeAttackedFile = "CounterCase.ini";
-				actor->magicDirectionWhenBeAttacked = 0;
-				actor->equipmentMagicToUseWhenAttacked.push_back({ "CounterCase.ini", counterMagic, 0 });
-				actor->res.death.imagePackage = std::make_shared<IMPImage>();
-				actor->res.death.imagePackage->directions = 8;
-				actor->res.death.imagePackage->interval = 50;
-				actor->res.death.imagePackage->frame.resize(16);
-				if (playerTarget)
+				gameManager.player->calInfo();
+				// calInfo owns equipment-derived state; the fixture supplies this channel afterwards.
+				actor->equipmentMagicToUseWhenAttacked = { { "CounterCase.ini", counterMagic, 0 } };
+			}
+			actor->setPosition({ 4, 4 }, false);
+			if (impact.lethal)
+			{
+				actor->magicToUseWhenDeath = deathMagic;
+				actor->magicDirectionWhenDeath = impact.deathDirection;
+			}
+			auto block = std::make_shared<Effect>();
+			if (impact.blockMagic)
+			{
+				block->level = 1;
+				block->doing = ekFlying;
+				block->magic.level[1].moveKind = mmkSelf;
+				block->magic.level[1].specialKind = mskBlockDamage;
+				actor->shieldEffects.push_back(block);
+			}
+			auto attacker = addTestNpc(gameManager, "ImpactAttacker", nkBattle, { 8, 8 });
+			auto staleAttacker = addTestNpc(gameManager, "PreviousAttacker", nkBattle, { 2, 8 });
+			actor->lastCombatTarget = staleAttacker;
+			auto incoming = std::make_shared<Effect>();
+			incoming->user = attacker;
+			incoming->level = 1;
+			incoming->doing = ekFlying;
+			incoming->lifeTime = 1000;
+			incoming->magic.attackAll = 1;
+			incoming->damage = 200;
+			incoming->evade = impact.evaded ? 0 : 100000;
+			incoming->launcherKind = playerTarget ? lkEnemy : lkFriend;
+			incoming->position = actor->getPosition();
+			incoming->flyingDirection = { 0, 1 };
+			ok = check(CollisionDetector::detectCollision(actor, incoming),
+				"a real colliding projectile reaches the ordinary NPC/Player hurt path") && ok;
+			const std::string label = std::string(playerTarget ? "Player " : "NPC ") + impact.name;
+			int counters = 0;
+			for (const auto& effect : gameManager.effectManager->effectList)
+			{
+				if (effect->magic.iniName == "CounterCase.ini")
 				{
-					gameManager.player->calInfo();
-					// calInfo owns equipment-derived state; the fixture supplies this channel afterwards.
-					actor->equipmentMagicToUseWhenAttacked = { { "CounterCase.ini", counterMagic, 0 } };
-				}
-				actor->setPosition({ 4, 4 }, false);
-				if (impact.lethal)
-				{
-					actor->magicToUseWhenDeath = deathMagic;
-					actor->magicDirectionWhenDeath = impact.deathDirection;
-				}
-				auto block = std::make_shared<Effect>();
-				if (impact.blockMagic)
-				{
-					block->level = 1;
-					block->doing = ekFlying;
-					block->magic.level[1].moveKind = mmkSelf;
-					block->magic.level[1].specialKind = mskBlockDamage;
-					actor->shieldEffects.push_back(block);
-				}
-				auto attacker = addTestNpc(gameManager, "ImpactAttacker", nkBattle, { 8, 8 });
-				auto staleAttacker = addTestNpc(gameManager, "PreviousAttacker", nkBattle, { 2, 8 });
-				actor->lastCombatTarget = staleAttacker;
-				auto incoming = std::make_shared<Effect>();
-				incoming->user = attacker;
-				incoming->level = 1;
-				incoming->doing = ekFlying;
-				incoming->lifeTime = 1000;
-				incoming->magic.attackAll = 1;
-				incoming->damage = 200;
-				incoming->evade = impact.miss ? 0 : 100000;
-				incoming->launcherKind = playerTarget ? lkEnemy : lkFriend;
-				incoming->position = actor->getPosition();
-				incoming->flyingDirection = { 0, 1 };
-				ok = check(CollisionDetector::detectCollision(actor, incoming),
-					"a real colliding projectile reaches the ordinary NPC/Player hurt path") && ok;
-				// Observe the requested hit or miss through the real random engine.
-				exercised = impact.miss ? actor->life == 1000
-					: impact.blockMagic || impact.invincible ||
-						actor->life != (impact.lethal ? 1 : 1000) || actor->shieldLife != impact.shield;
-				if (!exercised)
-				{
-					continue;
-				}
-				const std::string label = std::string(playerTarget ? "Player " : "NPC ") + impact.name;
-				int counters = 0;
-				for (const auto& effect : gameManager.effectManager->effectList)
-				{
-					if (effect->magic.iniName == "CounterCase.ini")
-					{
-						++counters;
-						Point expectedDirection = Map::getTilePosition(attacker->getPosition(), effect->src);
-						expectedDirection.y = static_cast<int>(std::round(MapXRatio * expectedDirection.y));
-						ok = check(effect->user.lock() == actor && effect->flyingDirection == expectedDirection &&
-							effect->level == 2 && effect->launcherKind == (playerTarget ? lkSelf : lkEnemy),
-							"counter projectiles belong to the defender, aim at the attacker and retain level/faction") && ok;
-					}
-				}
-				ok = check(counters == 2, (label + " dispatches both counter channels exactly once").c_str()) && ok;
-				int damage = impact.miss || impact.blockMagic || impact.invincible ? 0 : std::max(0, 200 - impact.shield);
-				if (playerTarget)
-				{
-					damage = static_cast<int>(std::round(damage * DAMAGE_RATE));
-				}
-				ok = check(actor->life == std::max(0, (impact.lethal ? 1 : 1000) - damage) &&
-					actor->shieldLife == std::max(0, impact.shield - (impact.miss ? 0 : 200)),
-					(label + " retains existing damage and shield arithmetic").c_str()) && ok;
-				if (impact.lethal)
-				{
-					ok = check(actor->isDying() && gameManager.effectManager->effectList.size() == 3 &&
-						gameManager.effectManager->effectList.front()->magic.iniName == "CounterDeath.ini",
-						(label + " resolves death before the two counter effects, as in C#").c_str()) && ok;
-					const auto death = std::find_if(gameManager.effectManager->effectList.begin(),
-						gameManager.effectManager->effectList.end(), [](const auto& item)
-						{
-							return item->magic.iniName == "CounterDeath.ini";
-						});
-					if (death != gameManager.effectManager->effectList.end())
-					{
-						const Point destination = impact.deathDirection == 1
-							? Map::getSubPoint(actor->getPosition(), 4) : attacker->getPosition();
-						Point expected = Map::getTilePosition(destination, (*death)->src == destination
-							? actor->getPosition() : (*death)->src);
-						expected.y = static_cast<int>(std::round(MapXRatio * expected.y));
-						ok = check((*death)->user.lock() == actor && (*death)->flyingDirection == expected,
-							(label + " death magic targets the current attacker or the reverse incoming direction").c_str()) && ok;
-					}
-					gameManager.effectManager->effectList.clear();
-					actor->hurt(incoming);
-					actor->beginDie();
-					ok = check(gameManager.effectManager->effectList.empty(),
-						"a later hurt call on an already dying actor does not repeat the counter") && ok;
+					++counters;
+					Point expectedDirection = Map::getTilePosition(attacker->getPosition(), effect->src);
+					expectedDirection.y = static_cast<int>(std::round(MapXRatio * expectedDirection.y));
+					ok = check(effect->user.lock() == actor && effect->flyingDirection == expectedDirection &&
+						effect->level == 2 && effect->launcherKind == (playerTarget ? lkSelf : lkEnemy),
+						"counter projectiles belong to the defender, aim at the attacker and retain level/faction") && ok;
 				}
 			}
-			ok = check(exercised, "bounded collision trials actually exercised the requested hit/shield branch") && ok;
+			ok = check(counters == 2, (label + " dispatches both counter channels exactly once").c_str()) && ok;
+			const int power = impact.evaded ? 20 : 200;
+			int damage = impact.blockMagic || impact.invincible ? 0 : std::max(0, power - impact.shield);
+			if (playerTarget)
+			{
+				damage = (damage * 80 + 50) / 100;
+			}
+			ok = check(actor->life == std::max(0, (impact.lethal ? 1 : 1000) - damage) &&
+				actor->shieldLife == std::max(0, impact.shield - power),
+				(label + " retains existing damage and shield arithmetic").c_str()) && ok;
+			if (impact.lethal)
+			{
+				ok = check(actor->isDying() && gameManager.effectManager->effectList.size() == 3 &&
+					gameManager.effectManager->effectList.front()->magic.iniName == "CounterDeath.ini",
+					(label + " resolves death before the two counter effects, as in C#").c_str()) && ok;
+				const auto death = std::find_if(gameManager.effectManager->effectList.begin(),
+					gameManager.effectManager->effectList.end(), [](const auto& item)
+					{
+						return item->magic.iniName == "CounterDeath.ini";
+					});
+				if (death != gameManager.effectManager->effectList.end())
+				{
+					const Point destination = impact.deathDirection == 1
+						? Map::getSubPoint(actor->getPosition(), 4) : attacker->getPosition();
+					Point expected = Map::getTilePosition(destination, (*death)->src == destination
+						? actor->getPosition() : (*death)->src);
+					expected.y = static_cast<int>(std::round(MapXRatio * expected.y));
+					ok = check((*death)->user.lock() == actor && (*death)->flyingDirection == expected,
+						(label + " death magic targets the current attacker or the reverse incoming direction").c_str()) && ok;
+				}
+				gameManager.effectManager->effectList.clear();
+				actor->hurt(incoming);
+				actor->beginDie();
+				ok = check(gameManager.effectManager->effectList.empty(),
+					"a later hurt call on an already dying actor does not repeat the counter") && ok;
+			}
 		}
 	}
 	resetRuntime(gameManager);
@@ -2681,8 +2787,10 @@ bool runCounterImpactContracts(GameManager& gameManager, const std::filesystem::
 			gameManager.npcManager->addNPC(actor);
 		}
 		const int lifeBefore = actor->life;
-		bool observedMiss = false;
-		for (int attempt = 0; attempt < 64 && !observedMiss; ++attempt)
+		const int expectedDamage = std::max(10 - actor->getDefend(), gameManager.global.minimumMagicDamage);
+		actor->testMagicHitRoll = 99;
+		bool observedEvade = false;
+		for (int attempt = 0; attempt < 64 && !observedEvade; ++attempt)
 		{
 			actor->life = lifeBefore;
 			actor->nowAction = acStand;
@@ -2697,9 +2805,9 @@ bool runCounterImpactContracts(GameManager& gameManager, const std::filesystem::
 			incoming->position = actor->getPosition();
 			gameManager.effectManager->effectList.clear();
 			const bool collided = CollisionDetector::detectCollision(actor, incoming);
-			observedMiss = collided && actor->life == lifeBefore;
+			observedEvade = collided && actor->life == lifeBefore - expectedDamage;
 		}
-		ok = check(observedMiss && !gameManager.effectManager->effectList.empty(),
+		ok = check(observedEvade && !gameManager.effectManager->effectList.empty(),
 			"actual Xiaoxiang NPC counters an evaded projectile before and after file reload") && ok;
 		for (const auto& effect : gameManager.effectManager->effectList)
 		{
@@ -3496,32 +3604,75 @@ bool runLegacyZeroLifeCompatibility(GameManager& gameManager)
 	return ok;
 }
 
-bool runSpecialDeathBodySuppressionRoundTrip(GameManager& gameManager)
+bool runSpecialDeathBodyFallback(GameManager& gameManager, const std::filesystem::path& root)
 {
+	const auto animationPath = root / std::filesystem::u8path(u8"asf/interlude/die-冰.asf");
+	// One 1x1 frame, a single palette entry, and a 50 ms frame interval.
+	std::string animation(79, '\0');
+	animation.replace(0, 8, "ASF 1.00");
+	animation[16] = animation[20] = animation[24] = animation[28] = animation[32] = 1;
+	animation[36] = 50;
+	animation[68] = 76;
+	animation[72] = 3;
+	animation[76] = 1;
+	animation[77] = static_cast<char>(255);
+	const auto finishDeath = [&](const std::shared_ptr<NPC>& npc)
+	{
+		npc->setTime(npc->getTime() + npc->actionLastTime);
+		npc->actionManager->update(npc->actionLastTime);
+		gameManager.npcManager->onUpdate();
+	};
+	INIReader specialDeathSave;
+	bool ok = true;
+	for (const std::string& animationBytes : { std::string(), std::string("invalid ASF"), animation })
+	{
+		resetRuntime(gameManager);
+		if (!animationBytes.empty() && !check(writeTextFile(animationPath, animationBytes),
+			"write the special death animation fixture")) return false;
+		const bool useSpecialDeath = animationBytes == animation;
+		auto npc = makeDyingNpc(gameManager, "FrozenOwner", 0, "", true);
+		ok = check(npc->isDying() && npc->useSpecialDeath == useSpecialDeath
+			&& npc->noAddBody == useSpecialDeath
+			&& npc->actionManager->getActionTime() == (useSpecialDeath ? 50 : 500),
+			"death selects the special animation only if the file loads") && ok;
+		if (useSpecialDeath)
+		{
+			npc->saveToIni(&specialDeathSave, "NPC000");
+			npc = loadNpcRoundTrip(gameManager, specialDeathSave);
+			ok = check(npc->isDying() && npc->useSpecialDeath && npc->noAddBody,
+				"reload preserves special death when its animation loads") && ok;
+			finishDeath(npc);
+			ok = check(gameManager.objectManager->objectList.size() == 1
+				&& gameManager.objectManager->objectList[0] != nullptr
+				&& gameManager.objectManager->objectList[0]->objName == "PERSISTENCE_DROP",
+				"special death creates a drop without a body") && ok;
+		}
+		else
+		{
+			finishDeath(npc);
+			ok = checkSingleBodyAndDrop(gameManager, "unavailable animation creates the ordinary body and drop") && ok;
+		}
+	}
+	std::error_code errorCode;
+	if (!check(std::filesystem::remove(animationPath, errorCode), "remove the animation before reloading")) return false;
+	for (const bool savedUseSpecialDeath : { true, false })
+	{
+		resetRuntime(gameManager);
+		specialDeathSave.SetBoolean("NPC000", "UseSpecialDeath", savedUseSpecialDeath);
+		auto loaded = loadNpcRoundTrip(gameManager, specialDeathSave);
+		ok = check(loaded->isDying() && !loaded->useSpecialDeath && !loaded->noAddBody
+			&& loaded->specialDeathAction.empty(),
+			"an unavailable saved special animation restores ordinary death") && ok;
+		finishDeath(loaded);
+		ok = checkSingleBodyAndDrop(gameManager, "fallback after reload creates the ordinary body and drop") && ok;
+	}
 	resetRuntime(gameManager);
-	auto npc = makeDyingNpc(gameManager, "SpecialDeathOwner");
-	npc->useSpecialDeath = true;
-	npc->specialDeathAction = "missing_special_death.asf";
-	npc->noAddBody = true;
-	INIReader ini;
-	npc->saveToIni(&ini, "NPC000");
-	bool ok = check(ini.GetBoolean("NPC000", "UseSpecialDeath", false)
-		&& ini.Get("NPC000", "SpecialDeathAction", "") == "missing_special_death.asf"
-		&& ini.GetInteger("NPC000", "IsNodAddBody", 0) == 1,
-		"special death save records its visual identity and body suppression");
-	auto loaded = loadNpcRoundTrip(gameManager, ini);
-	ok = check(loaded->isDying()
-		&& loaded->noAddBody
-		&& loaded->specialDeathAction == "missing_special_death.asf",
-		"special death reload preserves body suppression even when the visual resource is unavailable") && ok;
-	loaded->setTime(loaded->getTime() + loaded->actionLastTime);
-	loaded->actionManager->update(loaded->actionLastTime);
+	specialDeathSave.SetBoolean("NPC000", "IsDeath", true);
+	auto cleanupPending = loadNpcRoundTrip(gameManager, specialDeathSave);
+	ok = check(cleanupPending->isHiding() && !cleanupPending->noAddBody,
+		"legacy completed death with a failed special animation can still create its pending body") && ok;
 	gameManager.npcManager->onUpdate();
-	ok = check(gameManager.npcManager->npcList.empty()
-		&& gameManager.objectManager->objectList.size() == 1
-		&& gameManager.objectManager->objectList[0] != nullptr
-		&& gameManager.objectManager->objectList[0]->objName == "PERSISTENCE_DROP",
-		"special death cleanup suppresses only the body and still creates one drop") && ok;
+	ok = checkSingleBodyAndDrop(gameManager, "legacy pending cleanup creates the ordinary body and drop") && ok;
 	return ok;
 }
 
@@ -3552,11 +3703,11 @@ bool runPartnerAttributeRestoration(GameManager& gameManager,
 	ok = check(writeTextFile(npcPath, npcText), "write low-attribute partner") && ok;
 	npcIni = INIReader("ini\\save\\restore-npc.ini");
 	auto npc = std::make_shared<NPC>();
-	gameManager.global.feature.restorePartnerAttributes = false;
+	gameManager.global.feature.partnerCharacterSystem = false;
 	npc->initFromIni(&npcIni, "Init");
 	ok = check(npc->level == 0 && npc->defend == 10,
 		"disabled restoration keeps legacy attributes") && ok;
-	gameManager.global.feature.restorePartnerAttributes = true;
+	gameManager.global.feature.partnerCharacterSystem = true;
 	npc->initFromIni(&npcIni, "Init");
 	ok = check(npc->level == 12 && npc->attack == 533 && npc->defend == 423 &&
 		npc->evade == 54 && npc->lifeMax == 1000 && npc->life == 1000 &&
@@ -3626,6 +3777,8 @@ bool runPartnerAttributeRestoration(GameManager& gameManager,
 	ResourceManifest actualManifest;
 	ok = check(actualManifest.loadFromFile("game_profile.ini"), "parse actual New Sword manifest") && ok;
 	gameManager.global.applyResourceManifestFeatures(actualManifest);
+	ok = check(gameManager.global.levelUpThresholdMode == LevelUpThresholdMode::GreaterThanOrEqual,
+		"published New Sword upgrades characters when experience reaches the threshold") && ok;
 	for (int index : {1, 2, 3})
 	{
 		const std::string fileName = "player" + std::to_string(index) + ".ini";
@@ -3635,7 +3788,7 @@ bool runPartnerAttributeRestoration(GameManager& gameManager,
 		INIReader source("ini\\save\\" + fileName);
 		npcIni.Set("Init", "Name", source.Get("Init", "Name", ""));
 		npc->initFromIni(&npcIni, "Init");
-		ok = check(gameManager.global.feature.restorePartnerAttributes &&
+		ok = check(gameManager.global.feature.partnerCharacterSystem &&
 			npc->level == source.GetInteger("Init", "Level", -1) &&
 			npc->attack == source.GetInteger("Init", "Attack", -1) &&
 			npc->defend == source.GetInteger("Init", "Defend", -1) &&
@@ -3647,9 +3800,11 @@ bool runPartnerAttributeRestoration(GameManager& gameManager,
 	ok = check(actualManifest.loadFromFile("game_profile.ini"), "parse actual Moon Shadow manifest") && ok;
 	gameManager.global.applyResourceManifestFeatures(actualManifest);
 	npc->initFromIni(&npcIni, "Init");
-	ok = check(!gameManager.global.feature.restorePartnerAttributes && npc->level == 0 && npc->defend == 10,
-		"actual Moon Shadow configuration does not enable partner restoration") && ok;
-	gameManager.global.feature.restorePartnerAttributes = false;
+	ok = check(gameManager.global.feature.partnerCharacterSystem
+		&& gameManager.global.feature.sharePartnerDrugEffects
+		&& gameManager.global.levelUpThresholdMode == LevelUpThresholdMode::GreaterThanOrEqual,
+		"actual Moon Shadow enables the character system, party medicine sharing, and inclusive upgrade threshold") && ok;
+	gameManager.global.feature.partnerCharacterSystem = false;
 	resetRuntime(gameManager);
 	return ok;
 }
@@ -3739,6 +3894,7 @@ bool runNpcRuntimePersistenceTests()
 		gameManager,
 		root) && ok;
 	ok = runPlayerChangeAttributeIsolation(gameManager, root) && ok;
+	ok = runPlayerSnapshotScriptFailures(gameManager, root) && ok;
 	ok = runOfflinePartnerMagicPersistence(
 		gameManager,
 		root) && ok;
@@ -3758,7 +3914,7 @@ bool runNpcRuntimePersistenceTests()
 	ok = runCleanupPendingRoundTrip(gameManager) && ok;
 	ok = runReviveCountdownRoundTrip(gameManager) && ok;
 	ok = runLegacyZeroLifeCompatibility(gameManager) && ok;
-	ok = runSpecialDeathBodySuppressionRoundTrip(gameManager) && ok;
+	ok = runSpecialDeathBodyFallback(gameManager, root) && ok;
 	ok = runPendingDeathScriptRoundTrip(gameManager) && ok;
 	ok = runLoadOneNpcPartialFailureTest(gameManager) && ok;
 	ok = runPreparedNpcCacheRetention(gameManager, root) && ok;

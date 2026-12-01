@@ -1,8 +1,14 @@
+#include "../Game/Data/NPCAction/NPCActionStand.h"
+#include "SceneFixtureMembers.h"
+#include "SpatialTestQueries.h"
+#include "../Game/Menu/GambleMenu.h"
+#include "../Resource/ResourceCatalog.h"
 #include "../Game/Data/Map.h"
 #include "../Game/Data/Effect.h"
 #include "../Engine/Engine.h"
 #include "../Game/Data/MobileTouchInteraction.h"
 #include "../Game/GameManager/GameManager.h"
+#include "../Game/Game.h"
 #include "../Game/Menu/Dialog.h"
 #include "../Game/Menu/EquipMenu.h"
 #include "../Game/Menu/GoodsMenu.h"
@@ -10,17 +16,21 @@
 #include "../Game/Menu/MemoMemu.h"
 #include "../Game/Menu/MsgBox.h"
 #include "../Game/Menu/SkillsPanel.h"
+#include "../Game/Menu/MinimapToggleButton.h"
 #include "../Game/Menu/UIFocusManager.h"
 #include "../Game/Config/Config.h"
 #include "../Image/IMP.h"
 #include "../Input/InputAction.h"
 #include "../Resource/ResourceManager.h"
+#include "../File/INIReader.h"
 #include "HeadlessPhysicalInputTestHarness.h"
 #include "TestTemporaryDirectory.h"
 #include <SDL3_ttf/SDL_ttf.h>
 #include <SDL3_image/SDL_image.h>
 
 #include <array>
+#include <algorithm>
+#include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -28,6 +38,7 @@
 #include <initializer_list>
 #include <iostream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -35,6 +46,12 @@
 class GamepadWorldRuntimeTestAccess
 {
 public:
+    static std::string fontName() { return Engine::getInstance()->font; }
+	static void npcInfoFriendlyTarget(GameController& controller, const std::shared_ptr<NPC>& target)
+	{
+		controller.clearFriendlyMagicTargets();
+		controller.controllerFriendlyTarget = target;
+	}
 	static void resizeAttributes(AttributePointMenu& menu, int width, int height) { menu.layout(width, height); }
 	static int pendingAttributes(const AttributePointMenu& menu) { return menu.pendingTotal(); }
 	static int firstAttributeRow(const AttributePointMenu& menu) { return menu.firstRow; }
@@ -84,6 +101,25 @@ public:
 	}
 	static void drawTree(SkillTreeMenu& menu) { menu.drawSelf(); }
 	static void drawMenu(Element& menu) { menu.drawSelf(); }
+	static void drawControllerHintFrame(GameController& controller)
+	{
+		auto* engine = Engine::getInstance();
+		Element::frameGlobalInputHandler(engine);
+		engine->renderClear(240, 240, 240, 255);
+		controller.drawSelf();
+		Element::frameOverlayDrawHandler(engine);
+	}
+	static void resizeControls(Element& root, int width, int height) { root.resizeAll(width, height); }
+	static void joystickFrame(GameController& controller) { controller.onEvent(); }
+	static void updateComponent(Element& component) { component.onUpdate(); }
+	static bool ownsDrag(const std::shared_ptr<Button>& button, EventTouchID pointer)
+	{
+		return button->isDragging() && Element::dragging == pointer && Element::currentDragItem == button;
+	}
+	static void fastSample(GameController& controller, int index, bool visible, const std::string& text, bool hostile)
+	{
+		controller.setFastSelectBtn(index, visible, text, hostile);
+	}
 	static SDL_Renderer* exchangeRenderer(SDL_Renderer* value) { return Engine::renderer.exchange(value); }
 	static Point logicalSize() { return { Engine::getInstance()->EngineBase::width, Engine::getInstance()->EngineBase::height }; }
 	static void logicalSize(Point size) { Engine::getInstance()->EngineBase::width = size.x; Engine::getInstance()->EngineBase::height = size.y; }
@@ -184,6 +220,18 @@ public:
 	{
 		return menu.thumbnailContainer != nullptr
 			&& menu.thumbnailContainer->coverMouse;
+	}
+
+	static void resizeMap(MapThumbnailMenu& menu, Point size) { menu.onWindowResize(size.x, size.y); }
+	static void updateMap(MapThumbnailMenu& menu) { menu.onUpdate(); }
+	static bool mapAction(MapThumbnailMenu& menu, UIAction action) { return menu.onHandleUIAction(action); }
+	static Point mapTilePixel(MapThumbnailMenu& menu, Point tile) { return menu.tileToThumbnailPixel(tile, {0.0, 0.0}); }
+	static Point mapTileCenterPixel(MapThumbnailMenu& menu, Point tile) { return menu.tileToThumbnailPixel(tile, {0.0, -TILE_HEIGHT / 2.0}); }
+	static void setMapCursorPixel(MapThumbnailMenu& menu, Point pixel) { menu.setControllerCursorFromPixel(pixel.x, pixel.y); }
+	static bool mapPixelTile(MapThumbnailMenu& menu, Point pixel, Point& tile) { return menu.thumbnailPixelToTile(pixel.x, pixel.y, tile); }
+	static std::pair<float, float> mapNormalizedCursor(const MapThumbnailMenu& menu)
+	{
+		return {menu.controllerCursorNormalizedX, menu.controllerCursorNormalizedY};
 	}
 
 	static void setMapCursorToTile(
@@ -288,6 +336,15 @@ public:
 	{
 		return controller.onHandleEvent(event);
 	}
+	static bool touchMap(GameController& controller, Point screenPosition)
+	{
+		controller.synchronizeInputLifecycle();
+		controller.touchingID = 9391;
+		const bool handled = controller.onHandleEvent(AEvent(ET_FINGERDOWN, 9391,
+			screenPosition.x, screenPosition.y, false));
+		controller.touchingID = TOUCH_UNTOUCHEDID;
+		return handled;
+	}
 
 	static void previewControllerPointerEvent(
 		GameController& controller,
@@ -348,9 +405,9 @@ public:
 
 	static bool submitLegacyWorldAction(
 		GameController& controller,
-		NextAction& action)
+		NextAction& action, bool touchMovement = false)
 	{
-		return controller.submitLegacyWorldAction(action);
+		return controller.submitLegacyWorldAction(action, touchMovement);
 	}
 
 	static void submitLegacyMobileTouch(Element& element, int x, int y)
@@ -405,6 +462,11 @@ public:
 		controller.dispatchPhysicalWorldAction(action, axes);
 	}
 };
+
+void setNpcInfoFriendlyTargetForTests(GameController& controller, const std::shared_ptr<NPC>& target)
+{
+	GamepadWorldRuntimeTestAccess::npcInfoFriendlyTarget(controller, target);
+}
 
 namespace
 {
@@ -470,8 +532,7 @@ public:
 		gameManager.map->data->head.height = MapHeight;
 		gameManager.map->data->tile.assign(
 			MapHeight, std::vector<MapTile>(MapWidth));
-		gameManager.map->dataMap.tile.assign(
-			MapHeight, std::vector<DataTile>(MapWidth));
+		gameManager.map->createDataMap();
 
 		gameManager.player->setPosition(PlayerPosition);
 		gameManager.player->direction = 6;
@@ -535,7 +596,7 @@ public:
 		npc->scriptFile = primaryScript;
 		npc->scriptFileRight = alternateScript;
 		npc->setPosition(position);
-		gameManager.npcManager->npcList.push_back(npc);
+		SceneFixtureMembers::add(*gameManager.npcManager, npc);
 		return npc;
 	}
 
@@ -549,7 +610,7 @@ public:
 		npc->relation = nrFriendly;
 		npc->scriptFile = "controller_npc_primary.lua";
 		npc->setPosition(position);
-		gameManager.npcManager->npcList.push_back(npc);
+		SceneFixtureMembers::add(*gameManager.npcManager, npc);
 		return npc;
 	}
 
@@ -1031,77 +1092,91 @@ bool runPointerTransactionFingerCancelTests()
 
 bool runCrossPlatformTouchWorldInteractionTests()
 {
-	GamepadWorldFixture fixture;
-	GameManager& gameManager = fixture.gameManager;
-	Player& player = *gameManager.player;
-	auto pointerObject = fixture.addHeadlessPointerObject(
-		{ 22, 20 }, "cross-platform touch Object");
-	auto pointerNPC = fixture.addHeadlessPointerNPC(
-		{ 21, 20 }, "cross-platform touch NPC");
-	attachHeadlessWorldPointerTarget(
-		gameManager.objectManager, pointerObject, { 58, 58, 10, 10 });
-	attachHeadlessWorldPointerTarget(
-		gameManager.npcManager, pointerNPC, { 45, 45, 10, 10 });
-	GamepadWorldRuntimeTestAccess::arrangeChildren(gameManager);
-	synchronizePointerTestLifecycle(gameManager);
+	const auto previousMode = Config::touchMoveMode;
+	bool allPassed = true;
+	for (const auto mode : {Config::TouchMoveMode::Walk, Config::TouchMoveMode::Run, Config::TouchMoveMode::Automatic})
+	{
+		Config::touchMoveMode = mode;
+		GamepadWorldFixture fixture;
+		GameManager& gameManager = fixture.gameManager;
+		Player& player = *gameManager.player;
+		const auto correctMovement = [&]()
+		{
+			return player.nextAction
+				&& player.nextAction->action == (mode == Config::TouchMoveMode::Walk ? acWalk : acRun)
+				&& player.nextAction->evaluateRunThewForPath == (mode == Config::TouchMoveMode::Automatic);
+		};
+		auto pointerObject = fixture.addHeadlessPointerObject(
+			{ 22, 20 }, "cross-platform touch Object");
+		auto pointerNPC = fixture.addHeadlessPointerNPC(
+			{ 21, 20 }, "cross-platform touch NPC");
+		attachHeadlessWorldPointerTarget(
+			gameManager.objectManager, pointerObject, { 58, 58, 10, 10 });
+		attachHeadlessWorldPointerTarget(
+			gameManager.npcManager, pointerNPC, { 45, 45, 10, 10 });
+		GamepadWorldRuntimeTestAccess::arrangeChildren(gameManager);
+		synchronizePointerTestLifecycle(gameManager);
 
-	const EventTouchID objectPointerID = 7301;
-	dispatchPointerEventThroughElementTree(gameManager,
-		AEvent(ET_FINGERDOWN, objectPointerID, 60, 60, false));
-	bool ok = check(player.nextAction != nullptr
-			&& player.nextAction->destGE.lock() == pointerObject
-			&& player.nextAction->destKind == ndObj,
-		"cross-platform Object finger hit did not submit its child-owned action");
-	dispatchPointerEventThroughElementTree(gameManager,
-		AEvent(ET_FINGERUP, objectPointerID, 60, 60, false));
-	player.cancelQueuedInteraction(false);
-	player.nextAction = nullptr;
-	pointerObject->scriptFileRight = "cross_platform_object_right.lua";
-	dispatchPointerEventThroughElementTree(gameManager,
-		AEvent(ET_FINGERDOWN, objectPointerID, 60, 60, false));
-	ok = check(player.nextAction == nullptr,
-		"cross-platform Object with two scripts did not defer until release")
-		&& ok;
-	GamepadWorldRuntimeTestAccess::prepareLongPressRelease(
-		*pointerObject, 60, 60);
-	dispatchPointerEventThroughElementTree(gameManager,
-		AEvent(ET_FINGERUP, objectPointerID, 60, 60, false));
-	ok = check(player.nextAction != nullptr
-			&& player.nextAction->destGE.lock() == pointerObject
-			&& player.nextAction->useRightScript,
-		"cross-platform Object long press did not select the alternate script")
-		&& ok;
+		const EventTouchID objectPointerID = 7301;
+		dispatchPointerEventThroughElementTree(gameManager,
+			AEvent(ET_FINGERDOWN, objectPointerID, 60, 60, false));
+		bool ok = check(correctMovement()
+				&& player.nextAction->destGE.lock() == pointerObject
+				&& player.nextAction->destKind == ndObj,
+			"cross-platform Object finger hit did not submit its child-owned action");
+		dispatchPointerEventThroughElementTree(gameManager,
+			AEvent(ET_FINGERUP, objectPointerID, 60, 60, false));
+		player.cancelQueuedInteraction(false);
+		player.nextAction = nullptr;
+		pointerObject->scriptFileRight = "cross_platform_object_right.lua";
+		dispatchPointerEventThroughElementTree(gameManager,
+			AEvent(ET_FINGERDOWN, objectPointerID, 60, 60, false));
+		ok = check(player.nextAction == nullptr,
+			"cross-platform Object with two scripts did not defer until release")
+			&& ok;
+		GamepadWorldRuntimeTestAccess::prepareLongPressRelease(
+			*pointerObject, 60, 60);
+		dispatchPointerEventThroughElementTree(gameManager,
+			AEvent(ET_FINGERUP, objectPointerID, 60, 60, false));
+		ok = check(correctMovement()
+				&& player.nextAction->destGE.lock() == pointerObject
+				&& player.nextAction->useRightScript,
+			"cross-platform Object long press did not select the alternate script")
+			&& ok;
 
-	player.cancelQueuedInteraction(false);
-	player.nextAction = nullptr;
-	const EventTouchID npcPointerID = 7302;
-	dispatchPointerEventThroughElementTree(gameManager,
-		AEvent(ET_FINGERDOWN, npcPointerID, 50, 50, false));
-	ok = check(player.nextAction != nullptr
-			&& player.nextAction->destGE.lock() == pointerNPC
-			&& player.nextAction->destKind == ndTalk,
-		"cross-platform NPC finger hit did not submit its child-owned action")
-		&& ok;
-	dispatchPointerEventThroughElementTree(gameManager,
-		AEvent(ET_FINGERUP, npcPointerID, 50, 50, false));
-	player.cancelQueuedInteraction(false);
-	player.nextAction = nullptr;
-	pointerNPC->scriptFileRight = "cross_platform_npc_right.lua";
-	dispatchPointerEventThroughElementTree(gameManager,
-		AEvent(ET_FINGERDOWN, npcPointerID, 50, 50, false));
-	ok = check(player.nextAction == nullptr,
-		"cross-platform NPC with two scripts did not defer until release")
-		&& ok;
-	GamepadWorldRuntimeTestAccess::prepareLongPressRelease(
-		*pointerNPC, 50, 50);
-	dispatchPointerEventThroughElementTree(gameManager,
-		AEvent(ET_FINGERUP, npcPointerID, 50, 50, false));
-	ok = check(player.nextAction != nullptr
-			&& player.nextAction->destGE.lock() == pointerNPC
-			&& player.nextAction->useRightScript,
-		"cross-platform NPC long press did not select the alternate script")
-		&& ok;
-	return ok;
+		player.cancelQueuedInteraction(false);
+		player.nextAction = nullptr;
+		const EventTouchID npcPointerID = 7302;
+		dispatchPointerEventThroughElementTree(gameManager,
+			AEvent(ET_FINGERDOWN, npcPointerID, 50, 50, false));
+		ok = check(correctMovement()
+				&& player.nextAction->destGE.lock() == pointerNPC
+				&& player.nextAction->destKind == ndTalk,
+			"cross-platform NPC finger hit did not submit its child-owned action")
+			&& ok;
+		dispatchPointerEventThroughElementTree(gameManager,
+			AEvent(ET_FINGERUP, npcPointerID, 50, 50, false));
+		player.cancelQueuedInteraction(false);
+		player.nextAction = nullptr;
+		pointerNPC->scriptFileRight = "cross_platform_npc_right.lua";
+		dispatchPointerEventThroughElementTree(gameManager,
+			AEvent(ET_FINGERDOWN, npcPointerID, 50, 50, false));
+		ok = check(player.nextAction == nullptr,
+			"cross-platform NPC with two scripts did not defer until release")
+			&& ok;
+		GamepadWorldRuntimeTestAccess::prepareLongPressRelease(
+			*pointerNPC, 50, 50);
+		dispatchPointerEventThroughElementTree(gameManager,
+			AEvent(ET_FINGERUP, npcPointerID, 50, 50, false));
+		ok = check(correctMovement()
+				&& player.nextAction->destGE.lock() == pointerNPC
+				&& player.nextAction->useRightScript,
+			"cross-platform NPC long press did not select the alternate script")
+			&& ok;
+		allPassed = ok && allPassed;
+	}
+	Config::touchMoveMode = previousMode;
+	return allPassed;
 }
 
 bool runHeldMouseLifecycleTransactionTests()
@@ -1483,7 +1558,7 @@ bool runProductionInputDispatchTests()
 		"physical X followed stale mouse clickIndex instead of Attack sorting") && ok;
 
 	player.cancelQueuedInteraction(false);
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	gameManager.objectManager->objectList.clear();
 	gameManager.npcManager->clickIndex = -1;
 	gameManager.objectManager->clickIndex = -1;
@@ -1780,7 +1855,7 @@ bool runProductionTargetPromptAndInvalidationTests()
 		"second LT did not show the exact NPC name") && ok;
 
 	gameManager.objectManager->objectList.clear();
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	pulseTriggerThroughController(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER,
 		controller, inputManager, nowMilliseconds);
 	ok = check(GamepadWorldRuntimeTestAccess::focusedTarget(controller) == nullptr
@@ -1805,7 +1880,7 @@ bool runProductionTargetPromptAndInvalidationTests()
 	ok = check(GamepadWorldRuntimeTestAccess::focusedTarget(controller) == nullptr,
 		"neutral production frame retained a removed Object target") && ok;
 
-	gameManager.npcManager->npcList.push_back(npc);
+	SceneFixtureMembers::add(*gameManager.npcManager, npc);
 	pulseTriggerThroughController(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER,
 		controller, inputManager, nowMilliseconds);
 	ok = check(GamepadWorldRuntimeTestAccess::focusedTarget(controller) == npc,
@@ -2473,6 +2548,330 @@ bool runWorldInputGateTests()
 	return ok;
 }
 
+class StancePresentationProbe : public NPCActionStand
+{
+public:
+    using NPCActionStand::NPCActionStand;
+    bool usesCombatPose() const
+    {
+        return shouldDisplayFightAction(acStand, acAStand);
+    }
+};
+
+bool runTouchMovePreferenceTests()
+{
+	const auto previous = Config::touchMoveMode;
+	const bool previousStance = Config::showCombatStance;
+	bool ok = true;
+	for (const auto mode : { Config::TouchMoveMode::Walk, Config::TouchMoveMode::Run, Config::TouchMoveMode::Automatic })
+	for (const bool enough : { false, true })
+	for (const bool interaction : { false, true })
+	{
+		GamepadWorldFixture fixture;
+		auto& player = *fixture.gameManager.player;
+		Config::touchMoveMode = mode;
+		player.thew = enough ? 100 : RUN_THEW_COST;
+		NextAction action;
+		action.action = acWalk;
+		action.dest = {26,20};
+		if (interaction)
+		{
+			action.destGE = fixture.addNPC(action.dest,"point move target");
+			action.destKind = ndTalk;
+		}
+		ok = check(GamepadWorldRuntimeTestAccess::submitLegacyWorldAction(*fixture.gameManager.controller, action, true),
+			"touch preference queues ordinary movement and target interactions") && ok;
+		GamepadWorldRuntimeTestAccess::advanceActorFrame(player,0);
+		const bool run = mode == Config::TouchMoveMode::Run || (mode == Config::TouchMoveMode::Automatic && enough);
+		ok = check(run ? player.isRunning() : player.isWalking(), "walk/run/automatic uses the actual path and stamina") && ok;
+		ok = check(player.nextDest == (interaction ? ndTalk : ndNone), "path budgeting preserves interaction destination") && ok;
+	}
+	{
+		GamepadWorldFixture fixture;
+		auto& player = *fixture.gameManager.player;
+		Config::touchMoveMode = Config::TouchMoveMode::Run;
+		NextAction desktop; desktop.action=acWalk; desktop.dest={26,20};
+		ok = check(GamepadWorldRuntimeTestAccess::submitLegacyWorldAction(*fixture.gameManager.controller,desktop)
+			&& player.nextAction && player.nextAction->action==acWalk, "desktop ordinary click walks independently of touch preference") && ok;
+		Config::touchMoveMode = Config::TouchMoveMode::Walk;
+		NextAction action; action.action=acRun; action.dest={26,20};
+		ok = check(GamepadWorldRuntimeTestAccess::submitLegacyWorldAction(*fixture.gameManager.controller,action)
+			&& player.nextAction && player.nextAction->action==acRun, "explicit input retains its requested run") && ok;
+		player.nextAction=nullptr;
+		player.fightState.set(true);
+		player.res.astand.imagePackage = makeActionImage();
+		player.res.astand.imagePackage->interval = 32;
+		StancePresentationProbe pose(&player);
+		Config::showCombatStance = false;
+		pose.enter();
+		const auto combatTime = player.getActionTime(acAStand);
+		ok = check(!pose.usesCombatPose() && player.nowAction == acAStand && player.fightState.get()
+			&& pose.getActionTime() == combatTime && player.actionLastTime == combatTime,
+			"normal pose retains the actual combat action, timing and state") && ok;
+		Config::showCombatStance = true;
+		ok = check(pose.usesCombatPose() && player.nowAction == acAStand && player.fightState.get()
+			&& pose.getActionTime() == combatTime, "combat pose restores the original presentation") && ok;
+		Config::showCombatStance = false;
+		player.res.stand.imagePackage = nullptr;
+		ok = check(pose.usesCombatPose(), "missing normal pose falls back to the available combat pose") && ok;
+		auto partner = fixture.addNPC({24,20}, "stance partner");
+		partner->kind = nkPartner;
+		partner->res.stand.imagePackage = makeActionImage();
+		partner->res.astand.imagePackage = makeActionImage();
+		partner->fightState.set(true);
+		ok = check(StancePresentationProbe(partner.get()).usesCombatPose(),
+			"main player pose preference preserves partner presentation") && ok;
+	}
+	Config::touchMoveMode=previous;
+	Config::showCombatStance=previousStance;
+	return ok;
+}
+
+bool runMapMovementThewBudgetTests()
+{
+	bool ok = true;
+	const Point destination{ 26, 20 };
+	const auto advanceHalfStep = [](Player& player)
+	{
+		player.resetRecoveryTime();
+		GamepadWorldRuntimeTestAccess::advanceActorFrame(player,
+			player.stepBeginTime + player.stepLastTime - player.getTime());
+	};
+	const auto queueMapMove = [&](GamepadWorldFixture& fixture, Point dest)
+	{
+		NextAction action;
+		action.action = acRun;
+		action.dest = dest;
+		action.evaluateRunThewForPath = true;
+		return GamepadWorldRuntimeTestAccess::submitLegacyWorldAction(
+			*fixture.gameManager.controller, action);
+	};
+	for (const bool detour : { false, true })
+	for (const bool fighting : { false, true })
+	for (const int budgetDifference : { -1, 0, 1 })
+	{
+		GamepadWorldFixture fixture;
+		auto& game = fixture.gameManager;
+		auto& player = *game.player;
+		if (detour)
+		{
+			for (int y = 14; y <= 26; ++y) game.map->data->tile[y][23].obstacle = toObstacle;
+		}
+		const auto path = game.map->findPath(PlayerPosition, destination, player.getMoveDirectionCount());
+		const int pathCost = static_cast<int>(path.size()) * RUN_THEW_COST;
+		ok = check(!path.empty() && (!detour || path.size() > 6),
+			"map stamina fixture produces an actual detour rather than using straight-line distance") && ok;
+		player.setTime(1000);
+		player.fightState.set(fighting);
+		player.thew = pathCost + budgetDifference;
+		ok = check(queueMapMove(fixture, destination), "map destination queues its path budget policy") && ok;
+		GamepadWorldRuntimeTestAccess::advanceActorFrame(player, 0);
+		const bool shouldRun = budgetDifference >= 0;
+		ok = check((shouldRun ? player.isRunning() : player.isWalking()) && player.stepList == path
+			&& player.thew == pathCost + budgetDifference - (shouldRun ? RUN_THEW_COST : 0),
+			"map movement chooses run only when stamina covers the actual whole path including its first step") && ok;
+		if (!shouldRun) player.thew = player.info.thewMax;
+		bool stableMode = true;
+		for (int halfStep = 0; halfStep < 200 && !player.isStanding(); ++halfStep)
+		{
+			stableMode = stableMode && (shouldRun ? player.isRunning() : player.isWalking());
+			advanceHalfStep(player);
+		}
+		ok = check(stableMode && player.isStanding() && player.getPosition() == destination
+			&& player.getOffset() == PointEx{ 0, 0 }
+			&& player.thew == (shouldRun ? budgetDifference : player.info.thewMax),
+			"map movement completes in one mode with exact per-step billing and does not speed up after recovery") && ok;
+	}
+	for (const bool originallyRunning : { false, true })
+	for (const bool steppingIn : { false, true })
+	for (const bool enoughThew : { false, true })
+	{
+		GamepadWorldFixture fixture;
+		auto& player = *fixture.gameManager.player;
+		player.setTime(1000);
+		if (originallyRunning) player.beginRun(destination); else player.beginWalk(destination);
+		const Point arrival = player.stepList.front();
+		const UTime arrivalTime = player.stepBeginTime + player.stepLastTime * 2;
+		GamepadWorldRuntimeTestAccess::advanceActorFrame(player,
+			player.stepLastTime / 2 + (steppingIn ? player.stepLastTime : 0));
+		const PointEx offset = player.getOffset();
+		ok = check(queueMapMove(fixture, { 20, 28 }) && player.getOffset() == offset,
+			"new map click preserves the in-progress step and its occupied cells") && ok;
+		// Selection must use the stamina at dispatch, after the current paid step, not at click time.
+		player.thew = enoughThew ? 100 : 0;
+		player.resetRecoveryTime();
+		GamepadWorldRuntimeTestAccess::advanceActorFrame(player, arrivalTime - player.getTime());
+		ok = check(player.getPosition() == arrival && player.getOffset() == PointEx{ 0, 0 }
+			&& (enoughThew ? player.isRunning() : player.isWalking())
+			&& !player.stepList.empty() && player.stepList.back() == Point{ 20, 28 }
+			&& player.thew == (enoughThew ? 100 - RUN_THEW_COST : 0),
+			"retargeted map movement budgets at the tile center without charging the previous step twice") && ok;
+	}
+	for (const bool steppingIn : { false, true })
+	{
+		GamepadWorldFixture fixture;
+		auto& player = *fixture.gameManager.player;
+		player.setTime(1000);
+		player.beginRun(destination);
+		const UTime arrivalTime = player.stepBeginTime + player.stepLastTime * 2;
+		GamepadWorldRuntimeTestAccess::advanceActorFrame(player,
+			player.stepLastTime / 2 + (steppingIn ? player.stepLastTime : 0));
+		queueMapMove(fixture, { 20, 28 });
+		player.canRun = false;
+		GamepadWorldRuntimeTestAccess::advanceActorFrame(player, arrivalTime - player.getTime());
+		ok = check(player.isWalking() && !player.nextAction && !player.stepList.empty()
+			&& player.stepList.back() == Point{ 20, 28 },
+			"disabling run after a mid-step map click dispatches the new destination by walking") && ok;
+	}
+	for (const bool disableCheatDuringRun : { false, true })
+	{
+		GamepadWorldFixture fixture;
+		auto& game = fixture.gameManager;
+		auto& player = *game.player;
+		player.setTime(1000);
+		player.thew = disableCheatDuringRun ? 0 : 100;
+		if (disableCheatDuringRun)
+		{
+			game.setCheatModeEnabled(true);
+			game.performCheatAction(GameManager::CheatAction::ToggleRunWithoutThewCost);
+		}
+		queueMapMove(fixture, destination);
+		GamepadWorldRuntimeTestAccess::advanceActorFrame(player, 0);
+		const auto originalPath = player.stepList;
+		ok = check(player.isRunning(), "map depletion fixture starts running") && ok;
+		if (disableCheatDuringRun) game.setCheatModeEnabled(false);
+		player.thew = 0;
+		advanceHalfStep(player);
+		advanceHalfStep(player);
+		auto remainingPath = originalPath;
+		remainingPath.pop_front();
+		ok = check(player.isWalking() && player.stepList == remainingPath && player.thew == 0
+			&& player.getOffset() == PointEx{ 0, 0 }
+			&& game.map->spatialIndex.containsReservation(player, remainingPath.front()),
+			"depletion or disabling free running switches to walking at the center and preserves the remaining path") && ok;
+		for (int halfStep = 0; halfStep < 100 && !player.isStanding(); ++halfStep) advanceHalfStep(player);
+		ok = check(player.isStanding() && player.getPosition() == destination,
+			"depleted map movement reaches its original destination by walking") && ok;
+	}
+	{
+		GamepadWorldFixture fixture;
+		auto& game = fixture.gameManager;
+		auto& player = *game.player;
+		game.camera->position = PlayerPosition;
+		int width = 0, height = 0;
+		Engine::getInstance()->getWindowSize(width, height);
+		const Point screen{ width / 2 + TILE_WIDTH, height / 2 };
+		const bool touchHandled = GamepadWorldRuntimeTestAccess::touchMap(*game.controller, screen);
+		ok = check(touchHandled
+			&& player.nextAction && player.nextAction->evaluateRunThewForPath
+			&& player.nextAction->dest == game.getMousePoint(screen.x, screen.y),
+			"real touch-map input marks the queued destination for post-pathfinding selection: handled="
+				+ std::to_string(touchHandled) + " queued=" + std::to_string(player.nextAction != nullptr)
+				+ " budget=" + std::to_string(player.nextAction && player.nextAction->evaluateRunThewForPath)) && ok;
+		player.forceBeginStand();
+		player.setPosition(PlayerPosition);
+		player.canRun = false;
+		player.thew = 100;
+		queueMapMove(fixture, destination);
+		GamepadWorldRuntimeTestAccess::advanceActorFrame(player, 0);
+		ok = check(player.isWalking() && player.thew == 100, "path selection respects disabled running") && ok;
+	}
+	{
+		GamepadWorldFixture fixture;
+		auto& game = fixture.gameManager;
+		auto& player = *game.player;
+		ResourceManifest freeNormalRun;
+		freeNormalRun.features["usethewwhennormalrun"] = false;
+		game.global.applyResourceManifestFeatures(freeNormalRun);
+		player.setTime(1000);
+		player.thew = 0;
+		queueMapMove(fixture, destination);
+		GamepadWorldRuntimeTestAccess::advanceActorFrame(player, 0);
+		ok = check(player.isRunning(), "path budget respects resource-pack free running outside combat") && ok;
+		player.fightState.set(true);
+		advanceHalfStep(player);
+		advanceHalfStep(player);
+		ok = check(player.isWalking() && !player.stepList.empty() && player.stepList.back() == destination,
+			"entering combat restores normal stamina policy and finishes a zero-stamina trip by walking") && ok;
+	}
+	{
+		GamepadWorldFixture fixture;
+		auto& game = fixture.gameManager;
+		auto& player = *game.player;
+		for (int direction = 0; direction < 8; ++direction)
+		{
+			const Point blocked = Map::getSubPoint(PlayerPosition, direction);
+			game.map->data->tile[blocked.y][blocked.x].obstacle = toObstacle;
+		}
+		queueMapMove(fixture, destination);
+		GamepadWorldRuntimeTestAccess::advanceActorFrame(player, 0);
+		ok = check(player.isStanding() && player.getPosition() == PlayerPosition && player.thew == 100,
+			"an unreachable map destination does not start movement or consume stamina") && ok;
+	}
+	std::cout << "Map movement stamina budget passed=" << ok << '\n';
+	return ok;
+}
+
+bool runIndependentRunThewCheatTests()
+{
+	GamepadWorldFixture fixture;
+	auto& game = fixture.gameManager;
+	auto& player = *game.player;
+	const Point destination{ 26, 20 };
+	bool ok = check(!game.isCheatRunWithoutThewCostEnabled()
+		&& !game.performCheatAction(GameManager::CheatAction::ToggleRunWithoutThewCost),
+		"run-only cheat defaults off and cannot be enabled without cheat mode");
+	game.setCheatModeEnabled(true);
+	ok = check(static_cast<bool>(game.performCheatAction(GameManager::CheatAction::ToggleRunWithoutThewCost))
+		&& game.isCheatRunWithoutThewCostEnabled() && !game.isCheatInvincibilityEnabled()
+		&& !player.hasUnlimitedCheatResources(), "run-only cheat is independent of invincibility and other resource exemptions") && ok;
+	for (const bool fighting : { false, true })
+	{
+		player.forceBeginStand();
+		player.setPosition(PlayerPosition);
+		player.setTime(1000);
+		player.fightState.set(fighting);
+		player.thew = 0;
+		player.moveToWithRunThewBudget(destination);
+		ok = check(player.isRunning() && player.thew == 0, "free running admits a zero-stamina full path inside and outside combat") && ok;
+		for (int halfStep = 0; halfStep < 100 && !player.isStanding(); ++halfStep)
+		{
+			player.resetRecoveryTime();
+			GamepadWorldRuntimeTestAccess::advanceActorFrame(player,
+				player.stepBeginTime + player.stepLastTime - player.getTime());
+		}
+		ok = check(player.isStanding() && player.getPosition() == destination && player.thew == 0,
+			"free running exempts both the initial and subsequent steps without refilling stamina") && ok;
+	}
+	player.forceBeginStand();
+	player.setPosition(PlayerPosition);
+	player.thew = 0;
+	player.beginJump(destination);
+	ok = check(!player.isJumping(), "run-only cheat does not admit a jump without stamina") && ok;
+	player.thew = 30;
+	player.beginJump(destination);
+	ok = check(player.isJumping() && player.thew == 30 - JUMP_THEW_COST,
+		"run-only cheat keeps the normal jump charge when stamina is available") && ok;
+	player.forceBeginStand();
+	player.setPosition(PlayerPosition);
+	player.thew = 0;
+	player.beginAttack(destination);
+	ok = check(!player.isAttacking(), "run-only cheat does not admit an attack without stamina") && ok;
+	game.performCheatAction(GameManager::CheatAction::ToggleInvincibility);
+	game.performCheatAction(GameManager::CheatAction::ToggleInvincibility);
+	ok = check(game.isCheatRunWithoutThewCostEnabled() && player.ignoresRunThewCost(),
+		"toggling invincibility preserves the independent run-only exemption") && ok;
+	game.performCheatAction(GameManager::CheatAction::ToggleRunWithoutThewCost);
+	ok = check(!game.isCheatRunWithoutThewCostEnabled() && !player.canPayRunThewCost(),
+		"turning off the run-only cheat restores the stamina admission check") && ok;
+	game.performCheatAction(GameManager::CheatAction::ToggleRunWithoutThewCost);
+	game.setCheatModeEnabled(false);
+	game.setCheatModeEnabled(true);
+	ok = check(!game.isCheatRunWithoutThewCostEnabled() && !player.canPayRunThewCost(),
+		"disabling cheat mode clears the session-only run switch instead of restoring it on re-enable") && ok;
+	return ok;
+}
+
 bool runMovementAndAttackTests()
 {
 	GamepadWorldFixture fixture;
@@ -2551,41 +2950,47 @@ bool runMovementAndAttackTests()
 	GamepadWorldRuntimeTestAccess::arrangeChildren(controller);
 	GamepadWorldRuntimeTestAccess::dispatchElementEvents(controller);
 	constexpr EventTouchID movementFinger = 9193;
-	for (bool useThewWhenNormalRun : { false, true })
+	player.canRun = false;
+	for (bool ignoreRunDisabled : { false, true })
 	{
-		ResourceManifest runPolicy;
-		runPolicy.features["usethewwhennormalrun"] = useThewWhenNormalRun;
-		gameManager.global.applyResourceManifestFeatures(runPolicy);
-		for (bool fighting : { false, true })
+		for (bool useThewWhenNormalRun : { false, true })
 		{
-			player.fightState.set(fighting);
-			player.thew = 0;
-			const auto expectedAction = !useThewWhenNormalRun && !fighting ? acARun : acAWalk;
-			player.nextAction.reset();
-			GamepadWorldRuntimeTestAccess::move(controller, 1.0f, 0.0f, 1.0f, true);
-			ok = check(player.nextAction != nullptr && player.nextAction->action == expectedAction,
-				"controller running uses the resource's normal/combat stamina policy") && ok;
-			player.nextAction.reset();
-			GamepadWorldRuntimeTestAccess::moveWithLegacyKeyboard(controller, false, false, false, true, true);
-			ok = check(player.nextAction != nullptr && player.nextAction->action == expectedAction,
-				"Shift-key running uses the resource's normal/combat stamina policy") && ok;
-			player.nextAction.reset();
-			shiftMouseRunAction.action = acRun;
-			ok = check(GamepadWorldRuntimeTestAccess::submitLegacyWorldAction(controller, shiftMouseRunAction)
-				&& player.nextAction != nullptr
-				&& player.nextAction->action == (expectedAction == acARun ? acRun : acWalk),
-				"Shift-mouse running uses the resource's normal/combat stamina policy") && ok;
-			player.nextAction.reset();
-			dispatchPointerEventThroughElementTree(controller, AEvent(ET_FINGERDOWN, movementFinger, 400, 150, false));
-			dispatchPointerEventThroughElementTree(controller, AEvent(ET_FINGERMOTION, movementFinger, 450, 150, false));
-			ok = check(joystick->isRunning() && player.nextAction != nullptr && player.nextAction->action == expectedAction,
-				"touch joystick running uses the resource's normal/combat stamina policy: use="
-					+ std::to_string(useThewWhenNormalRun) + " fight=" + std::to_string(fighting)
-					+ " run=" + std::to_string(joystick->isRunning()) + " action="
-					+ std::to_string(player.nextAction != nullptr ? static_cast<int>(player.nextAction->action) : -1)) && ok;
-			dispatchPointerEventThroughElementTree(controller, AEvent(ET_FINGERCANCEL, movementFinger, 450, 150, false));
+			ResourceManifest runPolicy;
+			runPolicy.features["usethewwhennormalrun"] = useThewWhenNormalRun;
+			runPolicy.features["ignorerundisabled"] = ignoreRunDisabled;
+			gameManager.global.applyResourceManifestFeatures(runPolicy);
+			for (bool fighting : { false, true })
+			{
+				player.fightState.set(fighting);
+				player.thew = 0;
+				const auto expectedAction = ignoreRunDisabled && !useThewWhenNormalRun && !fighting ? acARun : acAWalk;
+				player.nextAction.reset();
+				GamepadWorldRuntimeTestAccess::move(controller, 1.0f, 0.0f, 1.0f, true);
+				ok = check(player.nextAction != nullptr && player.nextAction->action == expectedAction,
+					"controller running uses the resource's running permission and stamina policy") && ok;
+				player.nextAction.reset();
+				GamepadWorldRuntimeTestAccess::moveWithLegacyKeyboard(controller, false, false, false, true, true);
+				ok = check(player.nextAction != nullptr && player.nextAction->action == expectedAction,
+					"Shift-key running uses the resource's running permission and stamina policy") && ok;
+				player.nextAction.reset();
+				shiftMouseRunAction.action = acRun;
+				ok = check(GamepadWorldRuntimeTestAccess::submitLegacyWorldAction(controller, shiftMouseRunAction)
+					&& player.nextAction != nullptr
+					&& player.nextAction->action == (expectedAction == acARun ? acRun : acWalk),
+					"Shift-mouse running uses the resource's running permission and stamina policy") && ok;
+				player.nextAction.reset();
+				dispatchPointerEventThroughElementTree(controller, AEvent(ET_FINGERDOWN, movementFinger, 400, 150, false));
+				dispatchPointerEventThroughElementTree(controller, AEvent(ET_FINGERMOTION, movementFinger, 450, 150, false));
+				ok = check(joystick->isRunning() && player.nextAction != nullptr && player.nextAction->action == expectedAction,
+					"touch joystick running uses the resource's running permission and stamina policy: use="
+						+ std::to_string(useThewWhenNormalRun) + " fight=" + std::to_string(fighting)
+						+ " run=" + std::to_string(joystick->isRunning()) + " action="
+						+ std::to_string(player.nextAction != nullptr ? static_cast<int>(player.nextAction->action) : -1)) && ok;
+				dispatchPointerEventThroughElementTree(controller, AEvent(ET_FINGERCANCEL, movementFinger, 450, 150, false));
+			}
 		}
 	}
+	player.canRun = true;
 	controller.removeChild(controller.joystickPanel);
 	controller.joystickPanel.reset();
 	controller.removeChild(controller.skillPanel);
@@ -3148,9 +3553,11 @@ bool runLegacyWorldInputCompatibilityTests()
 	auto controllerTarget = fixture.addObject(
 		{ 21, 20 }, "controller focus");
 	controllerTarget->scriptFileRight = "controller_focus_right.lua";
-	auto pointerObject = fixture.addObject(
+	auto pointerObject = fixture.addHeadlessPointerObject(
 		{ 23, 20 }, "pointer object");
 	pointerObject->scriptFileRight = "pointer_object_right.lua";
+	attachHeadlessWorldPointerTarget(
+		gameManager.objectManager, pointerObject, { 6, 6, 6, 6 });
 	auto pointerNPC = fixture.addHeadlessPointerNPC(
 		{ 22, 22 }, "pointer npc");
 	attachHeadlessWorldPointerTarget(
@@ -3187,16 +3594,7 @@ bool runLegacyWorldInputCompatibilityTests()
 	player.forceBeginStand();
 	player.beginWalk(reservedStep);
 	auto actionActor = player.getActionActor();
-	bool actorReservedStep = false;
-	for (const auto& stepNPC : gameManager.map->dataMap.tile[
-		reservedStep.y][reservedStep.x].stepNPCList)
-	{
-		if (stepNPC == actionActor)
-		{
-			actorReservedStep = true;
-			break;
-		}
-	}
+	const bool actorReservedStep = gameManager.map->spatialIndex.containsReservation(*actionActor, reservedStep);
 	ok = check(player.isWalking() && actorReservedStep,
 		"actor-aware takeover fixture did not reserve the current walk step") && ok;
 	primePendingStrictControllerMovement(fixture, controllerTarget);
@@ -3209,16 +3607,15 @@ bool runLegacyWorldInputCompatibilityTests()
 		&& player.nextAction->action == acAWalk
 		&& legacyWorldInputOwnsState(fixture),
 		"legacy movement did not take over the actor's own reserved step") && ok;
-	gameManager.map->dataMap.tile[
-		reservedStep.y][reservedStep.x].stepNPCList.remove(actionActor);
+	player.clearStep();
 
 	player.forceBeginStand();
 	auto blockingNPC = std::make_shared<NPC>();
 	blockingNPC->kind = nkNormal;
 	blockingNPC->relation = nrFriendly;
 	blockingNPC->setPosition(reservedStep);
-	gameManager.map->dataMap.tile[
-		reservedStep.y][reservedStep.x].stepNPCList.push_back(blockingNPC);
+    gameManager.npcManager->addNPC(blockingNPC);
+    gameManager.map->spatialIndex.synchronizeNPC(*blockingNPC, { std::nullopt, reservedStep });
 	ok = check(primeStrictControllerQueue(fixture, controllerTarget),
 		"other-actor blocker precondition could not queue controller interaction") && ok;
 	NextAction otherActorBlockedMovement;
@@ -3228,8 +3625,7 @@ bool runLegacyWorldInputCompatibilityTests()
 			controller, otherActorBlockedMovement)
 		&& strictControllerStatePreserved(fixture, controllerTarget),
 		"other actor's reserved step did not preserve strict controller state") && ok;
-	gameManager.map->dataMap.tile[
-		reservedStep.y][reservedStep.x].stepNPCList.remove(blockingNPC);
+	gameManager.npcManager->deleteNPC(gameManager.npcManager->findNPCIndex(blockingNPC) - 1);
 
 	ok = check(primeStrictControllerQueue(fixture, controllerTarget),
 		"Q compatibility precondition could not queue controller interaction") && ok;
@@ -3396,7 +3792,7 @@ bool runLegacyWorldInputCompatibilityTests()
 	ok = check(primeStrictControllerQueue(fixture, controllerTarget),
 		"mouse Object compatibility precondition could not queue controller interaction") && ok;
 	gameManager.npcManager->clickIndex = -1;
-	gameManager.objectManager->clickIndex = 1;
+	gameManager.objectManager->clickIndex = 0;
 	AEvent objectClick(ET_MOUSEDOWN, MBC_MOUSE_RIGHT, 8, 8, false);
 	GamepadWorldRuntimeTestAccess::handleLegacyEvent(controller, objectClick);
 	ok = check(player.nextAction != nullptr
@@ -3599,6 +3995,193 @@ bool runLegacyWorldInputCompatibilityTests()
 
 	ok = check(SDL_WasInit(SDL_INIT_VIDEO) == 0,
 		"legacy world-input tests initialized SDL video") && ok;
+	return ok;
+}
+
+bool runQueuedSitStepCompletionTests()
+{
+	bool ok = true;
+	int cases = 0;
+	int hurtCases = 0;
+	for (const bool running : { false, true })
+	for (const int pursuitMode : { 0, 1, 2 })
+	for (const bool steppingIn : { false, true })
+	for (const bool blocked : { false, true })
+#ifdef __MOBILE__
+	for (int input = 0; input < 4; ++input)
+#else
+	for (int input = 0; input < 3; ++input)
+#endif
+	for (const int hurtCount : { 0, 1, 2 })
+	{
+		if (blocked && hurtCount > 0) continue;
+		GamepadWorldFixture fixture;
+		auto& game = fixture.gameManager;
+		auto& player = *game.player;
+		auto& controller = *game.controller;
+		controller.synchronizeInputLifecycle();
+		auto target = fixture.addNPC({ 30, 20 }, "queued sit target");
+		target->kind = nkBattle;
+		target->relation = nrHostile;
+		target->life = 100;
+		game.global.data.NPCAI = false;
+		auto hurtImage = makeActionImage();
+		hurtImage->interval = 400;
+		player.res.hurt.imagePackage = hurtImage;
+		player.setTime(1000);
+		game.map->createDataMap();
+		if (pursuitMode == 2)
+		{
+			ok = check(game.queueNPCAttackInteraction(target, running), "sit fixture queues strict pursuit") && ok;
+			GamepadWorldRuntimeTestAccess::advanceActorFrame(player, 0);
+		}
+		else if (pursuitMode == 1)
+		{
+			NextAction pursuit;
+			pursuit.action = running ? acRun : acWalk;
+			pursuit.dest = target->getPosition();
+			pursuit.destKind = ndAttack;
+			pursuit.destGE = target;
+			ok = check(GamepadWorldRuntimeTestAccess::submitLegacyWorldAction(controller, pursuit),
+				"sit fixture queues legacy pursuit") && ok;
+			GamepadWorldRuntimeTestAccess::advanceActorFrame(player, 0);
+		}
+		else if (running)
+		{
+			player.beginRun({ 28, 20 });
+		}
+		else
+		{
+			player.beginWalk({ 28, 20 });
+		}
+		if (!check((running ? player.isRunning() : player.isWalking()) && player.stepLastTime > 2,
+			"sit fixture starts a real walk or run")) return false;
+		const Point arrival = PlayerPosition + Point{ 1, 0 };
+		const UTime arrivalTime = player.stepBeginTime + player.stepLastTime * 2;
+		GamepadWorldRuntimeTestAccess::advanceActorFrame(player,
+			player.stepLastTime / 2 + (steppingIn ? player.stepLastTime : 0));
+		const Point position = player.getPosition();
+		const PointEx offset = player.getOffset();
+		const auto path = player.stepList;
+		const auto revision = player.actionManager->getActionRevision();
+		const auto stepBegin = player.stepBeginTime;
+		const auto nextDest = player.nextDest;
+		const bool strict = player.nextDestStrictWorldInteraction;
+		const auto destination = player.destGE.lock();
+		const std::string context = "sit/run=" + std::to_string(running) + "/pursuit=" + std::to_string(pursuitMode)
+			+ "/in=" + std::to_string(steppingIn) + "/blocked=" + std::to_string(blocked) + "/input=" + std::to_string(input)
+			+ "/hurt=" + std::to_string(hurtCount);
+		const auto footprint = [&](Point occupied, std::optional<Point> reserved)
+		{
+			return SpatialTestQueries::checkCompleteState(game.map->spatialIndex,
+				{{ &player, occupied, reserved }, { target.get(), Point{30, 20}, std::nullopt }}, {}, context);
+		};
+		if (!check(!offset.is_zero() && position == (steppingIn ? arrival : PlayerPosition), context + "/half-step") ||
+			!footprint(position, steppingIn ? PlayerPosition : arrival)) return false;
+		player.immobilized = blocked;
+		if (input == 0)
+		{
+			player.beginSit();
+		}
+		else if (input == 1)
+		{
+			ok = check(GamepadWorldRuntimeTestAccess::handleLegacyEvent(controller,
+				AEvent(ET_KEYDOWN, KEY_V, 0, 0, false)), context + "/keyboard handled") && ok;
+		}
+		else if (input == 2)
+		{
+			GamepadWorldRuntimeTestAccess::dispatch(controller, GameInput::InputAction::ToggleSit);
+		}
+#ifdef __MOBILE__
+		else
+		{
+			controller.skillPanel = std::make_shared<SkillsPanel>();
+			controller.addChild(controller.skillPanel);
+			controller.setTouchControlsVisible(true);
+			auto panel = controller.skillPanel;
+			panel->removeAllChild();
+			panel->rect = { 0, 0, 640, 480 };
+			auto button = std::make_shared<RoundButton>();
+			button->rect = { 100, 100, 80, 80 };
+			button->setRange(80);
+			panel->sitBtn = button;
+			panel->addChild(button);
+			panel->resetInput();
+			GamepadWorldRuntimeTestAccess::arrangeChildren(controller);
+			dispatchPointerEventThroughElementTree(controller, AEvent(ET_FINGERDOWN, 9194, 140, 140, false));
+			dispatchPointerEventThroughElementTree(controller, AEvent(ET_FINGERUP, 9194, 140, 140, false));
+			ok = check(panel->getClickIndex() == SKILL_PANEL_SIT, context + "/touch button callback") && ok;
+		}
+#endif
+		ok = check((running ? player.isRunning() : player.isWalking()) && player.getPosition() == position
+			&& player.getOffset() == offset && player.stepList == path && player.stepBeginTime == stepBegin
+			&& player.actionManager->getActionRevision() == revision, context + "/input preserves half-step") && ok;
+		ok = footprint(position, steppingIn ? PlayerPosition : arrival) && ok;
+		if (blocked)
+		{
+			ok = check(!player.nextAction && player.nextDest == nextDest && player.nextDestStrictWorldInteraction == strict
+				&& player.destGE.lock() == destination, context + "/rejection preserves pursuit") && ok;
+		}
+		else
+		{
+			ok = check(player.nextAction && player.nextAction->action == acSit && player.nextDest == ndNone
+				&& !player.nextDestStrictWorldInteraction && player.destGE.expired(), context + "/queued sit replaces pursuit") && ok;
+			GamepadWorldRuntimeTestAccess::moveWithLegacyKeyboard(controller, false, false, false, true, running);
+			GamepadWorldRuntimeTestAccess::seedHeadlessHeldWorldMouse(controller);
+			GamepadWorldRuntimeTestAccess::runHeldWorldMouseFrame(controller, true, false);
+			GamepadWorldRuntimeTestAccess::move(controller, 1.0f, 0.0f, 1.0f, running);
+			ok = check(player.nextAction && player.nextAction->action == acSit && player.getPosition() == position
+				&& player.getOffset() == offset && player.stepList == path && player.stepBeginTime == stepBegin,
+				context + "/held movement does not replace queued sit") && ok;
+			UTime expectedArrivalTime = arrivalTime;
+			const auto queuedSit = player.nextAction;
+			const auto stepDuration = player.stepLastTime;
+			const auto moveDirection = player.direction;
+			for (int hit = 0; hit < hurtCount; ++hit)
+			{
+				const auto beforeHurtStepBegin = player.stepBeginTime;
+				player.beginHurt(PlayerPosition + Point{ -1, 0 });
+				if (!check(player.isHurting() && player.resumingMove && player.actionLastTime > 1,
+					context + "/enters real hurt action")) return false;
+				const UTime hurtDuration = player.actionLastTime;
+				GamepadWorldRuntimeTestAccess::advanceActorFrame(player, hurtDuration - 1);
+				GamepadWorldRuntimeTestAccess::moveWithLegacyKeyboard(controller, false, false, false, true, running);
+				GamepadWorldRuntimeTestAccess::runHeldWorldMouseFrame(controller, true, false);
+				GamepadWorldRuntimeTestAccess::move(controller, 1.0f, 0.0f, 1.0f, running);
+				ok = check(player.isHurting() && player.resumingMove && player.nextAction == queuedSit
+					&& player.getPosition() == position && player.getOffset() == offset && player.stepList == path
+					&& player.stepBeginTime == beforeHurtStepBegin && player.stepLastTime == stepDuration
+					&& player.savedStepState == (steppingIn ? ssIn : ssOut)
+					&& player.savedReservedPosition == std::optional<Point>(steppingIn ? PlayerPosition : arrival),
+					context + "/hurt pauses movement and retains queued sit") && ok;
+				ok = footprint(position, steppingIn ? PlayerPosition : arrival) && ok;
+				GamepadWorldRuntimeTestAccess::advanceActorFrame(player, 1);
+				expectedArrivalTime += hurtDuration;
+				ok = check((running ? player.isRunning() : player.isWalking()) && !player.resumingMove
+					&& player.nextAction == queuedSit && player.getPosition() == position && player.getOffset() == offset
+					&& player.stepList == path && player.direction == moveDirection && player.stepLastTime == stepDuration
+					&& player.stepBeginTime == beforeHurtStepBegin + hurtDuration,
+					context + "/hurt resumes the same step with shifted timing") && ok;
+				ok = footprint(position, steppingIn ? PlayerPosition : arrival) && ok;
+			}
+			GamepadWorldRuntimeTestAccess::advanceActorFrame(player, expectedArrivalTime - 1 - player.getTime());
+			ok = check((running ? player.isRunning() : player.isWalking()) && player.nextAction,
+				context + "/waits until current step completes") && ok;
+			ok = footprint(arrival, PlayerPosition) && ok;
+			GamepadWorldRuntimeTestAccess::advanceActorFrame(player, 1);
+			ok = check(player.isSitting() && !player.nextAction && player.getPosition() == arrival && player.getOffset().is_zero(),
+				context + "/sits at next tile center") && ok;
+			ok = footprint(arrival, std::nullopt) && ok;
+			GamepadWorldRuntimeTestAccess::advanceActorFrame(player, 1000);
+			ok = check(player.isSitting() && player.getPosition() == arrival && player.getOffset().is_zero(),
+				context + "/old path does not resume") && ok;
+			ok = footprint(arrival, std::nullopt) && ok;
+		}
+		if (hurtCount == 0) ++cases;
+		else ++hurtCases;
+	}
+	std::cout << "SIT_STEP cases=" << cases << " passed=" << ok << '\n';
+	std::cout << "SIT_STEP_HURT cases=" << hurtCases << " passed=" << ok << '\n';
 	return ok;
 }
 
@@ -3867,6 +4450,70 @@ bool runFriendlySupportInputTests()
 	controller.cancelControllerWorldInteraction();
 	ok = check(controller.getFriendlyMagicTarget() == nullptr,
 		"world input cancellation clears the retained support recipient") && ok;
+	return ok;
+}
+
+bool testTransientWorldControllerHint()
+{
+	VirtualGamepadTest::SDLSession session;
+	auto& input = GamepadWorldRuntimeTestAccess::inputManager();
+	HeadlessPhysicalInputTest::ScopedPhysicalInputManager inputScope(input);
+	auto surface = make_shared_surface(SDL_CreateSurface(800, 600, SDL_PIXELFORMAT_RGBA32));
+	auto* renderer = surface ? SDL_CreateSoftwareRenderer(surface.get()) : nullptr;
+	if (renderer == nullptr || !inputScope.isInitialized())
+	{
+		SDL_DestroyRenderer(renderer);
+		return false;
+	}
+	auto* previousRenderer = GamepadWorldRuntimeTestAccess::exchangeRenderer(renderer);
+	const Point previousSize = GamepadWorldRuntimeTestAccess::logicalSize();
+	GamepadWorldRuntimeTestAccess::logicalSize({800, 600});
+	bool ok = true;
+	{
+		GamepadWorldFixture fixture;
+		auto& game = fixture.gameManager;
+		ScopedGameInputRegistration registration(false, true);
+		const auto checkFrame = [&](bool expectHint, const char* description)
+		{
+			VirtualGamepadTest::runFrame(input, SDL_GetTicks());
+			GamepadWorldRuntimeTestAccess::drawControllerHintFrame(*game.controller);
+			auto pixels = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
+			const auto redAt = [&](int x, int y) -> int
+			{
+				Uint8 r, g, b, a;
+				return pixels && SDL_ReadSurfacePixel(pixels.get(), x, y, &r, &g, &b, &a)
+					? r : -1;
+			};
+			const int top = redAt(14, 34);
+			return check(top >= 0 && (top < 230) == expectHint && redAt(14, 566) == 240
+				&& !game.isGameplayPaused(), description);
+		};
+		ScopedGameInputRegistration::requestWorldControllerHint();
+		ok = checkFrame(false, "entering the world without a gamepad leaves both HUD edges clear") && ok;
+		VirtualGamepadTest::VirtualGamepad pad("JXQY Transient Hint Pad");
+		game.inEvent = true;
+		ok = checkFrame(false, "connecting during a script defers the world hint") && ok;
+		game.inEvent = false;
+		ok = checkFrame(true, "connecting shows the upper hint before the first gamepad action") && ok;
+		pad.setAxis(SDL_GAMEPAD_AXIS_LEFTX, SDL_JOYSTICK_AXIS_MAX);
+		ok = checkFrame(true, "moving while the hint is visible leaves the bottom HUD clear") && ok;
+		SDL_Delay(4050);
+		pad.setButton(SDL_GAMEPAD_BUTTON_WEST, true);
+		ok = checkFrame(false, "holding movement and pressing attack do not revive the expired hint") && ok;
+		game.inEvent = true;
+		ok = checkFrame(false, "ordinary world transitions keep the expired hint hidden") && ok;
+		game.inEvent = false;
+		ok = checkFrame(false, "regaining world input does not restart the hint") && ok;
+		ScopedGameInputRegistration::requestWorldControllerHint();
+		ok = checkFrame(true, "a new game or successful load can show the hint for an already connected pad") && ok;
+		pad.detach();
+		ok = checkFrame(false, "disconnecting the last gamepad immediately clears the hint") && ok;
+		VirtualGamepadTest::VirtualGamepad reconnected("JXQY Reconnected Hint Pad");
+		ok = checkFrame(true, "reconnecting shows a new hint without a button press") && ok;
+	}
+	GamepadWorldRuntimeTestAccess::logicalSize(previousSize);
+	GamepadWorldRuntimeTestAccess::exchangeRenderer(previousRenderer);
+	SDL_DestroyRenderer(renderer);
 	return ok;
 }
 
@@ -4727,13 +5374,490 @@ bool runAttributePointInputRuntimeTests()
 	catch (const std::exception& error) { std::cerr << "FAILED: attribute allocation input: " << error.what() << '\n'; return false; }
 }
 
+
+bool runAuthoredMapThumbnailTests(const char* suite)
+{
+    const char* authored=std::getenv("JXQY_TEST_MAP_THUMBNAIL_AUTHORED_COLLECTION");
+    if(!authored) return true;
+    const bool initializeTtf=TTF_WasInit()==0;
+    if(!SDL_Init(0)||(initializeTtf&&!TTF_Init())) return false;
+    const auto collection=std::filesystem::u8path(authored),state=makeUniqueTestDirectory("jxqy-map-authored");
+    std::filesystem::create_directories(state);
+    const auto oldRoot=File::getActiveResourceRoot(),oldCollection=File::getAssetsCollectionRoot();
+    const bool oldTheme=Config::useQingyuUi;const Point oldSize=GamepadWorldRuntimeTestAccess::logicalSize();
+    auto* engine=Engine::getInstance();const auto font=(collection/"engine/font/font.ttf").u8string();engine->setFontName(font);
+    auto surface=make_shared_surface(SDL_CreateSurface(1280,720,SDL_PIXELFORMAT_ARGB8888));
+    auto* renderer=surface?SDL_CreateSoftwareRenderer(surface.get()):nullptr;
+    if(!check(renderer!=nullptr,"create authored-map software renderer")) return false;
+    auto* previous=GamepadWorldRuntimeTestAccess::exchangeRenderer(renderer);
+    const char* output=std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY");
+    const auto artifacts=output?std::filesystem::u8path(output)/(std::string("map-")+suite):std::filesystem::path();
+    std::ofstream metrics;if(output) {std::filesystem::create_directories(artifacts);metrics.open(artifacts/"map-runtime.tsv");}
+    bool ok=true;int groups=0,frames=0;
+    const auto expect=[&](bool value,const std::string& message)
+    {if(!value) std::cerr<<"FAILED authored map: "<<message<<std::endl;ok=value&&ok;return value;};
+    const auto rectangle=[](const Rect& value) {return std::to_string(value.x)+","+std::to_string(value.y)+","+std::to_string(value.w)+","+std::to_string(value.h);};
+    std::ifstream matrix(collection/"map-thumbnail-matrix.tsv",std::ios::binary);std::string line;
+    while(std::getline(matrix,line))
+    {
+        std::istringstream fields(line);std::vector<std::string> values;std::string value;
+        while(std::getline(fields,value,'\t')) values.push_back(value);
+        if(!expect(values.size()==10,"matrix has ten fields")) continue;
+        const auto pack=std::filesystem::u8path(values[0]),roots=std::filesystem::u8path(values[1]);
+        std::ifstream profile(pack/"game_profile.ini",std::ios::binary);const std::string data((std::istreambuf_iterator<char>(profile)),{});
+        ResourceManifest identity;identity.loadFromBuffer(data.data(),static_cast<int>(data.size()));
+        const auto resolved=RuntimeResource::resolveExactResourceSelection(roots,identity.id);
+        if(!expect(resolved.succeeded(),values[2]+" resolves exact production collection")) continue;
+        const auto& selection=resolved.selection;std::vector<std::string> ui,content;
+        if(selection.preferLocalUi) ui.push_back(selection.activeResourceRoot.u8string());
+        for(const auto& root:selection.orderedUiFallbackRoots) ui.push_back(root.u8string());
+        if(!selection.preferLocalUi) ui.push_back(selection.activeResourceRoot.u8string());
+        for(const auto& root:selection.orderedContentRoots) content.push_back(root.root.u8string());
+        File::setActiveResourceRoot(state.u8string());File::setSharedApplicationRootForTests(state.u8string());File::setAssetsCollectionRoot(roots.u8string());
+        File::setResourceFallbackRoots(content);File::setUiResourceFallbackRoots(ui,true,selection.commonResourceRoot.u8string());
+        Config::useQingyuUi=values[3]=="qingyu";BaseComponent().tryCleanRes();GamepadWorldRuntimeTestAccess::logicalSize({640,480});
+        {
+            GameManager game;game.global.applyResourceManifestFeatures(selection.activeManifest);game.global.loadUiSettings();
+            game.goodsManager.configureLayout();game.magicManager.configureLayout();game.menu->init();game.global.data.canInput=true;
+            auto menu=game.menu->mapThumbnailMenu;
+            if(!expect(menu!=nullptr,values[2]+" actual MenuController owns map")) continue;
+            expect(!menu->visible,values[2]+" map is hidden by default");
+            const std::string layout=game.global.feature.qingyuUi?"qingyu":game.global.feature.mapThumbnailLayout==mtlpYycs?"yycs-derived":game.global.feature.mapThumbnailLayout==mtlpXjxqy?"xjxqy-expanded":"configured";
+            expect(layout==values[4],values[2]+" final runtime feature equals editor layout");
+            const auto createMap=[&](bool withTexture)
+            {
+                auto map=std::make_shared<Map>();map->data=std::make_shared<MapData>();map->data->head.width=7;map->data->head.height=7;
+                map->data->tile.assign(7,std::vector<MapTile>(7));map->createDataMap();
+                if(withTexture)
+                {
+                    map->mapMpc=std::make_shared<MapMpc>();std::vector<uint8_t> pixels(256*256*4);
+                    for(std::size_t i=0;i<pixels.size();i+=4) {pixels[i]=180;pixels[i+1]=90;pixels[i+2]=45;pixels[i+3]=255;}
+                    map->mapMpc->mpc[0].img=IMP::createIMPImageFromImage(engine->createImageFromPixelData(pixels.data(),256,256));
+                    for(auto& row:map->data->tile) for(auto& tile:row) tile.layer[0].mpc=1;
+                    map->generateThumbnail();
+                }
+                return map;
+            };
+            game.map=createMap(true);const auto cached=game.map->getThumbnailImage();expect(cached!=nullptr,"synthetic map uses real thumbnail generation once");
+            game.player->setPosition({3,3});game.player->canRun=true;game.player->thew=100;game.player->info.thewMax=100;
+            auto movement=std::make_shared<IMPImage>();movement->directions=8;movement->interval=16;movement->frame.resize(8);
+            game.player->res.walk.imagePackage=movement;game.player->res.run.imagePackage=movement;
+            auto npc=std::make_shared<NPC>();npc->setPosition({1,2});npc->relation=nrHostile;game.npcManager->addNPC(npc);
+            game.menu->setMapThumbnailVisible(true);GamepadWorldRuntimeTestAccess::mapAction(*menu,UIAction::NavigateRight);
+            std::istringstream expectedRows(values[9]);int sizeIndex=0;
+            for(const Point viewport:{Point{640,480},Point{1280,720},Point{960,540}})
+            {
+                const auto cursor=GamepadWorldRuntimeTestAccess::mapNormalizedCursor(*menu);
+                GamepadWorldRuntimeTestAccess::logicalSize(viewport);GamepadWorldRuntimeTestAccess::resizeMap(*menu,viewport);
+                const auto afterCursor=GamepadWorldRuntimeTestAccess::mapNormalizedCursor(*menu);
+                expect(cursor==afterCursor,values[2]+" same-instance resize preserves normalized cursor");
+                auto thumbnail=menu->getComponentByName<ImageContainer>("thumbnailContainer");auto close=menu->getComponentByName<Button>("closeButton");auto name=menu->getComponentByName<Label>("mapNameLabel");
+                if(!expect(thumbnail&&close,values[2]+" real authored roles reload")) continue;
+                std::string expectedRow;std::getline(expectedRows,expectedRow,';');std::replace(expectedRow.begin(),expectedRow.end(),',',' ');
+                std::istringstream numbers(expectedRow);Rect expectedPanel{},expectedThumb{},expectedClose{};
+                numbers>>expectedPanel.x>>expectedPanel.y>>expectedPanel.w>>expectedPanel.h>>expectedThumb.x>>expectedThumb.y>>expectedThumb.w>>expectedThumb.h>>expectedClose.x>>expectedClose.y>>expectedClose.w>>expectedClose.h;
+                expect(rectangle(menu->rect)==rectangle(expectedPanel),values[2]+" window "+rectangle(menu->rect)+" expected "+rectangle(expectedPanel));
+                expect(rectangle(thumbnail->rect)==rectangle(expectedThumb),values[2]+" thumbnail "+rectangle(thumbnail->rect)+" expected "+rectangle(expectedThumb));
+                expect(rectangle(close->rect)==rectangle(expectedClose),values[2]+" close "+rectangle(close->rect)+" expected "+rectangle(expectedClose));
+                expect(!name||!name->visible,values[2]+" runtime hides configured map name");
+                if(auto flat=std::dynamic_pointer_cast<FlatTextButton>(close))
+                {
+                    const auto color=flat->getStyle().normal.background;
+                    expect(flat->getFontSize()==20&&color.red==20&&color.green==60&&color.blue==100&&color.alpha==180,
+                        "Qingyu close button consumes editor-saved font and background style");
+                }
+                bool exact=false;
+                for(const auto& definition:menu->getComponentDefinitions()) if(definition.name==values[6])
+                {
+                    std::error_code error;exact=definition.file==values[7]&&std::filesystem::equivalent(pack/std::filesystem::u8path(values[7]),std::filesystem::u8path(File::getAssetsName(values[7])),error)&&!error;
+                }
+                expect(exact,values[2]+" consumes exact editor-saved physical component");
+                expect(thumbnail->impImage==cached&&game.map->getThumbnailImage()==cached,values[2]+" resize and opening reuse prepared map image");
+                expect(menu->impImage!=nullptr,values[2]+" published window media is loaded");
+                menu->deactivateControllerFocus();
+                const auto render=[&](const char* mode)
+                {
+                    engine->renderClear(11,17,23,255);GamepadWorldRuntimeTestAccess::drawMenu(*menu);
+                    SDL_Rect capture{0,0,viewport.x,viewport.y};auto pixels=make_shared_surface(SDL_RenderReadPixels(renderer,&capture));
+                    if(!expect(pixels!=nullptr,"read real map subtree pixels")) return;
+                    const Point player=GamepadWorldRuntimeTestAccess::mapTilePixel(*menu,{3,3}),enemy=GamepadWorldRuntimeTestAccess::mapTilePixel(*menu,{1,2});
+                    Uint8 r=0,g=0,b=0,a=0;SDL_ReadSurfacePixel(pixels.get(),player.x,player.y,&r,&g,&b,&a);
+                    expect(g>180&&r<80&&b<80,values[2]+" "+mode+" real player marker is green");
+                    SDL_ReadSurfacePixel(pixels.get(),enemy.x,enemy.y,&r,&g,&b,&a);
+                    expect(r>180&&g<80&&b<80,values[2]+" "+mode+" real hostile marker is red");
+                    int painted=0;for(int y=0;y<viewport.y;y+=5) for(int x=0;x<viewport.x;x+=5)
+                    {SDL_ReadSurfacePixel(pixels.get(),x,y,&r,&g,&b,&a);if(r!=11||g!=17||b!=23) ++painted;}
+                    expect(painted>100,values[2]+" published media contributes real software pixels");
+                    if(output) expect(IMG_SavePNG(pixels.get(),(artifacts/(values[2]+"-"+std::to_string(viewport.x)+"-"+mode+".png")).u8string().c_str()),"write bounded map software frame");
+                    ++frames;
+                };
+                render("map");
+                auto preparedMap=game.map;game.map=createMap(false);GamepadWorldRuntimeTestAccess::updateMap(*menu);
+                expect(!thumbnail->impImage&&!game.map->getThumbnailImage(),"map replacement without image clears old map texture");render("no-map");
+                GamepadWorldRuntimeTestAccess::updateMap(*menu);expect(!game.map->getThumbnailImage(),"menu updates do not retry map generation");
+                game.map=preparedMap;GamepadWorldRuntimeTestAccess::updateMap(*menu);
+                const Rect bounds=thumbnail->rect;Point tile{};
+                // The exact diamond vertex uses Map::getMousePosition's existing next-row edge rule.
+                expect(GamepadWorldRuntimeTestAccess::mapPixelTile(*menu,{bounds.x,bounds.y},tile)&&tile.x==0&&tile.y==2,"top-left endpoint preserves diamond-edge tile selection");
+                expect(GamepadWorldRuntimeTestAccess::mapPixelTile(*menu,{bounds.x+bounds.w-1,bounds.y+bounds.h-1},tile)&&tile.x==6&&tile.y==6,"bottom-right endpoint clamps to final tile");
+                expect(!GamepadWorldRuntimeTestAccess::mapPixelTile(*menu,{bounds.x-1,bounds.y},tile),"outside thumbnail is not a map input");
+                const Point click=GamepadWorldRuntimeTestAccess::mapTileCenterPixel(*menu,{4,4});
+                Point mapped{};GamepadWorldRuntimeTestAccess::mapPixelTile(*menu,click,mapped);
+                expect(mapped.x==4&&mapped.y==4,"interior tile-center input maps to its expected tile");
+                const auto queued=[&](NPCActionType action)
+                {return game.player->nextAction&&game.player->nextAction->action==action&&game.player->nextAction->dest.x==4&&game.player->nextAction->dest.y==4;};
+                game.player->nextAction=nullptr;dispatchPointerTapThroughElementTree(*menu,click.x,click.y);
+                expect(queued(acRun),values[2]+" authored hit rectangle consumes mouse press/release and queues run");
+                game.player->nextAction=nullptr;dispatchPointerEventsThroughElementTree(*menu,{AEvent(ET_FINGERDOWN,17,click.x,click.y,false),AEvent(ET_FINGERUP,17,click.x,click.y,false)});
+                expect(queued(acRun),values[2]+" authored touch hit queues run");
+                menu->activateControllerFocus(ControllerFocusTarget::Default);GamepadWorldRuntimeTestAccess::setMapCursorPixel(*menu,click);
+                game.player->nextAction=nullptr;GamepadWorldRuntimeTestAccess::mapAction(*menu,UIAction::Confirm);expect(queued(acWalk),"authored Confirm keeps walking semantic");
+                game.player->nextAction=nullptr;GamepadWorldRuntimeTestAccess::mapAction(*menu,UIAction::Secondary);expect(queued(acRun),"authored Secondary keeps running semantic");
+                game.player->nextAction=nullptr;game.inEvent=true;dispatchPointerTapThroughElementTree(*menu,click.x,click.y);expect(!game.player->nextAction,"story event blocks authored pointer world travel");game.inEvent=false;
+                game.setGameplayPaused(true);GamepadWorldRuntimeTestAccess::mapAction(*menu,UIAction::Confirm);expect(!game.player->nextAction,"pause blocks authored Confirm world travel");game.setGameplayPaused(false);
+                dispatchPointerTapThroughElementTree(*menu,close->rect.x+close->rect.w/2,close->rect.y+close->rect.h/2);
+                expect(!menu->visible,values[2]+" real close-button pointer hit closes map");
+                game.menu->setMapThumbnailVisible(true);GamepadWorldRuntimeTestAccess::mapAction(*menu,UIAction::Cancel);expect(!menu->visible,"authored semantic Cancel closes map");
+                game.menu->setMapThumbnailVisible(true);expect(game.map->getThumbnailImage()==cached,"reopening keeps prepared image ownership");
+                if(metrics) metrics<<values[2]<<'\t'<<values[3]<<'\t'<<layout<<'\t'<<viewport.x<<'x'<<viewport.y<<'\t'<<rectangle(menu->rect)<<'\t'<<rectangle(thumbnail->rect)<<'\t'<<rectangle(close->rect)<<'\t'<<values[7]<<'\n';
+                ++sizeIndex;
+            }
+            game.npcManager->removeNPCOnlyFromList(npc);
+        }
+        ++groups;
+    }
+    expect(groups==7&&frames==42,"seven editor products, three same-instance viewports, with/without map frames");
+    BaseComponent().tryCleanRes();GamepadWorldRuntimeTestAccess::exchangeRenderer(previous);SDL_DestroyRenderer(renderer);
+    GamepadWorldRuntimeTestAccess::logicalSize(oldSize);engine->setFontName(font);
+    File::setActiveResourceRoot(oldRoot);File::setAssetsCollectionRoot(oldCollection);File::setSharedApplicationRootForTests("");
+    File::setResourceFallbackRoots({});File::setUiResourceFallbackRoots({});Config::useQingyuUi=oldTheme;
+    std::filesystem::remove_all(state);if(initializeTtf) TTF_Quit();
+    std::cout<<"AuthoredMap "<<suite<<" groups="<<groups<<" softwareFrames="<<frames<<" passed="<<ok<<std::endl;
+    return ok;
+}
+
+bool runAuthoredJoystickTests(const char* suite)
+{
+    const char* input=std::getenv("JXQY_TEST_JOYSTICK_AUTHORED_COLLECTION");if(!input)return true;
+    const bool lifecycle=std::string(suite)=="lifecycle";
+    const auto collection=std::filesystem::u8path(input),state=makeUniqueTestDirectory("jxqy-joystick-authored");std::filesystem::create_directories(state);
+    const bool initializeTtf=TTF_WasInit()==0;if(!SDL_Init(0)||(initializeTtf&&!TTF_Init()))return false;
+    auto* engine=Engine::getInstance();const auto font=(collection/"engine/font/font.ttf").u8string();engine->setFontName(font);
+    const auto oldRoot=File::getActiveResourceRoot(),oldCollection=File::getAssetsCollectionRoot();const bool oldTheme=Config::useQingyuUi;
+    const Point oldSize=GamepadWorldRuntimeTestAccess::logicalSize();
+    auto surface=make_shared_surface(SDL_CreateSurface(1280,800,SDL_PIXELFORMAT_ARGB8888));auto* renderer=surface?SDL_CreateSoftwareRenderer(surface.get()):nullptr;
+    if(!renderer)return false;auto* previous=GamepadWorldRuntimeTestAccess::exchangeRenderer(renderer);
+    const char* output=std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY");const auto artifacts=output?std::filesystem::u8path(output)/(std::string("joystick-")+suite):std::filesystem::path();
+    std::ofstream metrics;if(output){std::filesystem::create_directories(artifacts);metrics.open(artifacts/"joystick-runtime.tsv");}
+    bool ok=true;int groups=0,frames=0;
+    const auto expect=[&](bool condition,const std::string& message){if(!condition)std::cerr<<"FAILED U3-C1: "<<message<<std::endl;ok=condition&&ok;return condition;};
+    const auto capture=[&](){return make_shared_surface(SDL_RenderReadPixels(renderer,nullptr));};
+    const auto equal=[](const _shared_surface& a,const _shared_surface& b)
+    {
+        if(!a||!b||a->w!=b->w||a->h!=b->h||a->format!=b->format)return false;
+        for(int y=0;y<a->h;++y)if(std::memcmp(static_cast<const char*>(a->pixels)+y*a->pitch,static_cast<const char*>(b->pixels)+y*b->pitch,a->w*SDL_BYTESPERPIXEL(a->format)))return false;
+        return true;
+    };
+    std::ifstream matrix(collection/"joystick-matrix.tsv",std::ios::binary);std::string row;
+    while(std::getline(matrix,row))
+    {
+        std::istringstream columns(row);std::vector<std::string> values;std::string value;while(std::getline(columns,value,'\t'))values.push_back(value);
+        if(!expect(values.size()==9,"production matrix has nine fields"))continue;
+        if(lifecycle&&values[2]!="common"&&values[2]!="non-square")continue;
+        const auto pack=std::filesystem::u8path(values[0]);std::ifstream profile(pack/"game_profile.ini",std::ios::binary);const std::string text((std::istreambuf_iterator<char>(profile)),{});
+        ResourceManifest manifest;manifest.loadFromBuffer(text.data(),static_cast<int>(text.size()));const auto resolved=RuntimeResource::resolveExactResourceSelection(collection,manifest.id);
+        if(!expect(resolved.succeeded(),"resolve real authored joystick package"))continue;
+        const auto& selection=resolved.selection;std::vector<std::string> ui,content;
+        if(selection.preferLocalUi)ui.push_back(selection.activeResourceRoot.u8string());for(const auto& root:selection.orderedUiFallbackRoots)ui.push_back(root.u8string());if(!selection.preferLocalUi)ui.push_back(selection.activeResourceRoot.u8string());
+        for(const auto& root:selection.orderedContentRoots)content.push_back(root.root.u8string());
+        File::setActiveResourceRoot(state.u8string());File::setSharedApplicationRootForTests(state.u8string());File::setAssetsCollectionRoot(collection.u8string());File::setResourceFallbackRoots(content);File::setUiResourceFallbackRoots(ui,true,selection.commonResourceRoot.u8string());
+        Config::useQingyuUi=values[3]=="qingyu";BaseComponent().tryCleanRes();GamepadWorldRuntimeTestAccess::logicalSize({640,480});
+        std::weak_ptr<JoystickPanel> releasedPanel;
+        std::weak_ptr<Joystick> releasedJoystick;
+        {
+            GamepadWorldFixture fixture;auto& game=fixture.gameManager;
+            game.global.applyResourceManifestFeatures(selection.activeManifest);game.global.loadUiSettings();game.goodsManager.configureLayout();game.magicManager.configureLayout();game.menu->init();
+            game.controller->init();auto& controller=*game.controller;auto panel=controller.joystickPanel;auto joystick=panel?panel->joystick:nullptr;
+            if(!expect(panel&&joystick,"actual GameController constructs JoystickPanel and its fixed Joystick"))continue;
+#if !defined(__ANDROID__) && !defined(__IOS__) && !defined(__MOBILE__)
+            expect(!panel->visible,"desktop starts with touch controls hidden independently of the layout page");
+#endif
+            controller.setTouchControlsVisible(true);if(controller.skillPanel)controller.skillPanel->visible=false;controller.setRunning(true);
+            GamepadWorldRuntimeTestAccess::arrangeChildren(controller);
+            controller.synchronizeInputLifecycle();GamepadWorldRuntimeTestAccess::joystickFrame(controller);
+            std::error_code error;expect(std::filesystem::equivalent(std::filesystem::u8path(File::getAssetsName(values[4])),std::filesystem::u8path(values[5]),error)&&!error,"runtime selects the exact editor-generated aggregate");
+            for(const auto& reference:{values[6],values[7]})
+                expect(std::filesystem::equivalent(std::filesystem::u8path(File::getAssetsName(reference)),pack/std::filesystem::u8path(reference),error)&&!error,"window and Joystick resolve their own exact local files");
+            std::unique_ptr<char[]> data;const int length=File::readFile(values[7],data);INIReader ini(data);
+            expect(length>0&&ini.GetInteger("Init","Range",50)==150,"saved independent Range is read from the actual component reference");
+            bool reference=false;for(const auto& c:panel->getComponentDefinitions())if(c.name=="joystick")reference=c.file==values[7];
+            expect(reference,"real component definition retains the editor's private reference");
+            const auto baseName=ini.Get("Init","BaseImage",""),thumbName=ini.Get("Init","ThumbImage",""),legacyName=ini.Get("Init","Image","");
+            const bool twoImages=!baseName.empty()||!thumbName.empty();
+            auto sourceBase=IMP::createIMPImage(twoImages?baseName:legacyName),sourceThumb=IMP::createIMPImage(twoImages?thumbName:legacyName);
+            auto expectedBase=IMP::loadImage(sourceBase,0),expectedThumb=IMP::loadImage(sourceThumb,twoImages?0:1);
+            if(values[2]=="missing-thumb")expect(!expectedThumb&&expectedBase,"one missing member stays in two-image mode without Image fallback");
+            else if(values[2]=="invalid-base")expect(!expectedBase&&expectedThumb,"invalid selected base never falls back to legacy Image");
+            else expect(expectedBase&&expectedThumb,"real media provides both selected drawing frames");
+            std::istringstream rectangles(values[8]);int view=0;
+            for(const Point viewport:{Point{640,480},Point{1280,720},Point{960,540},Point{480,800}})
+            {
+                controller.cancelTouchControlInput();
+                const auto previousJoystick=joystick;
+                GamepadWorldRuntimeTestAccess::logicalSize(viewport);
+                GamepadWorldRuntimeTestAccess::resizeControls(controller,viewport.x,viewport.y);
+                expect(panel==controller.joystickPanel&&panel->joystick&&panel->joystick!=previousJoystick,
+                    "the same host reloads its configuration and replaces the child on resize");
+                joystick=panel->joystick;
+                if(!joystick)continue;
+                GamepadWorldRuntimeTestAccess::arrangeChildren(controller);
+                std::string rectText;std::getline(rectangles,rectText,';');std::replace(rectText.begin(),rectText.end(),',',' ');std::istringstream numbers(rectText);Rect parent{},bounds{};
+                numbers>>parent.x>>parent.y>>parent.w>>parent.h>>bounds.x>>bounds.y>>bounds.w>>bounds.h;
+                expect(panel->rect.x==parent.x&&panel->rect.y==parent.y&&panel->rect.w==parent.w&&panel->rect.h==parent.h&&joystick->rect.x==bounds.x&&joystick->rect.y==bounds.y&&joystick->rect.w==bounds.w&&joystick->rect.h==bounds.h,"actual parent anchor and child-relative geometry match editor export after resize");
+                expect(joystick->stretch,"Joystick keeps constructor stretch=true, ignoring a resource Stretch field");
+                const Point center{bounds.x+bounds.w/2,bounds.y+bounds.h/2};
+                expect(joystick->findPointerHitTargetInTree(center.x,center.y)==joystick.get()&&joystick->findPointerHitTargetInTree(bounds.x+1,bounds.y+1)==nullptr,"real hit test accepts center and rejects a rectangular corner outside Range circle");
+                expect(joystick->findPointerHitTargetInTree(center.x+75,center.y)==joystick.get()&&joystick->findPointerHitTargetInTree(center.x+76,center.y)==nullptr,"Range diameter150 gives the original circular boundary without resizing the component");
+                const auto draw=[&](int state,Point contact)
+                {
+                    engine->renderClear(9,17,25,255);GamepadWorldRuntimeTestAccess::drawMenu(*panel);const auto actual=capture();
+                    engine->renderClear(9,17,25,255);if(expectedBase)engine->drawImage(expectedBase,nullptr,&bounds);
+                    if(state&&expectedThumb){int w=0,h=0;engine->getImageSize(expectedThumb,w,h);engine->drawImage(expectedThumb,contact.x-w/2,contact.y-h/2);}
+                    const bool pixels=equal(actual,capture());expect(pixels,values[2]+" viewport="+std::to_string(viewport.x)+" state="+std::to_string(state)+" real drawing matches stretched base/native thumb/frame selection");
+                    if(metrics)metrics<<values[2]<<'\t'<<values[3]<<'\t'<<values[5]<<'\t'<<viewport.x<<','<<viewport.y<<'\t'<<state<<'\t'<<bounds.x<<','<<bounds.y<<','<<bounds.w<<','<<bounds.h<<'\t'<<pixels<<'\n';
+                    if(output&&(state==0||state==2||!pixels))expect(SDL_SavePNG(actual.get(),(artifacts/(values[2]+"-"+std::to_string(view)+"-"+std::to_string(state)+".png")).u8string().c_str()),"save representative/failed actual software frame");
+                    ++frames;
+                };
+                draw(0,center);
+                if(lifecycle)
+                {
+                    releasedPanel=panel;releasedJoystick=joystick;
+                    ++view;
+                    continue;
+                }
+                for(const bool touch:{false,true})
+                {
+                    const EventTouchID id=touch?9287:TOUCH_MOUSEID;
+                    const auto send=[&](AEvent event)
+                    {
+                        if(!touch&&event.eventType!=ET_MOUSEMOTION)engine->pushEvent(AEvent(ET_MOUSEMOTION,TOUCH_MOUSEID,event.eventX,event.eventY,false));
+                        engine->pushEvent(event);GamepadWorldRuntimeTestAccess::dispatchElementEvents(controller);GamepadWorldRuntimeTestAccess::joystickFrame(controller);
+                    };
+                    const auto down=touch?ET_FINGERDOWN:ET_MOUSEDOWN,move=touch?ET_FINGERMOTION:ET_MOUSEMOTION,up=touch?ET_FINGERUP:ET_MOUSEUP;
+                    const auto code=touch?id:MBC_MOUSE_LEFT;
+                    send(AEvent(down,code,center.x,center.y,false));expect(joystick->hasPointerDownInTree(id)&&!joystick->isWalking()&&!joystick->isRunning(),"press reaches real center capture without movement");if(touch)draw(1,center);
+                    send(AEvent(move,id,center.x+15,center.y,false));expect(joystick->isWalking()&&!joystick->isRunning()&&!joystick->getDirectionList().empty()&&joystick->getDirectionList()[0]==6,"real Range rules produce a rightward walk");
+                    send(AEvent(move,id,center.x+50,center.y,false));expect(joystick->isRunning()&&!joystick->getDirectionList().empty()&&joystick->getDirectionList()[0]==6,"real Range rules produce a rightward run");if(touch)draw(2,{center.x+50,center.y});
+                    const Point outside{bounds.x+bounds.w+40,center.y};send(AEvent(move,id,outside.x,outside.y,false));expect(joystick->hasPointerDownInTree(id)&&joystick->isRunning(),"leaving the circle retains existing pointer capture");if(touch)draw(3,outside);
+                    send(AEvent(up,code,outside.x,outside.y,false));expect(!joystick->hasPointerDownInTree(id)&&!joystick->isRunning()&&!joystick->isWalking()&&joystick->getDirectionList().empty(),"release clears movement and capture");
+                    send(AEvent(down,code,center.x,center.y,false));controller.cancelTouchControlInput();expect(joystick->getDirectionList().empty()&&!joystick->hasPointerDownInTree(id),"real host cancel clears contact state");
+                    send(AEvent(down,code,center.x,center.y,false));controller.setTouchControlsVisible(false);controller.setTouchControlsVisible(true);if(controller.skillPanel)controller.skillPanel->visible=false;
+                    expect(joystick->getDirectionList().empty()&&!joystick->hasPointerDownInTree(id),"hide/show never leaves old motion or capture");
+                }
+                ++view;
+            }
+        }
+        if(lifecycle)expect(releasedPanel.expired()&&releasedJoystick.expired(),"destroying the host releases the reconstructed panel and Joystick");
+        ++groups;
+    }
+    expect(lifecycle?(groups==2&&frames==8):(groups==6&&frames==96),
+        lifecycle?"two representative hosts cover creation, four rebuild sizes and release":"six production products cover four same-host logical viewports and four drawing states");
+    std::cout<<"JOYSTICK_AUTHORED suite="<<suite<<" groups="<<groups<<" frames="<<frames<<" result="<<ok<<std::endl;
+    GamepadWorldRuntimeTestAccess::exchangeRenderer(previous);SDL_DestroyRenderer(renderer);GamepadWorldRuntimeTestAccess::logicalSize(oldSize);
+    File::setActiveResourceRoot(oldRoot);File::setAssetsCollectionRoot(oldCollection);File::setSharedApplicationRootForTests("");File::setResourceFallbackRoots({});File::setUiResourceFallbackRoots({});Config::useQingyuUi=oldTheme;
+    engine->setFontName(font);std::filesystem::remove_all(state);if(initializeTtf)TTF_Quit();return ok;
+}
+
+bool runAuthoredSkillsTests(const char* suite)
+{
+    const char* input=std::getenv("JXQY_TEST_SKILLS_AUTHORED_COLLECTION");if(!input)return true;
+    const bool lifecycle=std::string(suite)=="lifecycle";
+    const auto collection=std::filesystem::u8path(input),state=makeUniqueTestDirectory("jxqy-skills-authored");std::filesystem::create_directories(state);
+    const bool initializeTtf=TTF_WasInit()==0;if(!SDL_Init(0)||(initializeTtf&&!TTF_Init()))return false;
+    auto* engine=Engine::getInstance();engine->setFontName((collection/"engine/font/font.ttf").u8string());
+    const auto oldRoot=File::getActiveResourceRoot(),oldCollection=File::getAssetsCollectionRoot();const bool oldTheme=Config::useQingyuUi;const auto oldSize=GamepadWorldRuntimeTestAccess::logicalSize();
+    auto surface=make_shared_surface(SDL_CreateSurface(1280,800,SDL_PIXELFORMAT_ARGB8888));auto* renderer=surface?SDL_CreateSoftwareRenderer(surface.get()):nullptr;
+    if(!renderer)return false;auto* previous=GamepadWorldRuntimeTestAccess::exchangeRenderer(renderer);
+    const char* output=std::getenv("JXQY_TEST_ARTIFACT_DIRECTORY");const auto artifacts=output?std::filesystem::u8path(output)/(std::string("skills-")+suite):std::filesystem::path();
+    std::ofstream metrics;if(output){std::filesystem::create_directories(artifacts);metrics.open(artifacts/"skills-runtime.tsv");}
+    bool ok=true;int groups=0,views=0,frames=0,actions=0;EventTouchID nextContact=6372;
+    const auto pixel=[](const _shared_surface& pixels,int x,int y,Uint8 red,Uint8 green,Uint8 blue)
+    {
+        Uint8 r=0,g=0,b=0,a=0;return pixels&&SDL_ReadSurfacePixel(pixels.get(),x,y,&r,&g,&b,&a)&&r==red&&g==green&&b==blue&&a==255;
+    };
+    const auto expect=[&](bool value,const std::string& message){if(!value)std::cerr<<"FAILED U3-C2: "<<message<<std::endl;ok=value&&ok;return value;};
+    const auto capture=[&](){return make_shared_surface(SDL_RenderReadPixels(renderer,nullptr));};
+    const auto equal=[](const _shared_surface& a,const _shared_surface& b)
+    {
+        if(!a||!b||a->w!=b->w||a->h!=b->h||a->format!=b->format)return false;
+        for(int y=0;y<a->h;++y)if(std::memcmp(static_cast<const char*>(a->pixels)+y*a->pitch,static_cast<const char*>(b->pixels)+y*b->pitch,a->w*SDL_BYTESPERPIXEL(a->format)))return false;
+        return true;
+    };
+    const auto draw=[&](Element& element,const std::string& name)
+    {
+        engine->renderClear(237,239,241,255);GamepadWorldRuntimeTestAccess::drawMenu(element);auto pixels=capture();++frames;
+        if(output)expect(SDL_SavePNG(pixels.get(),(artifacts/(name+".png")).u8string().c_str()),"save actual software frame");return pixels;
+    };
+    std::ifstream matrix(collection/"skills-matrix.tsv",std::ios::binary);std::string row;
+    while(std::getline(matrix,row))
+    {
+        std::istringstream columns(row);std::vector<std::string> values;std::string value;while(std::getline(columns,value,'\t'))values.push_back(value);
+        if(!expect(values.size()==9,"authored matrix has nine fields"))continue;
+        const auto pack=std::filesystem::u8path(values[0]);std::ifstream profile(pack/"game_profile.ini",std::ios::binary);const std::string text((std::istreambuf_iterator<char>(profile)),{});
+        ResourceManifest manifest;manifest.loadFromBuffer(text.data(),static_cast<int>(text.size()));const auto resolved=RuntimeResource::resolveExactResourceSelection(collection,manifest.id);
+        if(!expect(resolved.succeeded(),"resolve production-authored skills package"))continue;const auto& selection=resolved.selection;
+        std::vector<std::string> ui,content;if(selection.preferLocalUi)ui.push_back(selection.activeResourceRoot.u8string());for(const auto& p:selection.orderedUiFallbackRoots)ui.push_back(p.u8string());if(!selection.preferLocalUi)ui.push_back(selection.activeResourceRoot.u8string());for(const auto& p:selection.orderedContentRoots)content.push_back(p.root.u8string());
+        File::setActiveResourceRoot(state.u8string());File::setSharedApplicationRootForTests(state.u8string());File::setAssetsCollectionRoot(collection.u8string());File::setResourceFallbackRoots(content);File::setUiResourceFallbackRoots(ui,true,selection.commonResourceRoot.u8string());
+        Config::useQingyuUi=values[3]=="qingyu";BaseComponent().tryCleanRes();GamepadWorldRuntimeTestAccess::logicalSize({640,480});
+        std::vector<std::array<std::string,3>> references;std::istringstream refs(values[7]);std::string reference;
+        while(std::getline(refs,reference,'|')){std::istringstream parts(reference);std::array<std::string,3> item;for(auto& part:item)std::getline(parts,part,'~');references.push_back(item);}
+        if(!expect(references.size()==13,"matrix contains twelve aggregate controls and the fixed minimap"))continue;
+        std::weak_ptr<SkillsPanel> released;
+        {
+            GamepadWorldFixture fixture;auto& game=fixture.gameManager;game.global.applyResourceManifestFeatures(selection.activeManifest);game.global.loadUiSettings();game.goodsManager.configureLayout();game.magicManager.configureLayout();game.menu->init();game.controller->init();
+            auto& controller=*game.controller;const auto* originalController=&controller;game.setRunning(true);controller.setRunning(true);game.camera->position=game.player->getPosition();
+            std::istringstream rectangleRows(values[8]);int view=0;
+            for(const Point viewport:{Point{640,480},Point{1280,720},Point{960,540},Point{480,800}})
+            {
+                std::string rectangleText;std::getline(rectangleRows,rectangleText,';');if(lifecycle&&view!=0&&view!=3){++view;continue;}
+                controller.cancelTouchControlInput();GamepadWorldRuntimeTestAccess::logicalSize(viewport);GamepadWorldRuntimeTestAccess::resizeControls(game,viewport.x,viewport.y);
+                auto panel=controller.skillPanel;released=panel;
+                if(!expect(&controller==originalController&&panel&&panel->minimapButton,"same controller host reconstructs the real panel and extra minimap through GameManager resize"))continue;
+                controller.setTouchControlsVisible(true);if(controller.joystickPanel)controller.joystickPanel->visible=false;GamepadWorldRuntimeTestAccess::arrangeChildren(controller);controller.synchronizeInputLifecycle();
+                std::replace(rectangleText.begin(),rectangleText.end(),',',' ');std::istringstream numbers(rectangleText);Rect parent{};numbers>>parent.x>>parent.y>>parent.w>>parent.h;
+                expect(panel->rect.x==parent.x&&panel->rect.y==parent.y&&panel->rect.w==parent.w&&panel->rect.h==parent.h,"parent transform matches the authored viewport result");
+                expect(panel->getComponentDefinitions().size()==12,"runtime aggregate still has exactly twelve controls");
+                std::error_code error;expect(std::filesystem::equivalent(std::filesystem::u8path(File::getAssetsName(values[4])),std::filesystem::u8path(values[5]),error)&&!error,"runtime selects the exact saved original or Qingyu entry");
+                expect(std::filesystem::equivalent(std::filesystem::u8path(File::getAssetsName(values[6])),pack/std::filesystem::u8path(values[6]),error)&&!error,"runtime selects the saved local window");
+                std::map<std::string,std::shared_ptr<Button>> buttons;
+                for(const auto& item:references)
+                {
+                    Rect bounds{};numbers>>bounds.x>>bounds.y>>bounds.w>>bounds.h;
+                    std::shared_ptr<Button> button=item[0]=="minimapButton"?panel->minimapButton:panel->getComponentByName<Button>(item[0]);buttons[item[0]]=button;
+                    if(!expect(button!=nullptr,"runtime constructs "+item[0]))continue;
+                    expect(button->rect.x==bounds.x&&button->rect.y==bounds.y&&button->rect.w==bounds.w&&button->rect.h==bounds.h,"saved parent-relative bounds: "+item[0]);
+                    expect(std::filesystem::equivalent(std::filesystem::u8path(File::getAssetsName(item[2])),pack/std::filesystem::u8path(item[2]),error)&&!error,"saved component/fixed original minimap source: "+item[0]);
+                    if(metrics)metrics<<values[2]<<'\t'<<viewport.x<<','<<viewport.y<<'\t'<<item[0]<<'\t'<<item[2]<<'\t'<<bounds.x<<','<<bounds.y<<','<<bounds.w<<','<<bounds.h<<'\n';
+                }
+                for(int i=0;i<5;++i)expect(game.menu->bottomMenu&&panel->skillBtn[i]&&panel->skillBtn[i]->drawItem==game.menu->bottomMenu->magicItem[i],"five drawItem bindings survive the full production resize path");
+                if(lifecycle){draw(*panel,values[2]+"-lifecycle-"+std::to_string(view));++views;++view;continue;}
+                for(int i=0;i<5;++i)if(panel->skillBtn[i]->drawItem){panel->skillBtn[i]->drawItem->impImage=nullptr;panel->skillBtn[i]->drawItem->cooldownFraction=0;panel->skillBtn[i]->drawItem->setStr("");}
+                const auto key=values[2]+"-"+std::to_string(view);
+                for(const auto& role:{std::string("attackBtn"),std::string("sitBtn"),std::string("skillBtn1"),std::string("minimapButton")})
+                {
+                    auto button=buttons.at(role);const auto actual=draw(*button,key+"-"+role);
+                    std::string file;for(const auto& item:references)if(item[0]==role)file=item[2];std::unique_ptr<char[]> data;File::readFile(file,data);INIReader ini(data);
+                    auto image=ini.Get("Init","Image","");if(image.empty())image=ini.Get("Init","Bitmap","");auto package=IMP::createIMPImage(image);
+                    _shared_image background;for(int index:ini.GetBoolean("Init","Animate",false)?std::initializer_list<int>{0}:std::initializer_list<int>{int(ini.GetInteger("Init","Up",0)),convert::lowerCase(ini.Get("Init","Kind",""))=="trackbtn"?int(ini.GetInteger("Init","Track",1)):-1,int(ini.GetInteger("Init","Down",1))})if(index>=0){background=IMP::loadImage(package,index);if(background)break;}
+                    engine->renderClear(237,239,241,255);if(background){if(button->stretch)engine->drawImage(background,nullptr,&button->rect);else engine->drawImage(background,button->rect.x,button->rect.y);}
+                    const auto icon=ini.Get("Init","Icon","");auto iconPath=ini.Get("Init","IconImage","");
+                    if(iconPath.empty()&&!icon.empty()){auto name=convert::lowerCase(icon);if(name=="minimap")name="map";iconPath=icon.find_first_of("/\\.")!=std::string::npos?icon:"image/ui/mobile/icon_"+name+".png";}
+                    auto iconImage=IMP::loadImage(IMP::createIMPImage(iconPath),0);
+                    if(iconImage)engine->drawImage(iconImage,nullptr,&button->rect);
+                    else
+                    {
+                        const auto label=ini.Get("Init","Text","");auto textImage=engine->createText(label,int(std::round(ini.GetInteger("Init","Range",50)*.8)),0xFF000000);
+                        if(textImage){int w=0,h=0;engine->getImageSize(textImage,w,h);engine->drawImage(textImage,button->rect.x+int(std::round((button->rect.w-w)/2-w*.05)),button->rect.y+(button->rect.h-h)/2);}
+                    }
+                    expect(equal(actual,capture()),"real background, icon priority/bad-icon text fallback and empty values: "+role);
+                }
+                auto slot=panel->skillBtn[0]->drawItem;const auto empty=draw(*panel->skillBtn[0],key+"-empty-slot");
+                if(slot)
+                {
+                    slot->impImage=IMP::createIMPImage(values[2]=="non-square"?"asf/ui/c2/icon.png":"image/ui/mobile/icon_skill1.png");
+                    const auto filled=draw(*panel->skillBtn[0],key+"-filled-slot");expect(!equal(empty,filled),"a real bound Item image covers configured icon/text");
+                    auto& magic=game.magicManager.magicList[game.magicManager.bottomIndex(0)];magic.iniFile="C2_SOFTWARE_FIXTURE.ini";magic.magic=std::make_shared<Magic>();magic.level=1;magic.magic->coldMilliSeconds=1000;magic.remainColdMilliseconds=600;
+                    GamepadWorldRuntimeTestAccess::updateComponent(*panel);const auto cold=draw(*panel->skillBtn[0],key+"-cooldown");
+                    expect(std::abs(slot->cooldownFraction-.6f)<.001f&&!equal(filled,cold),"real SkillsPanel update applies MagicManager cooldown to the bound Item and drawing");
+                    magic.remainColdMilliseconds=0;GamepadWorldRuntimeTestAccess::updateComponent(*panel);
+                }
+                GamepadWorldRuntimeTestAccess::fastSample(controller,0,true,"T",false);GamepadWorldRuntimeTestAccess::fastSample(controller,1,true,"T",true);
+                expect(panel->fastBtn[0]->getTextColor()==0xFF000000&&panel->fastBtn[1]->getTextColor()==0xFFFF0000&&panel->fastBtn[0]->getFontSize()==26,"runtime fast text colour overrides saved static colour without overriding edited font");
+                draw(*panel->fastBtn[0],key+"-fast-normal");draw(*panel->fastBtn[1],key+"-fast-hostile");
+                for(int i=0;i<4;++i)GamepadWorldRuntimeTestAccess::fastSample(controller,i,false,"",false);
+                for(int inputMode:{0,1,2})
+                {
+                    const bool touch=inputMode!=0;
+                    const std::string inputName=inputMode==0?"mouse":inputMode==1?"touch-reused":"touch-distinct";
+                    EventTouchID pointer=TOUCH_MOUSEID,code=MBC_MOUSE_LEFT;const auto down=touch?ET_FINGERDOWN:ET_MOUSEDOWN,up=touch?ET_FINGERUP:ET_MOUSEUP,move=touch?ET_FINGERMOTION:ET_MOUSEMOTION;
+                    const auto newContact=[&](){pointer=touch?(inputMode==1?6372:++nextContact):TOUCH_MOUSEID;code=touch?pointer:MBC_MOUSE_LEFT;};
+                    const auto send=[&](AEvent event)
+                    {
+                        if(!touch&&event.eventType!=ET_MOUSEMOTION)engine->pushEvent(AEvent(ET_MOUSEMOTION,TOUCH_MOUSEID,event.eventX,event.eventY,false));
+                        if((event.eventType==ET_FINGERDOWN||event.eventType==ET_FINGERUP)&&event.eventX>=0&&event.eventY>=0)
+                            engine->pushEvent(AEvent(ET_FINGERMOTION,event.eventData,event.eventX,event.eventY,false));
+                        engine->pushEvent(event);GamepadWorldRuntimeTestAccess::dispatchElementEvents(controller);GamepadWorldRuntimeTestAccess::joystickFrame(controller);
+                    };
+                    const auto center=[](const std::shared_ptr<Button>& button){return Point{button->rect.x+button->rect.w/2,button->rect.y+button->rect.h/2};};
+                    for(const auto& item:std::vector<std::pair<std::string,int>>{{"attackBtn",SKILL_PANEL_ATTACK},{"sitBtn",SKILL_PANEL_SIT}})
+                    {
+                        newContact();auto button=buttons.at(item.first);const auto p=center(button);game.player->nextAction=nullptr;send(AEvent(down,code,p.x,p.y,false));
+                        if(values[2]=="non-square"&&item.first=="attackBtn")expect(pixel(draw(*button,key+"-pressed-"+inputName),button->rect.x+3,button->rect.y+3,240,190,10),"saved Down chooses the distinguishable pressed frame without stretching");
+                        send(AEvent(up,code,p.x,p.y,false));expect(panel->getClickIndex()==item.second,"real pointer callback maps "+item.first);++actions;
+                        if(values[2]=="non-square"&&item.first=="attackBtn")expect(pixel(draw(*button,key+"-release-"+inputName),button->rect.x+3,button->rect.y+3,touch?150:20,touch?50:90,touch?20:220),"mouse release retains Track hover; finger release returns to the saved Up frame");
+                        if(item.first=="attackBtn")expect(game.player->nextAction&&game.player->nextAction->action==acAttack,"attack input reaches the existing world action queue");
+                        game.player->nextAction=nullptr;
+                    }
+                    for(const auto& item:std::vector<std::pair<std::string,int>>{{"skillBtn1",0},{"rightJumpBtn",SKILL_PANEL_JUMP}})
+                    {
+                        newContact();game.player->nowAction=acStand;game.player->nextAction=nullptr;const auto p=center(buttons.at(item.first));send(AEvent(down,code,p.x,p.y,false));send(AEvent(move,pointer,p.x-90,p.y-90,false));
+                        expect(GamepadWorldRuntimeTestAccess::ownsDrag(buttons.at(item.first),pointer),"real drag ownership retains the concrete pointer outside the round button");
+                        if(item.first=="skillBtn1")
+                        {
+                            const auto direction=draw(*panel,key+"-direction-"+inputName);
+                            if(values[2]=="non-square")
+                            {
+                                bool green=false;for(int y=0;y<direction->h&&!green;++y)for(int x=0;x<direction->w&&!green;++x)green=pixel(direction,x,y,30,230,80);
+                                expect(green,"real SkillsPanel drag drawing uses the window Indicate saved by the editor");
+                            }
+                        }
+                        send(AEvent(up,code,p.x-90,p.y-90,false));expect(panel->getClickIndex()==item.second,"real drag-end callback maps "+item.first);
+                        expect(game.player->nextAction&&game.player->nextAction->action==(item.second==0?acMagic:acJump),"drag input reaches the unchanged skill/jump world action");++actions;game.player->nextAction=nullptr;
+                        expect(!buttons.at(item.first)->isDragging()&&!panel->hasPointerDownInTree(pointer),"release clears the completed drag and pressed contact");
+                    }
+                    auto target=fixture.addObject(PlayerPosition+Point{2,0},"C2_TARGET");NextAction binding;binding.destGE=target;binding.destKind=ndObj;game.fastSelectingList={binding};GamepadWorldRuntimeTestAccess::fastSample(controller,0,true,"T",false);
+                    newContact();const auto fast=center(panel->fastBtn[0]);auto hit=controller.findPointerHitTargetInTree(fast.x,fast.y);send(AEvent(down,code,fast.x,fast.y,false));const int fastDown=panel->getClickIndex();send(AEvent(up,code,fast.x,fast.y,false));
+                    if(panel->getClickIndex()!=SKILL_PANEL_FAST_SELECT)std::cerr<<"C2_FAST product="<<values[2]<<" view="<<view<<" touch="<<touch<<" x="<<fast.x<<" y="<<fast.y<<" hit="<<(hit?hit->name:"none")<<" down="<<fastDown<<" up="<<panel->getClickIndex()<<" visible="<<panel->fastBtn[0]->visible<<" list="<<game.fastSelectingList.size()<<std::endl;
+                    expect(panel->getClickIndex()==SKILL_PANEL_FAST_SELECT,"real fast-target input retains its fixed callback mapping");
+                    expect(game.player->nextAction&&game.player->nextAction->destGE.lock()==target,"fast-target click submits the object captured by its real pointer-down binding");++actions;game.player->nextAction=nullptr;
+                    for(int i=0;i<4;++i)GamepadWorldRuntimeTestAccess::fastSample(controller,i,false,"",false);
+                    newContact();const auto mini=center(panel->minimapButton);const auto unchecked=draw(*panel->minimapButton,key+"-minimap-off-"+inputName);
+                    send(AEvent(down,code,mini.x,mini.y,false));expect(panel->getClickIndex()==SKILL_PANEL_MINIMAP,"minimap pointer-down uses its fixed callback mapping");send(AEvent(up,code,mini.x,mini.y,false));
+                    expect(panel->minimapButton->checked&&game.menu->mapThumbnailMenu->visible,"real extra minimap input opens the existing map and synchronizes checked state after menu-open clears input results");
+                    expect(!equal(unchecked,draw(*panel->minimapButton,key+"-minimap-on-"+inputName)),"actual checked marker changes the rendered minimap button");++actions;
+                    game.menu->setMapThumbnailVisible(false);GamepadWorldRuntimeTestAccess::updateComponent(controller);
+                    expect(!panel->minimapButton->checked,"real controller update synchronizes checked state after the existing map-close path");
+                    newContact();const auto p=center(panel->skillBtn[0]);send(AEvent(down,code,p.x,p.y,false));controller.cancelTouchControlInput();expect(!panel->hasPointerDownInTree(pointer),"cancel clears all skill control pointer state");
+                    newContact();send(AEvent(down,code,p.x,p.y,false));controller.setTouchControlsVisible(false);controller.setTouchControlsVisible(true);if(controller.joystickPanel)controller.joystickPanel->visible=false;expect(!panel->hasPointerDownInTree(pointer),"hide/show clears capture and drag state");
+                    auto button=panel->attackBtn;expect(button->findPointerHitTargetInTree(button->rect.x+1,button->rect.y+1)==nullptr,"rectangle corner outside the independent Range is not a round hit");
+                    newContact();game.global.data.canInput=false;game.player->nextAction=nullptr;const auto blocked=center(button);send(AEvent(down,code,blocked.x,blocked.y,false));send(AEvent(up,code,blocked.x,blocked.y,false));expect(!game.player->nextAction,"disabled story input cannot submit a stale world action");game.global.data.canInput=true;
+                    std::cout<<"SKILLS_INPUT product="<<values[2]<<" view="<<view<<" mode="<<inputName<<" lastPointer="<<pointer<<" actions=6"<<std::endl;
+                }
+                ++views;++view;
+            }
+        }
+        if(lifecycle)expect(released.expired(),"destroying the game releases the reconstructed SkillsPanel");++groups;
+    }
+    expect(groups==2&&views==(lifecycle?4:8),"both saved products complete their distinct world/lifecycle view coverage");
+    if(!lifecycle)expect(actions==144,"mouse, reused touch ID and distinct touch IDs complete all authored action cases");
+    std::cout<<"SKILLS_AUTHORED suite="<<suite<<" groups="<<groups<<" views="<<views<<" frames="<<frames<<" actions="<<actions<<" result="<<ok<<std::endl;
+    BaseComponent().tryCleanRes();engine->setFontName((collection/"engine/font/font.ttf").u8string());
+    GamepadWorldRuntimeTestAccess::exchangeRenderer(previous);SDL_DestroyRenderer(renderer);GamepadWorldRuntimeTestAccess::logicalSize(oldSize);
+    File::setActiveResourceRoot(oldRoot);File::setAssetsCollectionRoot(oldCollection);File::setSharedApplicationRootForTests("");File::setResourceFallbackRoots({});File::setUiResourceFallbackRoots({});Config::useQingyuUi=oldTheme;if(initializeTtf)TTF_Quit();return ok;
+}
+
 bool runGamepadWorldRuntimeTests()
 {
-	bool ok = check(SDL_WasInit(SDL_INIT_VIDEO) == 0,
-		"gamepad world runtime tests started with SDL video initialized");
+	if(std::getenv("JXQY_SKILLS_TEST_ONLY"))return runAuthoredSkillsTests("directed");
+	if(std::getenv("JXQY_JOYSTICK_TEST_ONLY"))return runAuthoredJoystickTests("directed");
+	bool ok = runAuthoredSkillsTests("world");
+	ok = runAuthoredJoystickTests("world") && ok;
+	ok = check(SDL_WasInit(SDL_INIT_VIDEO) == 0,
+		"gamepad world runtime tests started with SDL video initialized") && ok;
 	try
 	{
 		ok = runProductionInputDispatchTests() && ok;
+		ok = testTransientWorldControllerHint() && ok;
 		ok = runProductionTargetPromptAndInvalidationTests() && ok;
 		ok = runWorldInputContextTransitionTests() && ok;
 	}
@@ -4764,16 +5888,21 @@ bool runGamepadWorldRuntimeTests()
 	}
 	ok = runWorldInputGateTests() && ok;
 	ok = runMovementAndAttackTests() && ok;
+	ok = runTouchMovePreferenceTests() && ok;
+	ok = runMapMovementThewBudgetTests() && ok;
+	ok = runIndependentRunThewCheatTests() && ok;
 	ok = runControlledHeldKeyboardMovementTests() && ok;
 	ok = runSkillAndJumpTests() && ok;
 	ok = runQueuedSkillStepCompletionTests() && ok;
 	ok = runLegacyWorldInputCompatibilityTests() && ok;
 	ok = runQuickItemAndSitTests() && ok;
+	ok = runQueuedSitStepCompletionTests() && ok;
 	ok = runFriendlySupportInputTests() && ok;
 	ok = runGP03PhysicalLinkTests() && ok;
 	// ResourceManager has no reset API. Keep the production resource-backed
 	// shortcut fixture last so its active roots cannot affect headless peers.
 	ok = runWorldMenuShortcutPhysicalLinkTests() && ok;
+	ok = runAuthoredMapThumbnailTests("world") && ok;
 	ok = check(SDL_WasInit(SDL_INIT_VIDEO) == 0,
 		"gamepad world runtime tests left SDL video initialized") && ok;
 	if (ok)
@@ -4781,4 +5910,152 @@ bool runGamepadWorldRuntimeTests()
 		std::cout << "gamepad world runtime tests passed\n";
 	}
 	return ok;
+}
+bool runAuthoredDiceLayoutTests()
+{
+    const auto state = makeUniqueTestDirectory("jxqy-dice-layout");
+    std::filesystem::create_directories(state);
+    const auto assets = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path()/"assets";
+    const auto common = state/"common";
+    std::filesystem::create_directories(common/"ini/ui/dicegame");
+    std::filesystem::copy_file(assets/"common/ini/ui/dicegame/window.ini",common/"ini/ui/dicegame/window.ini");
+    std::filesystem::create_directories(common/"asf/ui");
+    std::filesystem::copy(assets/"common/asf/ui/dicegame",common/"asf/ui/dicegame",std::filesystem::copy_options::recursive);
+    const bool initializeTtf = TTF_WasInit()==0;
+    if (!SDL_Init(0) || (initializeTtf && !TTF_Init())) return false;
+    auto* engine = Engine::getInstance();
+    const auto oldFont = GamepadWorldRuntimeTestAccess::fontName();
+    engine->setFontName((assets/"engine/font/font.ttf").u8string());
+    const auto oldRoot=File::getActiveResourceRoot(),oldCollection=File::getAssetsCollectionRoot();
+    const auto oldSize=GamepadWorldRuntimeTestAccess::logicalSize();
+    auto surface=make_shared_surface(SDL_CreateSurface(1280,800,SDL_PIXELFORMAT_ARGB8888));
+    auto* renderer=surface?SDL_CreateSoftwareRenderer(surface.get()):nullptr;
+    if(!renderer)return false;
+    auto* previous=GamepadWorldRuntimeTestAccess::exchangeRenderer(renderer);
+    bool ok=true; int frames=0;
+    const auto expect=[&](bool condition,const std::string& message)
+    { if(!condition)std::cerr<<"FAILED authored dice: "<<message<<'\n';ok=condition&&ok; };
+    const auto signature=[&](Point size)
+    {
+        SDL_Rect crop{0,0,size.x,size.y};auto pixels=make_shared_surface(SDL_RenderReadPixels(renderer,&crop));
+        std::vector<unsigned char> result;
+        if(pixels) for(int y=0;y<pixels->h;++y)
+        {
+            const auto* row=static_cast<const unsigned char*>(pixels->pixels)+y*pixels->pitch;
+            result.insert(result.end(),row,row+pixels->w*4);
+        }
+        expect(!result.empty(),"actual software renderer returned pixels");return result;
+    };
+    File::setActiveResourceRoot(state.u8string());File::setSharedApplicationRootForTests(state.u8string());
+    File::setAssetsCollectionRoot(state.u8string());File::setResourceFallbackRoots({});
+    File::setUiResourceFallbackRoots({},true,common.u8string());
+    std::map<std::string,std::vector<unsigned char>> defaults;
+    const auto capture=[&](GambleMenu& menu,Point size,const std::string& name)
+    {
+        GamepadWorldRuntimeTestAccess::logicalSize(size);SDL_SetRenderDrawColor(renderer,0,0,0,255);SDL_RenderClear(renderer);
+        menu.drawDiceGame();++frames;
+        if(const auto* directory=std::getenv("JXQY_DICE_LAYOUT_IMAGES"))
+        {
+            std::filesystem::create_directories(std::filesystem::u8path(directory));SDL_Rect crop{0,0,size.x,size.y};
+            auto pixels=make_shared_surface(SDL_RenderReadPixels(renderer,&crop));
+            expect(pixels&&IMG_SavePNG(pixels.get(),(std::filesystem::u8path(directory)/(name+".png")).u8string().c_str()),"representative PNG written");
+        }
+        return signature(size);
+    };
+    {
+        GambleMenu menu;menu.resetForDiceGame("Dealer");expect(menu.diceResourceLoaded,"original isolated manifest and 17 images load");
+        menu.dicePlayerTalk="Dice layout default player";menu.diceNpcTalk="Dice layout default dealer";
+        for(Point size: {Point{640,480},Point{1280,720},Point{800,600},Point{460,260}})
+        {
+            const auto key=std::to_string(size.x);defaults[key]=capture(menu,size,"default-"+key);
+            std::filesystem::create_directories(state/"ini/ui/dicegame");
+            {
+                std::ifstream source(common/DiceGameLayout::File,std::ios::binary);
+                std::ofstream output(state/DiceGameLayout::File,std::ios::binary);
+                output<<source.rdbuf()<<"\n[Bet]\nLeft=\nTop=not-an-integer\n";
+            }
+            {
+                GambleMenu empty;empty.resetForDiceGame("Dealer");
+                empty.dicePlayerTalk=menu.dicePlayerTalk;empty.diceNpcTalk=menu.diceNpcTalk;
+                const auto pixels=capture(empty,size,"default-empty-invalid-"+key);
+                expect(defaults[key]==pixels,"real manifest empty / invalid optional positions preserve original composed pixels");
+            }
+            std::filesystem::remove(state/DiceGameLayout::File);
+            const auto expected=menu.scaleDiceRect({351,263,82,28});const auto actual=menu.diceAddMoneyButton->rect;
+            expect(actual.x==expected.x&&actual.y==expected.y&&actual.w==expected.w&&actual.h==expected.h,"ordinary Dice legacy button geometry");
+            menu.miniGameRules=true;menu.updateDiceLayout();
+            expect(menu.diceCloseButton->rect.w>=44&&menu.diceCloseButton->rect.h>=44,"miniGameRules retains minimum hit area");
+            menu.miniGameRules=false;
+        }
+    }
+    for(const auto* variable: {"JXQY_DICE_AUTHORED_PACK","JXQY_DICE_VISIBLE_PACK"})
+    {
+        std::filesystem::path pack;
+#ifdef _WIN32
+        // The narrow CRT environment is ANSI; a real pack directory may be Chinese.
+        const std::wstring variableName(variable,variable+std::strlen(variable));
+        const auto* value=_wgetenv(variableName.c_str());if(!value)continue;
+        pack=std::filesystem::path(value);
+#else
+        const auto* value=std::getenv(variable);if(!value)continue;
+        pack=std::filesystem::u8path(value);
+#endif
+        const auto collection=pack.parent_path();
+        std::ifstream profile(pack/"game_profile.ini",std::ios::binary);const std::string text((std::istreambuf_iterator<char>(profile)),{});
+        ResourceManifest manifest;manifest.loadFromBuffer(text.data(),static_cast<int>(text.size()));
+        const auto result=RuntimeResource::resolveExactResourceSelection(collection,manifest.id);
+        if(!result.succeeded()){expect(false,"authored package resolves exact runtime catalog entry");continue;}
+        const auto& selection=result.selection;std::vector<std::string> ui,content;
+        if(selection.preferLocalUi)ui.push_back(selection.activeResourceRoot.u8string());
+        for(const auto& root:selection.orderedUiFallbackRoots)ui.push_back(root.u8string());
+        if(!selection.preferLocalUi)ui.push_back(selection.activeResourceRoot.u8string());
+        for(const auto& root:selection.orderedContentRoots)content.push_back(root.root.u8string());
+        File::setAssetsCollectionRoot(collection.u8string());File::setResourceFallbackRoots(content);
+        File::setUiResourceFallbackRoots(ui,true,selection.commonResourceRoot.u8string());
+        expect(std::filesystem::equivalent(std::filesystem::u8path(File::getAssetsName(DiceGameLayout::File)),pack/DiceGameLayout::File),"runtime chooses exact editor-authored physical manifest");
+        for(bool themed: {false,true})for(bool mini: {false,true})
+        {
+            const bool previousTheme=Config::useQingyuUi;Config::useQingyuUi=themed;
+            auto menu=std::make_shared<GambleMenu>();menu->resetForDiceGame("Dealer");menu->miniGameRules=mini;
+            expect(menu->diceResourceLoaded,"authored 17-image manifest loads in both themes and shared rules");
+            if(!menu->diceResourceLoaded){Config::useQingyuUi=previousTheme;continue;}
+            menu->visible=true;menu->setRunning(true);menu->diceState.reset(10000,5000);
+            for(Point size: {Point{640,480},Point{1280,720},Point{800,600}})
+            {
+                const auto name=std::string(variable)+"-"+(themed?"qingyu":"original")+(mini?"-mini":"-dice")+"-"+std::to_string(size.x);
+                auto pixels=capture(*menu,size,name);
+                expect(pixels!=defaults[std::to_string(size.x)],"authored configuration changes actual composed output");
+                std::unique_ptr<char[]> authoredBytes;File::readFile(DiceGameLayout::File,authoredBytes);INIReader authored(authoredBytes);
+                const auto expected=menu->scaleDiceRect({static_cast<int>(authored.GetInteger("Bet","Left",351)),
+                    static_cast<int>(authored.GetInteger("Bet","Top",mini?247:263)),82,mini?44:28});const auto button=menu->diceAddMoneyButton;
+                expect(button->rect.x==expected.x&&button->rect.y==expected.y,"draw and pointer control use authored final rectangle");
+                menu->configureControllerFocus();
+                const auto focused=menu->controllerFocusManager.getFocusedElement();
+                expect(!focused,"Dice retains fixed semantic actions and does not invent a directional focus grid");
+                const int stake=menu->diceState.stake(),x=button->rect.x+button->rect.w/2,y=button->rect.y+button->rect.h/2;
+                HeadlessPhysicalInputTest::ScopedRunningOwner owner(menu);menu->reArrangeChildren();
+                AEvent queued;while(engine->getEvent(queued)>0){}
+                engine->pushEvent(AEvent(ET_MOUSEDOWN,MBC_MOUSE_LEFT,x,y,false));engine->pushEvent(AEvent(ET_MOUSEUP,MBC_MOUSE_LEFT,x,y,false));
+                GamepadWorldRuntimeTestAccess::dispatchElementEvents(*menu);menu->onEvent();
+                expect(menu->diceState.stake()==stake+menu->diceState.betStep(),"software pointer down/up on moved button places exactly one wager");
+                const int afterPointer=menu->diceState.stake();
+                expect(menu->handleDiceUIAction(UIAction::PageNext)&&menu->diceState.stake()==afterPointer+menu->diceState.betStep(),"existing controller semantic bet action remains unchanged after layout edit");
+            }
+            std::weak_ptr<GambleMenu> released=menu;menu.reset();expect(released.expired(),"authored menu destroys cleanly");Config::useQingyuUi=previousTheme;
+        }
+    }
+    File::setActiveResourceRoot(state.u8string());File::setResourceFallbackRoots({});File::setUiResourceFallbackRoots({},true,common.u8string());
+    std::filesystem::create_directories(state/"ini/ui/dicegame");
+    {
+        std::ifstream original(common/"ini/ui/dicegame/window.ini",std::ios::binary);std::string text((std::istreambuf_iterator<char>(original)),{});
+        const auto position=text.find("Frame=");const auto end=text.find('\n',position);text.replace(position,end-position,"Frame=image/ui/missing-dice.png");
+        std::ofstream output(state/DiceGameLayout::File,std::ios::binary);output<<text;
+    }
+    {GambleMenu menu;menu.resetForDiceGame("Dealer");expect(!menu.diceResourceLoaded&&menu.rollButton,"required-image failure retains existing fallback control chain");}
+    BaseComponent().tryCleanRes();GamepadWorldRuntimeTestAccess::exchangeRenderer(previous);SDL_DestroyRenderer(renderer);
+    GamepadWorldRuntimeTestAccess::logicalSize(oldSize);engine->setFontName(oldFont);
+    File::setActiveResourceRoot(oldRoot);File::setAssetsCollectionRoot(oldCollection);File::setSharedApplicationRootForTests("");
+    File::setResourceFallbackRoots({});File::setUiResourceFallbackRoots({});
+    if(initializeTtf)TTF_Quit();std::filesystem::remove_all(state);
+    std::cout<<"AuthoredDice softwareFrames="<<frames<<" passed="<<ok<<std::endl;return ok;
 }

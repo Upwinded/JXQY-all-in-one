@@ -272,7 +272,23 @@ void MenuEditorWindow::updateConversationPreview(QList<PreviewComponent>& compon
         input.measureText=[this](const std::string& text,int pixels)
         { QFont font=previewCanvas->font();font.setPixelSize(pixels);QFontMetrics metrics(font);return std::pair<int,int>{metrics.horizontalAdvance(QString::fromStdString(text)),metrics.height()}; };
         input.message=tr("请选择下一步（临时示例）").toStdString();
-        input.anchorPanelToPreferredTop=input.compactDialogAlignedTwoChoice=state==1&&pageResources.manifest.uiProfile=="YYCS";
+        const bool qingyu = effectiveQingyuTheme();
+        const bool moonShadow = pageResources.manifest.uiProfile == "YYCS";
+        const bool newSword = pageResources.manifest.uiProfile == "XJXQY" && !qingyu;
+        input.compactDialogAlignedTwoChoice = state == 1 && (moonShadow || newSword);
+        input.fitTextInCompactRows = state == 1 && newSword;
+        if (input.compactDialogAlignedTwoChoice && !qingyu)
+        {
+            const int align = alignment(window.align);
+            if (align == alBottomCenter || align == alBottom || align == alLBCorner || align == alRBCorner)
+            {
+                input.panelAnchor = ChooseMenuPanelAnchor::PreferredBottom;
+            }
+            else if (moonShadow)
+            {
+                input.panelAnchor = ChooseMenuPanelAnchor::PreferredTop;
+            }
+        }
         const bool longItems=state==3||state==4;
         const auto customItems = choicePreviewText ? choicePreviewText->toPlainText().split('\n', Qt::SkipEmptyParts) : QStringList();
         const int count = customItems.isEmpty() ? (longItems ? 31 : state == 1 ? 2 : 5) : qMin(200, static_cast<int>(customItems.size()));

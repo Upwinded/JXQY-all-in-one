@@ -218,6 +218,26 @@ bool runMapV3RuntimeTests()
 
 	bool ok = true;
 	{
+		constexpr int tileLength = MapV3ContractFixture::TileLength;
+		const auto tileStart = buffer.size() - tileLength;
+		auto padded = buffer;
+		padded.insert(padded.begin() + tileStart, 2 * tileLength, 0);
+		padded.resize(padded.size() + 2 * tileLength, 0);
+		MapV3ContractFixture::writeInt32(padded, 64, 5 * tileLength);
+		MapV3ContractFixture::writeInt32(padded, 68, 5);
+		padded[tileStart + 6] = 0x80;
+		padded[tileStart + tileLength + 6] = 0x80;
+		padded[tileStart + tileLength + 7] = 1;
+		padded[tileStart + 3 * tileLength + 6] = 0xA0;
+		padded[tileStart + 4 * tileLength + 6] = 0x40;
+		auto paddedInput = copyToInput(padded);
+		Map map;
+		ok = check(map.load(paddedInput, static_cast<int>(padded.size())) && map.data &&
+			map.data->leftEmptyColumns == 1 && map.data->rightEmptyColumns == 1 &&
+			map.data->head.width == 5 && map.canFly({ 4, 0 }),
+			"camera padding excludes blank columns while keeping traps, jumpable terrain and map flags") && ok;
+	}
+	{
 		Map map;
 		ok = check(map.load(input, static_cast<int>(buffer.size())),
 			"runtime loads a complete MAP File Ver3.0 buffer") && ok;
@@ -454,8 +474,8 @@ bool runMapV3RuntimeTests()
 		}
 		map.createDataMap();
 		ok = check(
-			map.dataMap.tile.size() == 1 &&
-			map.dataMap.tile.front().size() == 1,
+			map.spatialIndex.height() == 1 &&
+			map.spatialIndex.width() == 1,
 			"owner commit consumes the worker-prepared DataMap grid") &&
 			ok;
 	}

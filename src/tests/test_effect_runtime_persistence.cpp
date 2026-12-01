@@ -1,3 +1,4 @@
+#include "SceneFixtureMembers.h"
 #include "../File/File.h"
 #include "../File/INIReader.h"
 #include "../Game/Data/Effect.h"
@@ -23,6 +24,8 @@
 class EffectTestAccess
 {
 public:
+	static MagicFlightClock& flightClock(Effect& effect) { return effect.flightClock; }
+	static double& waitFrames(Effect& effect) { return effect.waitFramesRemaining; }
 	static void updateFlyMagic(Effect& effect, UTime frameTime)
 	{
 		effect.updateFlyMagic(frameTime);
@@ -110,6 +113,56 @@ bool writeTextFile(const std::filesystem::path& path, const std::string& content
 	}
 	output << content;
 	return true;
+}
+
+bool runMagicTimingPersistenceTest(GameManager& gameManager)
+{
+	bool ok = true;
+	for (const auto mode : { MagicTimingMode::LogicFrames, MagicTimingMode::NativeAnimationFrames,
+		MagicTimingMode::CSharpAnimationFrames })
+	{
+		gameManager.global.magicTimingMode = mode;
+		auto magic = std::make_shared<Magic>();
+		magic->initFromIni("heart.ini");
+		Effect source;
+		source.level = 1;
+		source.initFromMagic(magic);
+		source.beginFly();
+		auto& clock = EffectTestAccess::flightClock(source);
+		clock.advance(37, 0.064, 25);
+		EffectTestAccess::waitFrames(source) = 3.75;
+		INIReader saved;
+		source.saveToIni(&saved, "Effect");
+		Effect restored;
+		restored.initFromIni(&saved, "Effect");
+		const auto& loaded = EffectTestAccess::flightClock(restored);
+		ok = check(loaded.mode == mode && std::abs(loaded.framesRemaining - clock.framesRemaining) < 0.00001
+			&& std::abs(loaded.animationElapsedMilliseconds - clock.animationElapsedMilliseconds) < 0.00001
+			&& std::abs(loaded.logicalFrameRemainder - clock.logicalFrameRemainder) < 0.00001
+			&& loaded.animationFrame == clock.animationFrame && EffectTestAccess::waitFrames(restored) == 3.75,
+			"new saves preserve magic frame budget, timer remainder, visual frame and delayed-emission remainder") && ok;
+		const auto expected = clock.advance(19, 0.096, 25);
+		const auto actual = EffectTestAccess::flightClock(restored).advance(19, 0.096, 25);
+		ok = check(std::abs(actual.movementFrames - expected.movementFrames) < 0.00001
+			&& actual.expired == expected.expired,
+			"a resumed spell follows the same next update after a speed change") && ok;
+
+		saved.Remove("Effect", "MagicTimingMode");
+		saved.SetTime("Effect", "LifeTime", 800);
+		saved.SetTime("Effect", "BeginTime", 137);
+		Effect legacy;
+		legacy.initFromIni(&saved, "Effect");
+		ok = check(EffectTestAccess::flightClock(legacy).mode == MagicTimingMode::FixedMilliseconds
+			&& legacy.lifeTime == 800 && legacy.getTime() - legacy.beginTime == 137,
+			"old in-flight saves retain elapsed and remaining milliseconds despite the new resource rule") && ok;
+		saved.Set("Effect", "MagicTimingMode", "NativeAnimationFrames");
+		saved.SetReal("Effect", "MagicLogicalFrameRemainder", -5.0);
+		legacy.initFromIni(&saved, "Effect");
+		ok = check(EffectTestAccess::flightClock(legacy).mode == MagicTimingMode::FixedMilliseconds,
+			"invalid optional timing state falls back to the stored millisecond lifetime") && ok;
+	}
+	gameManager.global.magicTimingMode = MagicTimingMode::FixedMilliseconds;
+	return ok;
 }
 
 bool runThrowHeightSafetyTest()
@@ -915,7 +968,7 @@ bool runPlayerChangeCorruptTargetRollbackTest(
 bool runDetachedCasterLifetimeTest(GameManager& gameManager)
 {
 	gameManager.effectManager->freeResource();
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	auto parentMagic = std::make_shared<Magic>();
 	parentMagic->initFromIni("detached_parent.ini");
 	if (!check(parentMagic->loadSucceeded
@@ -932,7 +985,7 @@ bool runDetachedCasterLifetimeTest(GameManager& gameManager)
 	caster->attack = 77;
 	caster->evade = 23;
 	caster->setPosition({ 8, 9 }, false);
-	gameManager.npcManager->npcList = { caster };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { caster });
 
 	auto parentEffect = std::make_shared<Effect>();
 	parentEffect->level = 1;
@@ -993,7 +1046,7 @@ bool runDetachedCasterLifetimeTest(GameManager& gameManager)
 bool runDetachedCasterPersistenceTest(GameManager& gameManager)
 {
 	gameManager.effectManager->freeResource();
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	auto parentMagic = std::make_shared<Magic>();
 	parentMagic->initFromIni("detached_parent.ini");
 	auto trailMagic = std::make_shared<Magic>();
@@ -1031,7 +1084,7 @@ bool runDetachedCasterPersistenceTest(GameManager& gameManager)
 	caster->direction = 6;
 	auto removedTarget = std::make_shared<NPC>();
 	removedTarget->kind = nkBattle;
-	gameManager.npcManager->npcList = { caster, removedTarget };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { caster, removedTarget });
 
 	auto makeEffect = [&]()
 	{
@@ -1143,7 +1196,7 @@ bool runDetachedCasterPersistenceTest(GameManager& gameManager)
 	gameManager.effectManager->freeResource();
 	auto activeCaster = std::make_shared<NPC>();
 	activeCaster->kind = nkBattle;
-	gameManager.npcManager->npcList = { activeCaster };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { activeCaster });
 	auto activeEffect = std::make_shared<Effect>();
 	activeEffect->level = 1;
 	activeEffect->user = activeCaster;
@@ -1156,14 +1209,14 @@ bool runDetachedCasterPersistenceTest(GameManager& gameManager)
 		"active NPC caster keeps the legacy ordinal representation") && ok;
 
 	gameManager.effectManager->freeResource();
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	return ok;
 }
 
 bool runPersistenceCollectionBoundsTest(GameManager& gameManager)
 {
 	gameManager.effectManager->freeResource();
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	auto magic = std::make_shared<Magic>();
 	magic->initFromIni("detached_parent.ini");
 	if (!check(magic->loadSucceeded, "effect bounds fixture loads"))
@@ -1249,7 +1302,7 @@ bool runPersistenceCollectionBoundsTest(GameManager& gameManager)
 	gameManager.effectManager->effectList.clear();
 
 	gameManager.effectManager->freeResource();
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	File::clearDirectoryFiles(generationDirectory);
 	return ok;
 }
@@ -1277,7 +1330,7 @@ bool runDetachedCasterLiveGateTest(GameManager& gameManager)
 	caster->setPosition({ 5, 5 }, false);
 	auto target = std::make_shared<NPC>();
 	target->kind = nkBattle;
-	gameManager.npcManager->npcList = { target };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { target });
 	bool ok = true;
 	auto jumpMagic = std::make_shared<Magic>();
 	jumpMagic->copy(*parentMagic);
@@ -1352,7 +1405,7 @@ bool runDetachedCasterLiveGateTest(GameManager& gameManager)
 		"detached caster cannot receive restore hooks or enter a target's combat memory") && ok;
 
 	caster->isVisibleByVariable = false;
-	gameManager.npcManager->npcList.push_back(caster);
+	SceneFixtureMembers::add(*gameManager.npcManager, caster);
 	auto hiddenManagedSelfEffects = Magic::addEffect(
 		selfMagic,
 		caster,
@@ -1370,14 +1423,14 @@ bool runDetachedCasterLiveGateTest(GameManager& gameManager)
 
 	gameManager.effectManager->freeResource();
 	restoreEffect->releaseRuntimeBindings();
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	return ok;
 }
 
 bool runDetachedCasterTransitionGateTest(GameManager& gameManager)
 {
 	gameManager.effectManager->freeResource();
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	auto carryMagic = std::make_shared<Magic>();
 	carryMagic->initFromIni("carry.ini");
 	auto selfMagic = std::make_shared<Magic>();
@@ -1401,7 +1454,7 @@ bool runDetachedCasterTransitionGateTest(GameManager& gameManager)
 	caster->life = 300;
 	caster->lifeMax = 500;
 	caster->setPosition({ 2, 2 }, false);
-	gameManager.npcManager->npcList = { caster };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { caster });
 	bool ok = true;
 
 	auto carryEffects = Magic::addEffect(
@@ -1434,7 +1487,7 @@ bool runDetachedCasterTransitionGateTest(GameManager& gameManager)
 
 	gameManager.effectManager->freeResource();
 	caster->setPosition({ 2, 2 }, false);
-	gameManager.npcManager->npcList = { caster };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { caster });
 	auto transportEffects = Magic::addEffect(
 		transportMagic,
 		caster,
@@ -1462,7 +1515,7 @@ bool runDetachedCasterTransitionGateTest(GameManager& gameManager)
 
 	gameManager.effectManager->freeResource();
 	caster->setPosition({ 4, 4 }, false);
-	gameManager.npcManager->npcList = { caster };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { caster });
 	auto selfEffects = Magic::addEffect(
 		selfMagic,
 		caster,
@@ -1490,7 +1543,36 @@ bool runDetachedCasterTransitionGateTest(GameManager& gameManager)
 		"waiting Self effect keeps its last live anchor when its caster becomes detached") && ok;
 
 	gameManager.effectManager->freeResource();
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
+	return ok;
+}
+
+bool runTransportBindingRoundTripTest(GameManager& gameManager)
+{
+	gameManager.effectManager->freeResource();
+	auto caster = std::make_shared<NPC>();
+	caster->npcName = "TransportRoundTrip";
+	caster->kind = nkBattle;
+	caster->setPosition({ 2, 2 }, false);
+	SceneFixtureMembers::replace(*gameManager.npcManager, { caster });
+	auto magic = std::make_shared<Magic>();
+	magic->initFromIni("detached_transport.ini");
+	const auto effects = Magic::addEffect(magic, caster, caster->getPosition(), { 8, 8 }, 1, 0, 0, lkSelf, nullptr);
+	if (!check(effects.size() == 1 && caster->isTransporting(), "transport round-trip starts with an actual binding")) return false;
+	INIReader saved;
+	gameManager.effectManager->saveToIni(saved);
+	gameManager.effectManager->loadFromIni(saved);
+	bool ok = check(gameManager.effectManager->effectList.size() == 1 && caster->isTransporting()
+		&& caster->hasExternalDisplacement() && caster->getPosition() == Point{ 2, 2 },
+		"loading transport restores its reverse link without repeating the cast or moving the actor");
+	caster->relocateTo(caster->getPosition(), NPCRelocationReason::ScriptNPCPosition);
+	INIReader afterCancel;
+	gameManager.effectManager->saveToIni(afterCancel);
+	ok = check(!caster->isTransporting() && !caster->hasExternalDisplacement()
+		&& afterCancel.GetInteger("Head", "Count", -1) == 0 && caster->getPosition() == Point{ 2, 2 },
+		"same-frame save excludes canceled transport before another effect update") && ok;
+	gameManager.effectManager->freeResource();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	return ok;
 }
 
@@ -1637,7 +1719,7 @@ bool runCarryBindingRoundTripTest(GameManager& gameManager)
 	attachedTarget->kind = nkBattle;
 	attachedTarget->setPosition({ 12, 11 }, false);
 	attachedTarget->setOffset({ 3.0f, -4.0f });
-	gameManager.npcManager->npcList = { attachedTarget };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { attachedTarget });
 
 	auto magic = std::make_shared<Magic>();
 	magic->initFromIni("carry.ini");
@@ -1740,7 +1822,7 @@ bool runCarryBindingRoundTripTest(GameManager& gameManager)
 	gameManager.effectManager->freeResource();
 	ok = check(!gameManager.player->isHiddenByCarryMagic(),
 		"reloaded carry binding is cleared with the effect") && ok;
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	return ok;
 }
 
@@ -1749,7 +1831,7 @@ bool runPendingMagicManagerRoundTripTest(GameManager& gameManager)
 	gameManager.effectManager->freeResource();
 	auto target = std::make_shared<NPC>();
 	target->kind = nkBattle;
-	gameManager.npcManager->npcList = { target };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { target });
 
 	auto trailMagic = std::make_shared<Magic>();
 	trailMagic->initFromIni("trail.ini");
@@ -1837,7 +1919,7 @@ bool runPendingMagicManagerRoundTripTest(GameManager& gameManager)
 	gameManager.effectManager->loadFromIni(missingMagicIni);
 	ok = check(gameManager.effectManager->effectList.empty(),
 		"projectile records whose Magic resource fails to load are skipped safely") && ok;
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	return ok;
 }
 
@@ -2142,7 +2224,7 @@ bool runStateRoundTripTest(GameManager& gameManager)
 	mapNpcB->kind = nkBattle;
 	auto partner = std::make_shared<NPC>();
 	partner->kind = nkPartner;
-	gameManager.npcManager->npcList = { mapNpcA, partner, mapNpcB };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { mapNpcA, partner, mapNpcB });
 
 	auto magic = std::make_shared<Magic>();
 	magic->initFromIni("persistence.ini");
@@ -2180,7 +2262,7 @@ bool runStateRoundTripTest(GameManager& gameManager)
 
 	INIReader ini;
 	savedEffect.saveToIni(&ini, "PRO1");
-	gameManager.npcManager->npcList = { partner, mapNpcA, mapNpcB };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { partner, mapNpcA, mapNpcB });
 	Effect loadedEffect;
 	loadedEffect.initFromIni(&ini, "PRO1");
 
@@ -2223,7 +2305,7 @@ bool runStateRoundTripTest(GameManager& gameManager)
 	ok = check(loadedEffect.vanishing,
 		"vanishing phase survives save/load") && ok;
 
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	return ok;
 }
 
@@ -2485,6 +2567,7 @@ bool runEffectRuntimePersistenceTests()
 
 	GameManager gameManager;
 	bool ok = runThrowHeightSafetyTest();
+	ok = runMagicTimingPersistenceTest(gameManager) && ok;
 	ok = runMagicManagerLoadCompatibilityTest(
 		gameManager,
 		root) && ok;
@@ -2517,6 +2600,7 @@ bool runEffectRuntimePersistenceTests()
 	ok = runPersistenceCollectionBoundsTest(gameManager) && ok;
 	ok = runDetachedCasterLiveGateTest(gameManager) && ok;
 	ok = runDetachedCasterTransitionGateTest(gameManager) && ok;
+	ok = runTransportBindingRoundTripTest(gameManager) && ok;
 	std::filesystem::remove_all(root, errorCode);
 	return ok;
 }

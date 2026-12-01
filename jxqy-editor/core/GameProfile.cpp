@@ -263,7 +263,7 @@ bool GameProfile::saveToFile(const QString& filePath) const
     return output.write(bytes) == bytes.size() && output.commit();
 }
 
-bool ResourcePackScanner::resolveActionReleaseFrameRatios(
+bool ResourcePackScanner::resolveEffectiveProfile(
     const QString& assetsPath,
     const GameProfile& profile,
     GameProfile& effectiveProfile)
@@ -421,10 +421,7 @@ bool GameProfile::prepareSaveBytes(
         ini.set(
             "Experience",
             "DefeatedNpcExperienceMode",
-            defeatedNpcExperienceMode ==
-                    DefeatedNpcExperienceMode::StoredExperience
-                ? "StoredExperience"
-                : "LevelProductWithBonus");
+            defeatedNpcExperienceModeToString(defeatedNpcExperienceMode));
     }
     else
     {

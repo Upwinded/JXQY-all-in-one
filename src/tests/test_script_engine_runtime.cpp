@@ -1,3 +1,4 @@
+#include "SceneFixtureMembers.h"
 #include "../Game/Script/Script.h"
 #include "../Game/Script/ScriptNpcAction.h"
 #include "../Game/Config/Config.h"
@@ -277,6 +278,11 @@ enum class RecordedNpcAction
 class RecordingNPC : public NPC
 {
 public:
+	void onUpdate() override
+	{
+		// This spy records dispatch; movement and special-action execution use separate fixtures.
+	}
+
 	void resetRecording()
 	{
 		recordedAction = RecordedNpcAction::None;
@@ -416,7 +422,7 @@ public:
 		return specialActionStartSucceeds;
 	}
 
-	unsigned int eventRun() override
+	unsigned int eventRun(NPC::EventWaitMode = NPC::EventWaitMode::Action) override
 	{
 		++eventRunCount;
 		inputEnabledDuringEventRun = gm == nullptr || gm->global.data.canInput;
@@ -462,7 +468,7 @@ public:
 		}
 	}
 
-	unsigned int eventRun() override
+	unsigned int eventRun(NPC::EventWaitMode = NPC::EventWaitMode::Action) override
 	{
 		++eventRunCount;
 		return 0;
@@ -1143,7 +1149,7 @@ bool runScriptPlayerNameTests(GameManager& gameManager)
 		"player-name profile loads without a new required field");
 	gameManager.global.applyResourceManifestFeatures(profile);
 	gameManager.player->npcName = u8"杨影枫";
-	gameManager.npcManager->npcList.clear();
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
 	ScriptEngineRuntimeTestAccess::execute(gameManager.script,
 		"assign('PlayerName',99); assign('playername',77); setnpcpos('#name',4,5); getnpcstate('#name','MapX','NameTargetX')");
 	ok = check(gameManager.player->getPosition() == Point{4,5}
@@ -1158,7 +1164,7 @@ bool runScriptPlayerNameTests(GameManager& gameManager)
 	protagonist->kind = duplicate->kind = nkNormal;
 	protagonist->setPosition({1,1}, false);
 	duplicate->setPosition({2,2}, false);
-	gameManager.npcManager->npcList = {protagonist, duplicate};
+	SceneFixtureMembers::replace(*gameManager.npcManager, {protagonist, duplicate});
 	gameManager.player->npcName = u8"纳兰真";
 	gameManager.player->setPosition({7,8}, false);
 	ScriptEngineRuntimeTestAccess::execute(gameManager.script,
@@ -1187,10 +1193,10 @@ bool runScriptPlayerNameTests(GameManager& gameManager)
 	ok = check(gameManager.player->getPosition() == Point{8,9}, "name token case is exact") && ok;
 	gameManager.global.applyResourceManifestFeatures(ResourceManifest::createDefault(""));
 	protagonist->npcName = "#name";
-	gameManager.npcManager->npcList = {protagonist};
+	SceneFixtureMembers::replace(*gameManager.npcManager, {protagonist});
 	ok = check(gameManager.npcManager->findNPC("#name") == std::vector<std::shared_ptr<NPC>>{protagonist},
 		"unconfigured resources retain literal NPC lookup instead of inheriting another game's name") && ok;
-	gameManager.npcManager->npcList = previousNpcs;
+	SceneFixtureMembers::replace(*gameManager.npcManager, previousNpcs);
 	gameManager.player->npcName = previousPlayerName;
 	gameManager.player->setPosition(previousPosition, false);
 	gameManager.player->state = previousState;
@@ -1203,7 +1209,7 @@ bool runPlayerOffsetWalkScriptTests()
 	class FrameSteppedOffsetPlayer : public Player
 	{
 	public:
-		unsigned int eventRun() override
+		unsigned int eventRun(NPC::EventWaitMode = NPC::EventWaitMode::Action) override
 		{
 			inputEnabledDuringMove = gm->global.data.canInput;
 			frames = 0;
@@ -1419,7 +1425,7 @@ bool runMgEqualLevelScriptTests()
 	auto duplicate = std::make_shared<NPC>();
 	duplicate->npcName = "Partner";
 	duplicate->level = 9;
-	gameManager.npcManager->npcList = { partner, duplicate };
+	SceneFixtureMembers::replace(*gameManager.npcManager, { partner, duplicate });
 	Script script;
 	bool ok = check(ScriptEngineRuntimeTestAccess::execute(script, "setnpclevelequalplayer('Partner')") == LUA_OK
 		&& partner->level == 3 && duplicate->level == 9 && partner->life == 140
@@ -1496,9 +1502,9 @@ bool runPlayerForcedMovementUpdateTests()
 	for (bool forced : { false, true })
 	{
 		float actionFrameProgress = 0.0f;
-		for (int placementMode : { 0, 1, 2 })
+		for (int placementMode : { 0, 1, 2, 3 })
 		{
-			const bool scriptPlacement = placementMode != 0;
+			const bool scriptPlacement = placementMode == 1 || placementMode == 2;
 			auto player = std::make_shared<FrameSteppedPlayer>();
 			gameManager.player = player;
 			player->npcName = "forced-movement-player";
@@ -1536,22 +1542,24 @@ bool runPlayerForcedMovementUpdateTests()
 					gameManager.scriptAPI.setPlayerPosition("forced-movement-player", 5, 6);
 				}
 				ok = check(player->actionManager->getCurrentActionType() == acStand
-					&& (forced ? player->isMagicForcedMoving() : player->isBouncing())
+					&& !player->isMagicForcedMoving() && !player->isBouncing()
 					&& player->life == 100,
-					"SetPlayerPos preserves forced movement without prematurely applying end damage") && ok;
+					"SetPlayerPos cancels old forced movement without applying end damage") && ok;
 			}
+			else if (placementMode == 3) player->forceBeginStand();
 			player->advance(16);
 			const float progress = forced
 				? player->magicForcedMove.movedProjectedDistance
 				: 120.0f - player->bounceVelocity;
-			ok = check(progress > 0.0f,
-				"player forced movement progresses after action replacement as well as in its action") && ok;
-			if (scriptPlacement)
+			ok = check(scriptPlacement ? player->getPosition() == Point{ 5, 6 }
+				&& !player->isMagicForcedMoving() && !player->isBouncing() : progress > 0.0f,
+				"placement cancels displacement while ordinary action replacement preserves physical progress") && ok;
+			if (placementMode == 3)
 			{
 				ok = check(progress == actionFrameProgress,
 					"stand fallback advances player forced movement exactly once per frame") && ok;
 			}
-			else
+			else if (placementMode == 0)
 			{
 				actionFrameProgress = progress;
 			}
@@ -1563,8 +1571,9 @@ bool runPlayerForcedMovementUpdateTests()
 				&& player->canDoAction(acMagic),
 				"player forced movement finishes and allows casting after script placement") && ok;
 			// Player::addLife applies the existing 0.8 damage rate: round(7 * 0.8) = 6.
-			ok = check(!forced || (player->getPosition() == Point{ 7, 6 } && player->life == 94),
-				"player forced movement reaches its destination and applies end damage exactly once") && ok;
+			ok = check(scriptPlacement ? player->getPosition() == Point{ 5, 6 } && player->life == 100
+				: !forced || (player->getPosition() == Point{ 7, 6 } && player->life == 94),
+				"cancellation preserves the new position; natural forced movement applies end damage once") && ok;
 		}
 	}
 	return ok;
@@ -1580,7 +1589,7 @@ bool runScriptActionResourceCostTests()
 			setTime(getTime() + 16);
 			actionManager->update(16);
 		}
-		unsigned int eventRun() override
+		unsigned int eventRun(NPC::EventWaitMode = NPC::EventWaitMode::Action) override
 		{
 			for (int frame = 0; frame < 600 && !isStanding(); ++frame)
 			{
@@ -1757,6 +1766,17 @@ bool runScriptActionResourceCostTests()
 					"normal-run exemption applies to the entire path while combat retains step costs") && ok;
 			}
 		}
+		for (bool ignoreRunDisabled : { false, true })
+		{
+			reset(100);
+			player->canRun = false;
+			gameManager.global.feature.ignoreRunDisabled = ignoreRunDisabled;
+			player->beginRun({ 8, 8 });
+			ok = check(player->isRunning() == ignoreRunDisabled && !player->canRun,
+				"direct running uses the MOD override without changing the stored permission") && ok;
+		}
+		player->canRun = true;
+		gameManager.global.feature.ignoreRunDisabled = false;
 		reset(100);
 		player->fightState.set(true);
 		player->beginRun({ 8, 8 });
@@ -1792,7 +1812,7 @@ bool runPendingTrapWorldInputTests()
 	npc->life = 100;
 	npc->scriptFile = "pending-trap-input-npc.lua";
 	npc->setPosition({ 5, 4 });
-	gameManager.npcManager->npcList.push_back(npc);
+	SceneFixtureMembers::add(*gameManager.npcManager, npc);
 	AEvent talkKey(ET_KEYDOWN, KEY_E, 0, 0);
 	bool ok = check(gameManager.controller->onHandleEvent(talkKey)
 		&& gameManager.player->nextAction != nullptr,
@@ -2058,7 +2078,7 @@ bool runScriptPositionTrapTests()
 		interactionNpc->life = 100;
 		interactionNpc->scriptFile = "input-must-wait.lua";
 		interactionNpc->setPosition({ 5, 4 }, false);
-		gameManager.npcManager->npcList.push_back(interactionNpc);
+		SceneFixtureMembers::add(*gameManager.npcManager, interactionNpc);
 		gameManager.player->setPosition({ 3, 4 }, false);
 		AEvent talkKey(ET_KEYDOWN, KEY_E, 0, 0);
 		ok = check(gameManager.controller->onHandleEvent(talkKey)
@@ -2071,7 +2091,7 @@ bool runScriptPositionTrapTests()
 		ok = check(gameManager.hasPendingTrapScript() && gameManager.scriptTaskList.empty()
 			&& gameManager.player->nextAction == nullptr && !gameManager.controller->visible,
 			"pending script placement blocks world input before the manager can capture its trap") && ok;
-		gameManager.npcManager->npcList.clear();
+		SceneFixtureMembers::replace(*gameManager.npcManager, {});
 
 		reset();
 		gameManager.scriptAPI.setPlayerPosition(3, 4);
@@ -2300,6 +2320,10 @@ bool runScriptEngineRuntimeTests()
 		resolveMoveScreenArgumentMode(4) ==
 			MoveScreenArgumentMode::FrameCountAndSpeed,
 		"three-or-more-argument MoveScreen uses the JxqyHD frame-count protocol") && ok;
+	ok = check(resolveMoveScreenArgumentMode(3, ScriptMoveScreenProfile::Native) == MoveScreenArgumentMode::Distance
+		&& resolveMoveScreenArgumentMode(2, ScriptMoveScreenProfile::Native) == MoveScreenArgumentMode::Distance
+		&& resolveMoveScreenArgumentMode(3, ScriptMoveScreenProfile::CSharp) == MoveScreenArgumentMode::FrameCountAndSpeed,
+		"native New Sword and Moon three-argument calls select their declared protocol rather than C# by arity") && ok;
 	ok = runScriptLibraryProfileTests() && ok;
 	ok = runExactScriptDiagnosticTests() && ok;
 	ok = runRuntimeTraceInstrumentationTests() && ok;
@@ -2833,6 +2857,12 @@ bool runScriptEngineRuntimeTests()
 	recordingNPC->npcMagic = std::make_shared<Magic>();
 	gameManager.scriptNPC = recordingNPC;
 	const bool savedCanRun = gameManager.player->canRun;
+	const bool savedIgnoreRunDisabled = gameManager.global.feature.ignoreRunDisabled;
+	gameManager.global.feature.ignoreRunDisabled = false;
+	const bool savedRunPreference = Config::ignoreRunDisabled;
+	const bool savedJumpPreference = Config::ignoreJumpDisabled;
+	Config::ignoreRunDisabled = false;
+	Config::ignoreJumpDisabled = false;
 	const bool savedCanJump = gameManager.player->canJump;
 	const bool savedCanFight = gameManager.player->canFight;
 	const bool savedNpcAI = gameManager.global.data.NPCAI;
@@ -2843,11 +2873,32 @@ bool runScriptEngineRuntimeTests()
 	const int disableActionsResult = ScriptEngineRuntimeTestAccess::execute(script,
 		"disablerun(); disablejump(); disablefight(); disableinput(); disablenpcai()");
 	ok = check(disableActionsResult == LUA_OK
-		&& gameManager.player->canRun && !gameManager.player->canJump
+		&& gameManager.player->isRunDisabled() && !gameManager.player->canJump
 		&& !gameManager.player->canFight && !gameManager.global.data.canInput
 		&& !gameManager.global.data.NPCAI && !recordingNPC->isAIEnabled()
 		&& !recordingNPC->isAIDisabled && gameManager.player->fightState.get(),
-		"DisableRun is ignored while other Lua restrictions retain their independent behavior") && ok;
+		"Lua Disable commands independently restrict running, jumping, fighting and input") && ok;
+	for (const bool ignoreRun : {false, true})
+	{
+		for (const bool ignoreJump : {false, true})
+		{
+			Config::ignoreRunDisabled = ignoreRun;
+			Config::ignoreJumpDisabled = ignoreJump;
+			const int queryResult = ScriptEngineRuntimeTestAccess::execute(script,
+				"getplayerstate('CanRun','option_can_run'); getplayerstate('IsRunDisabled','option_run_disabled');"
+				"getplayerstate('CanJump','option_can_jump'); getplayerstate('IsJumpDisabled','option_jump_disabled')");
+			ok = check(queryResult == LUA_OK
+				&& gameManager.varList.getInteger("option_can_run") == static_cast<int>(ignoreRun)
+				&& gameManager.varList.getInteger("option_run_disabled") == static_cast<int>(!ignoreRun)
+				&& gameManager.varList.getInteger("option_can_jump") == static_cast<int>(ignoreJump)
+				&& gameManager.varList.getInteger("option_jump_disabled") == static_cast<int>(!ignoreJump)
+				&& !gameManager.player->canRun && !gameManager.player->canJump
+				&& !gameManager.player->canFight && !gameManager.global.data.canInput,
+				"Lua state queries use independent effective permissions without changing raw restrictions") && ok;
+		}
+	}
+	Config::ignoreRunDisabled = false;
+	Config::ignoreJumpDisabled = false;
 	ScriptEngineRuntimeTestAccess::execute(script, "disablenpcai(''); enablenpcai()");
 	ok = check(gameManager.global.data.NPCAI && recordingNPC->isAIDisabled
 		&& !recordingNPC->isAIEnabled() && !gameManager.player->canFight
@@ -2860,10 +2911,16 @@ bool runScriptEngineRuntimeTests()
 		&& gameManager.player->canFight && gameManager.global.data.canInput
 		&& recordingNPC->isAIEnabled() && !recordingNPC->isAIDisabled,
 		"Lua Enable commands restore their independent action permissions") && ok;
-	gameManager.player->canRun = false;
+	gameManager.global.feature.ignoreRunDisabled = true;
 	ScriptEngineRuntimeTestAccess::execute(script, "disablerun()");
-	ok = check(!gameManager.player->canRun,
-		"ignored DisableRun does not rewrite a separately loaded CanRun permission") && ok;
+	ok = check(!gameManager.player->canRun && !gameManager.player->isRunDisabled(),
+		"IgnoreRunDisabled bypasses script restrictions while retaining the saved permission") && ok;
+	gameManager.global.feature.ignoreRunDisabled = false;
+	ok = check(gameManager.player->isRunDisabled(),
+		"turning off the feature restores the script restriction") && ok;
+	gameManager.global.feature.ignoreRunDisabled = savedIgnoreRunDisabled;
+	Config::ignoreRunDisabled = savedRunPreference;
+	Config::ignoreJumpDisabled = savedJumpPreference;
 	gameManager.player->canRun = savedCanRun;
 	gameManager.player->canJump = savedCanJump;
 	gameManager.player->canFight = savedCanFight;
@@ -2992,9 +3049,9 @@ bool runScriptEngineRuntimeTests()
 	firstNamedNPC->npcName = "duplicate-special-target";
 	secondNamedNPC->npcName = "duplicate-special-target";
 	auto savedNpcList = gameManager.npcManager->npcList;
-	gameManager.npcManager->npcList.clear();
-	gameManager.npcManager->npcList.push_back(firstNamedNPC);
-	gameManager.npcManager->npcList.push_back(secondNamedNPC);
+	SceneFixtureMembers::replace(*gameManager.npcManager, {});
+	SceneFixtureMembers::add(*gameManager.npcManager, firstNamedNPC);
+	SceneFixtureMembers::add(*gameManager.npcManager, secondNamedNPC);
 	const int savedFirstNamedKind = firstNamedNPC->kind;
 	const Point savedPlayerKindPlayerPosition = gameManager.player->getPosition();
 	const Point savedPlayerKindNpcPosition = firstNamedNPC->getPosition();
@@ -3448,7 +3505,6 @@ bool runScriptEngineRuntimeTests()
 	{
 		const auto previousProfile = gameManager.global.npcRuntimeProfile;
 		const auto previousScriptNpc = gameManager.scriptNPC;
-		const std::size_t previousNpcCount = gameManager.npcManager->npcList.size();
 		auto currentPhase = std::make_shared<RecordingNPC>();
 		auto nextPhase = std::make_shared<RecordingNPC>();
 		currentPhase->npcName = nextPhase->npcName = "staged-named-character";
@@ -3459,8 +3515,8 @@ bool runScriptEngineRuntimeTests()
 		nextPhase->visibleVariableValue = 1;
 		gameManager.varList.setInteger("$named_character_stage", 0);
 		nextPhase->updateVisibleByVariable();
-		gameManager.npcManager->npcList.push_back(currentPhase);
-		gameManager.npcManager->npcList.push_back(nextPhase);
+		SceneFixtureMembers::add(*gameManager.npcManager, currentPhase);
+		SceneFixtureMembers::add(*gameManager.npcManager, nextPhase);
 		gameManager.global.npcRuntimeProfile = ScriptNpcRuntimeProfile::Trilogy;
 		ScriptEngineRuntimeTestAccess::execute(script,
 			"setnpcrelation('staged-named-character',1); setnpckind('staged-named-character',0)");
@@ -3504,7 +3560,8 @@ bool runScriptEngineRuntimeTests()
 		gameManager.player->isVisibleByVariable = playerVariableVisibilityBefore;
 		gameManager.scriptNPC = previousScriptNpc;
 		gameManager.global.npcRuntimeProfile = previousProfile;
-		gameManager.npcManager->npcList.resize(previousNpcCount);
+		gameManager.npcManager->removeNPCOnlyFromList(currentPhase);
+		gameManager.npcManager->removeNPCOnlyFromList(nextPhase);
 	}
 
 	firstNamedNPC->resetRecording();
@@ -3756,7 +3813,7 @@ bool runScriptEngineRuntimeTests()
 
 	auto duplicatePlayerNameNPC = std::make_shared<RecordingNPC>();
 	duplicatePlayerNameNPC->npcName = gameManager.player->npcName;
-	gameManager.npcManager->npcList.push_back(duplicatePlayerNameNPC);
+	SceneFixtureMembers::add(*gameManager.npcManager, duplicatePlayerNameNPC);
 	gameManager.scriptAPI.showNpc(gameManager.player->npcName, 0);
 	ok = check(gameManager.player->scriptHidden
 		&& !duplicatePlayerNameNPC->scriptHidden,
@@ -3764,7 +3821,7 @@ bool runScriptEngineRuntimeTests()
 	gameManager.scriptAPI.showNpc(gameManager.player->npcName, 1);
 	ok = check(!gameManager.player->scriptHidden,
 		"ShowNpc restores player visibility through the player-priority path") && ok;
-	gameManager.npcManager->npcList.pop_back();
+	gameManager.npcManager->removeNPCOnlyFromList(duplicatePlayerNameNPC);
 
 	firstNamedNPC->lifeMax = 100;
 	secondNamedNPC->lifeMax = 200;
@@ -3845,11 +3902,11 @@ bool runScriptEngineRuntimeTests()
 	auto sameNamePartner = std::make_shared<RecordingNPC>();
 	sameNamePartner->npcName = "duplicate-special-target";
 	sameNamePartner->kind = nkPartner;
-	gameManager.npcManager->npcList.push_back(sameNamePartner);
+	SceneFixtureMembers::add(*gameManager.npcManager, sameNamePartner);
 	gameManager.scriptAPI.deleteNPC("duplicate-special-target");
 	ok = check(gameManager.npcManager->npcList == std::vector<std::shared_ptr<NPC>>{sameNamePartner},
 		"DelNpc removes matching ordinary NPCs and preserves a same-name partner") && ok;
-	gameManager.npcManager->npcList = std::move(savedNpcList);
+	SceneFixtureMembers::replace(*gameManager.npcManager, std::move(savedNpcList));
 
 	auto forcedSpecialNPC = std::make_shared<InMemorySpecialActionNPC>();
 	forcedSpecialNPC->actionManager->resetActionIgnoringTransitions(acHide);
@@ -3991,8 +4048,7 @@ bool runScriptEngineRuntimeTests()
 	ok = check(blockingSpecialNPC->actionManager->getCurrentActionType() == acHurt
 		&& !blockingSpecialNPC->scriptSpecialActionOverlayActive
 		&& blockingSpecialNPC->scriptSpecialActionOverlayDuration > 0
-		&& blockingSpecialNPC->scriptSpecialActionOverlayElapsed == blockingSpecialNPC->scriptSpecialActionOverlayDuration
-		&& !blockingSpecialNPC->eventRunUntilScriptSpecialActionEnds,
+		&& blockingSpecialNPC->scriptSpecialActionOverlayElapsed == blockingSpecialNPC->scriptSpecialActionOverlayDuration,
 		"blocking special actions return when the special animation ends, before a restored action ends") && ok;
 	applyOriginalBehavior(gameManager.global, GAME_JXQY2);
 	auto legacyBlockingSpecialNPC = std::make_shared<BlockingInMemorySpecialActionNPC>();

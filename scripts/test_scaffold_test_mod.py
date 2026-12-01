@@ -3018,6 +3018,7 @@ def test_script_sound_position_contract() -> None:
         'getplayerstate("lastscriptsoundsourcetype", "mod_test_script_sound_obj_source");',
         'getplayerstate("lastscriptsoundmapx", "mod_test_script_sound_obj_mapx");',
         'getplayerstate("lastscriptsoundmapy", "mod_test_script_sound_obj_mapy");',
+        'getvar("mod_test_script_sound_obj_has_pos") == 0',
         'getvar("mod_test_script_sound_obj_source") == 2',
         'getvar("mod_test_script_sound_obj_mapx") == 37',
         'getvar("mod_test_script_sound_obj_mapy") == 20',
@@ -3031,6 +3032,7 @@ def test_script_sound_position_contract() -> None:
         'getplayerstate("lastscriptsoundsourcetype", "mod_test_script_sound_npc_source");',
         'getplayerstate("lastscriptsoundmapx", "mod_test_script_sound_npc_mapx");',
         'getplayerstate("lastscriptsoundmapy", "mod_test_script_sound_npc_mapy");',
+        'getvar("mod_test_script_sound_npc_has_pos") == 0',
         'getvar("mod_test_script_sound_npc_source") == 1',
         'getvar("mod_test_script_sound_npc_mapx") == 36',
         'getvar("mod_test_script_sound_npc_mapy") == 21',
@@ -4259,11 +4261,11 @@ def test_message_and_trilogy_tooltip_layout_contract() -> None:
         raise AssertionError("YYCS type-1 tooltip needs an independent magic intro label")
     expected_yycs_rects = {
         "image": (132, 47, 60, 75),
-        "name": (67, 191, 100, 20),
-        "cost": (160, 191, 88, 20),
-        "intro1": (67, 215, 188, 20),
-        "magicintro": (67, 210, 196, 120),
-        "intro2": (67, 245, 196, 100),
+        "name": (67, 191, 196, 20),
+        "cost": (67, 215, 196, 20),
+        "intro1": (67, 239, 196, 40),
+        "magicintro": (67, 239, 196, 106),
+        "intro2": (67, 283, 196, 62),
     }
     for component_name, expected_rect in expected_yycs_rects.items():
         component_rect = read_rect(yycs_root, f"tooltip/{component_name}.ini")
@@ -4277,6 +4279,10 @@ def test_message_and_trilogy_tooltip_layout_contract() -> None:
         ):
             raise AssertionError(f"YYCS tooltip component exceeds background: {component_name}")
 
+    expected_mod_rects = {
+        "intro1": (67, 215, 188, 20),
+        "intro2": (67, 245, 196, 100),
+    }
     for pack_name in ("月眉儿外传", "江湖余尘", "江湖余尘二", "潇湘行"):
         local_tooltip_root = REPO_ROOT / "assets" / pack_name / "ini" / "ui"
         local_window_parser = read_ini(local_tooltip_root / "tooltip" / "window.ini")
@@ -4286,9 +4292,9 @@ def test_message_and_trilogy_tooltip_layout_contract() -> None:
             component_rect = read_rect(
                 local_tooltip_root, f"tooltip/{component_name}.ini"
             )
-            if component_rect != expected_yycs_rects[component_name]:
+            if component_rect != expected_mod_rects[component_name]:
                 raise AssertionError(
-                    f"{pack_name} shadows the corrected YYCS {component_name} layout: "
+                    f"{pack_name} local {component_name} layout drift: "
                     f"{component_rect}"
                 )
 
@@ -4365,6 +4371,13 @@ def test_generated_pack_matches_installed_golden_files() -> None:
     args.save_namespace = args.pack_id
     base_pack = discover_base_pack(REPO_ROOT / "assets", args.base_id)
     expected_text["game_profile.ini"] = make_profile(args, base_pack, args.pack_path)
+    # The installed fixture retains its explicitly configured native timing and camera.
+    expected_text["game_profile.ini"] = (
+        expected_text["game_profile.ini"]
+        .replace("[Combat]\n", "[Combat]\nMagicTimingMode=NativeAnimationFrames\n", 1)
+        .replace("\n[Resource]\n", "\n[Features]\n\n[Resource]\n", 1)
+        + "\n[Script]\nMoveScreenProfile=Native\n"
+    )
     expected_text["readme.md"] = make_readme(args.pack_id, args.base_id)
 
     installed_names = {

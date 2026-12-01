@@ -19,6 +19,7 @@
 #endif
 
 #include <iostream>
+#include <filesystem>
 #include <vector>
 
 namespace
@@ -603,6 +604,26 @@ bool runDefaultLocationTests()
                 path),
         "default location is a fixed AppLocalData direct child outside executable, project, and assets directories");
 }
+
+bool runDefaultBaseRuntimePathTests()
+{
+    const DesktopRunSessionBaseResult base = ensureDefaultDesktopRunSessionBase();
+    if (!check(base.succeeded(), "prepare the test application's default sessions base"))
+        return false;
+
+    // The game uses std::filesystem to validate these exact descriptor paths.
+    std::error_code error;
+    const auto runtimePath = std::filesystem::canonical(
+        std::filesystem::u8path(base.path.toUtf8().constData()), error);
+    const QString physicalPath = QString::fromStdString(runtimePath.generic_u8string());
+    return check(!error && QDir::cleanPath(base.path).compare(physicalPath,
+#ifdef Q_OS_WIN
+        Qt::CaseInsensitive
+#else
+        Qt::CaseSensitive
+#endif
+        ) == 0, "default sessions base uses the physical path expected by the game, including redirected AppData");
+}
 }
 
 int main(int argc, char** argv)
@@ -618,7 +639,8 @@ int main(int argc, char** argv)
         runCreationAndIdempotencyTests() &&
         runPlaceholderAndPermissionTests() &&
         runLinkTests() &&
-        runDefaultLocationTests();
+        runDefaultLocationTests() &&
+        runDefaultBaseRuntimePathTests();
     if (!ok)
         return 1;
     std::cout

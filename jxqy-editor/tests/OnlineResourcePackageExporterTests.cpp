@@ -630,6 +630,44 @@ void testCatalogPublishing()
             "Resource.TEST.MinimumEngineVersion"),
         "publisher rejects an incremental chain below engine version 1.0.4");
 }
+
+void testMultipleReleaseCatalogPublishing()
+{
+    QTemporaryDir temporary;
+    const QString artifactRoot = QDir(temporary.path()).filePath("artifacts");
+    expect(writeFile(QDir(artifactRoot).filePath("same.zip"), "primary") &&
+        writeFile(QDir(artifactRoot).filePath("mods-extra/same.zip"), "different mod bytes") &&
+        writeFile(QDir(artifactRoot).filePath("mods-extra/update.zip"), "cumulative patch"),
+        "different releases can contain the same attachment name");
+    const QString templatePath = QDir(temporary.path()).filePath("catalog.ini");
+    const QByteArray catalog =
+        "[Catalog]\nSchemaVersion=1\n"
+        "[Release.mods-extra]\nArtifactBaseUrls=https://example.com/mods-extra/\n"
+        "[Resource.BASE]\nVersion=1.0.0\nMinimumEngineVersion=1.2.2\n"
+        "Artifact=same.zip\nSize=1\nCrc32=00000000\n"
+        "[Resource.MOD]\nVersion=1.0.0\nMinimumEngineVersion=1.2.3\n"
+        "Release=mods-extra\nArtifact=same.zip\nSize=1\nCrc32=00000000\n"
+        "IncrementalArtifact=update.zip\nIncrementalSize=1\nIncrementalCrc32=00000000\nDependencies=BASE\n";
+    expect(writeFile(templatePath, catalog), "write a multi-release catalog template");
+    const QString output = QDir(temporary.path()).filePath("published/catalog.ini");
+    const auto published = OnlineUpdateCatalogPublisher::publish(templatePath, artifactRoot, output);
+    const QByteArray bytes = readAll(output);
+    const auto parsed = OnlineUpdate::parseCatalog(bytes.constData(), static_cast<std::size_t>(bytes.size()));
+    expect(published.succeeded() && published.artifactCount == 3 && parsed.succeeded() &&
+        published.artifactsByRelease.value(QString()).size() == 1 &&
+        published.artifactsByRelease.value(QStringLiteral("mods-extra")).size() == 2 &&
+        parsed.catalog.releaseBaseUrls.size() == 1 &&
+        parsed.catalog.resourcePackages.at("base").artifactSize == QByteArray("primary").size() &&
+        parsed.catalog.resourcePackages.at("mod").artifactSize == QByteArray("different mod bytes").size() &&
+        parsed.catalog.resourcePackages.at("mod").incrementalPackage->artifactSize == QByteArray("cumulative patch").size(),
+        "publisher resolves release subdirectories while preserving public attachment names and the registry");
+    QByteArray unsafe = catalog;
+    unsafe.replace("Release=mods-extra", "Release=../escape");
+    expect(writeFile(templatePath, unsafe), "write an invalid release identifier");
+    expect(OnlineUpdateCatalogPublisher::publish(templatePath, artifactRoot,
+        QDir(temporary.path()).filePath("unsafe.ini")).status == OnlineUpdateCatalogPublisher::Status::InvalidTemplate,
+        "release identifiers cannot escape the local artifact root");
+}
 }
 
 int main(int argc, char** argv)
@@ -642,6 +680,7 @@ int main(int argc, char** argv)
     testDependencyCatalogFragment();
     testCommonPackagePublishing();
     testCatalogPublishing();
+    testMultipleReleaseCatalogPublishing();
     if (failureCount != 0)
     {
         std::cerr << failureCount << " online package export test(s) failed"

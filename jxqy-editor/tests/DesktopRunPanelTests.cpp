@@ -228,6 +228,35 @@ bool testCompactPresentationAndFriendlyIdentifiers()
         "details entry returns to the compact presentation") &&
         ok;
 
+    panel.resize(panel.minimumSizeHint().width() * 2,
+                 panel.minimumSizeHint().height());
+    panel.show();
+    QApplication::processEvents();
+    const int targetTop = targetLabel->y();
+    const int stateTop = stateLabel->y();
+    const int extraHeight = panel.fontMetrics().height() * 8;
+    panel.resize(panel.width(), panel.height() + extraHeight);
+    QApplication::processEvents();
+    ok = check(targetLabel->y() == targetTop && stateLabel->y() == stateTop,
+               "a taller collapsed panel keeps both summary rows at the top") && ok;
+
+    detailsToggleButton->click();
+    QApplication::processEvents();
+    const int outputHeight = outputTabs->height();
+    const int expandedTargetTop = targetLabel->y();
+    const int expandedStateTop = stateLabel->y();
+    panel.resize(panel.width(), panel.height() + extraHeight);
+    QApplication::processEvents();
+    ok = check(outputTabs->height() > outputHeight &&
+                   targetLabel->y() == expandedTargetTop &&
+                   stateLabel->y() == expandedStateTop,
+               "expanded details give additional height to output without spreading the summary") && ok;
+    detailsToggleButton->click();
+    QApplication::processEvents();
+    ok = check(targetLabel->y() == targetTop && stateLabel->y() == stateTop,
+               "collapsing details restores the same compact summary positions") && ok;
+    panel.hide();
+
     ProjectScene firstDuplicate;
     firstDuplicate.id =
         QStringLiteral("shared-prefix-west-1234");

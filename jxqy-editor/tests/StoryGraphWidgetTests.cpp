@@ -1215,11 +1215,9 @@ bool testMainWindowUsesOneGlobalGraphWindow()
                     "storyGraphCurrentScriptAction"));
         passed &= check(
             advancedDebugButton &&
-                advancedDebugButton->menu() &&
                 graphAction &&
-                advancedDebugButton->menu()->actions().
-                    contains(graphAction),
-            "script advanced debug menu owns the story graph entry");
+                advancedDebugButton->defaultAction() == graphAction && !advancedDebugButton->menu(),
+            "script analysis opens directly without a one-item debug menu");
         if (graphAction)
             graphAction->trigger();
 
