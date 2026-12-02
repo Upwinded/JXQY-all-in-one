@@ -10,7 +10,8 @@
 
 namespace
 {
-constexpr int TouchLayoutVersion = 2;
+constexpr int SafeAreaTouchLayoutVersion = 2;
+constexpr int TouchLayoutVersion = 3;
 constexpr long MaximumTouchLayoutUnits = 100000;
 constexpr const char* TouchLayoutSection = "TouchLayout";
 #if defined(__MOBILE__)
@@ -75,7 +76,7 @@ TouchLayout::Settings loadTouchLayout(const INIReader& ini)
 {
 	TouchLayout::Settings settings;
 	const long version = ini.GetInteger(TouchLayoutSection, "Version", 0);
-	if (version != 1 && version != TouchLayoutVersion)
+	if (version < 1 || version > TouchLayoutVersion)
 	{
 		return settings;
 	}
@@ -122,6 +123,7 @@ TouchLayout::Settings loadTouchLayout(const INIReader& ini)
 				anchor == "BottomLeft" ? TouchLayout::Anchor::BottomLeft : TouchLayout::Anchor::BottomRight,
 				static_cast<int>(x), static_cast<int>(y), static_cast<int>(diameter)
 			};
+			settings.usesLegacySafeArea = version <= SafeAreaTouchLayoutVersion;
 		}
 	}
 	return settings;
@@ -129,7 +131,8 @@ TouchLayout::Settings loadTouchLayout(const INIReader& ini)
 
 void saveTouchLayout(INIReader& ini, const TouchLayout::Settings& settings)
 {
-	ini.SetInteger(TouchLayoutSection, "Version", TouchLayoutVersion);
+	ini.SetInteger(TouchLayoutSection, "Version",
+		settings.usesLegacySafeArea ? SafeAreaTouchLayoutVersion : TouchLayoutVersion);
 	ini.SetInteger(TouchLayoutSection, "SkillCount", settings.skillCount);
 	ini.Set(TouchLayoutSection, "SkillSlots", skillSlotsText(settings.skillSlots));
 	ini.SetInteger(TouchLayoutSection, "MedicineCount", settings.medicineCount);
@@ -172,6 +175,7 @@ bool Config::loadAsync = false;
 bool Config::loadAsync = true;
 #endif
 bool Config::externalResourcesEnabled = false;
+bool Config::automaticUpdateCheckEnabled = true;
 #if defined(__ANDROID__)
 bool Config::closeAndroidProcessOnExit = false;
 #endif
@@ -237,6 +241,7 @@ void Config::load()
 	playerAlpha = ini.GetBoolean("game", "playeralpha", playerAlpha);
 	loadAsync = ini.GetBoolean("game", "loadAsync", loadAsync);
 	externalResourcesEnabled = ini.GetBoolean("game", "externalresources", externalResourcesEnabled);
+	automaticUpdateCheckEnabled = ini.GetBoolean("game", "automaticupdatecheck", true);
 #if defined(__ANDROID__)
 	closeAndroidProcessOnExit = ini.GetBoolean("game", "closeandroidprocessonexit", false);
 #endif
@@ -299,6 +304,7 @@ bool Config::save()
 	ini.SetBoolean("game", "loadAsync", loadAsync);
 	ini.SetBoolean("game", "playeralpha", playerAlpha);
 	ini.SetBoolean("game", "externalresources", externalResourcesEnabled);
+	ini.SetBoolean("game", "automaticupdatecheck", automaticUpdateCheckEnabled);
 #if defined(__ANDROID__)
 	ini.SetBoolean("game", "closeandroidprocessonexit", closeAndroidProcessOnExit);
 #endif

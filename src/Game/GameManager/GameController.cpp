@@ -309,7 +309,6 @@ TouchLayout::Inputs GameController::getTouchLayoutInputs() const
 	if (engine != nullptr)
 	{
 		engine->getWindowSize(inputs.logicalWindow.w, inputs.logicalWindow.h);
-		inputs.safeArea = engine->getLogicalSafeArea();
 	}
 	if (gm != nullptr && gm->menu != nullptr)
 	{
@@ -361,10 +360,15 @@ void GameController::applyTouchLayout()
 		return;
 	}
 	cancelWorldViewportInput();
+	const auto inputs = getTouchLayoutInputs();
+	if (engine != nullptr && Config::touchLayout.usesLegacySafeArea)
+	{
+		TouchLayout::rebaseLegacyPlacements(Config::touchLayout, engine->getLogicalSafeArea(), inputs.logicalWindow);
+	}
 	auto settings = Config::touchLayout;
 	const int slotCount = gm == nullptr ? 0 : std::clamp(gm->goodsManager.bottomCount(), 0, GOODS_TOOLBAR_COUNT);
 	settings.medicineCount = std::clamp(settings.medicineCount, 0, slotCount);
-	const auto layout = TouchLayout::resolve(getTouchLayoutInputs(), settings);
+	const auto layout = TouchLayout::resolve(inputs, settings);
 	const auto buttons = getTouchLayoutButtons(*joystickPanel, *skillPanel);
 	for (std::size_t index = 0; index < buttons.size(); ++index)
 	{

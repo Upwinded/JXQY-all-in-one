@@ -42,7 +42,7 @@ void NPCActionSit::update(UTime frameTime)
             }
             else if (!player->hasUnlimitedCheatResources() && player->thew < SIT_THEW_COST)
             {
-                gm->showMessage("体力不足!");
+                gm->showMessage("体力不足");
                 _npc->beginStand();
                 return;
             }
@@ -72,7 +72,7 @@ void NPCActionSit::update(UTime frameTime)
             }
             else if (!player->hasUnlimitedCheatResources() && player->thew < SIT_THEW_COST)
             {
-                gm->showMessage("体力不足!");
+                gm->showMessage("体力不足");
                 _npc->beginStand();
                 return;
             }

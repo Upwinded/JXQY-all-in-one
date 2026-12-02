@@ -171,7 +171,7 @@ bool showApplicationCloseConfirmation(Element& sceneRoot)
 	CloseConfirmationScope confirmationScope(
 		confirmationActive,
 		sceneRoot);
-	auto confirmation = std::make_shared<YesNo>("是否退出游戏？");
+	auto confirmation = std::make_shared<YesNo>("是否退出游戏");
 	if (confirmation->yes == nullptr || confirmation->no == nullptr ||
 		confirmation->label == nullptr)
 	{
@@ -448,7 +448,7 @@ int Game::run()
 				}
 			};
 			drawCenteredText(u8"剑侠情缘", h / 2 - 56, 32, 0xFFD8B870);
-			drawCenteredText(u8"正在加载资源…", h / 2 + 12, 24, 0xFFF1E5CC);
+			drawCenteredText(u8"正在加载资源", h / 2 + 12, 24, 0xFFF1E5CC);
 			if (!engine->isFrameReady())
 			{
 				continue;

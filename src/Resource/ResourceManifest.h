@@ -153,7 +153,7 @@ struct ResourceManifest
 	// [LevelUp]
 	// Message supports {name} and {level}. Effect names are relative to
 	// ini/magic; the random list is used when no sex-specific entry applies.
-	std::string levelUpMessage = "{name}的等级得到提升！";
+	std::string levelUpMessage = "{name}的等级得到提升";
 	bool levelUpMessageDefined = false;
 	LevelUpEffectMode levelUpEffectMode = LevelUpEffectMode::Append;
 	std::vector<std::string> levelUpRandomEffects;

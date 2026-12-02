@@ -330,7 +330,7 @@ bool PartnerManager::equipOnePlayerGoodsOnPartner(
 	GoodsInfo& playerGoods = gm->goodsManager.goodsList[playerBagIndex];
 	if (playerGoods.goods == nullptr || playerGoods.goods->kind != gkEquipment)
 	{
-		setTransferMessage(message, "只能装备武器防具！");
+		setTransferMessage(message, "只能装备武器防具");
 		return false;
 	}
 	if (!gm->goodsManager.canEquipGoodsAt(
@@ -384,7 +384,7 @@ bool PartnerManager::equipOnePlayerGoodsOnPartner(
 		}
 		if (oldItemDestination < 0)
 		{
-			setTransferMessage(message, "物品栏位置已满！");
+			setTransferMessage(message, "物品栏位置已满");
 			return false;
 		}
 	}
@@ -481,7 +481,7 @@ bool PartnerManager::unequipPartnerGoodsToPlayerBag(
 	}
 	if (destinationIndex < 0)
 	{
-		setTransferMessage(message, "物品栏位置已满！");
+		setTransferMessage(message, "物品栏位置已满");
 		return false;
 	}
 

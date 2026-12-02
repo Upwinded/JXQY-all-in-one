@@ -525,7 +525,7 @@ void NPCActionRun::commitNextStep(Player* player, bool canWalkNextStep)
             }
             _npc->stepList.resize(0);
             _npc->beginStand();
-            gm->showMessage("体力不足!");
+            gm->showMessage("体力不足");
             return;
         }
         canWalkNextStep = true;

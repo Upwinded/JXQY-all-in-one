@@ -149,8 +149,8 @@ void ResourceSelectScene::startSaveTransfer(const std::string& path)
 	resourceInstallWorkerResult = result;
 	resourceInstallOperation = ResourceInstallOperation::SaveTransfer;
 	resourceInstallDialogState = ResourceInstallDialogState::TransferringSaves;
-	resourceInstallDialogMessage = action == SaveTransferAction::Export ? u8"正在导出存档…"
-		: action == SaveTransferAction::Import ? u8"正在导入存档…" : u8"正在读取存档包…";
+	resourceInstallDialogMessage = action == SaveTransferAction::Export ? u8"正在导出存档"
+		: action == SaveTransferAction::Import ? u8"正在导入存档" : u8"正在读取存档包";
 	refreshResourceInstallDialogControls();
 	resourceInstallRunner = std::make_unique<GameLoading::ExclusiveLoadingRunner>(
 		[action, slot, game, root, package, result, path](const GameLoading::LoadingCancellationToken& cancellation)
@@ -222,8 +222,8 @@ void ResourceSelectScene::finishSaveTransfer(const GameLoading::ExclusiveLoading
 	else if (completion.taskResult.succeeded())
 	{
 		resourceInstallDialogMessage = saveTransferAction == SaveTransferAction::Export
-			? u8"存档包已保存到所选位置，可发送到其他设备导入。"
-			: u8"存档导入完成，进入对应游戏后即可读取。";
+			? u8"存档包已保存到所选位置，可发送到其他设备导入"
+			: u8"存档导入完成，进入对应游戏后即可读取";
 		pendingSavePackage.reset();
 		saveNamespaceEntries = ResourceManager::instance().listSaveNamespaces();
 		selectedSaveNamespaceIndex = 0;
@@ -237,7 +237,7 @@ void ResourceSelectScene::finishSaveTransfer(const GameLoading::ExclusiveLoading
 			}
 		}
 	}
-	else if (resourceInstallDialogMessage.empty()) resourceInstallDialogMessage = u8"存档操作未完成，请重试。";
+	else if (resourceInstallDialogMessage.empty()) resourceInstallDialogMessage = u8"存档操作未完成，请重试";
 	refreshResourceInstallDialogControls();
 	semanticFocusVisible = focusManager.focusNode("install-primary");
 	updateFocusPresentation();

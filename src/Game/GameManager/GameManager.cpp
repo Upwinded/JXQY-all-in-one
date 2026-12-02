@@ -1090,8 +1090,7 @@ void GameManager::handleSystemResult(unsigned int systemResult, int selectedSave
 						std::string(u8"读档失败：") +
 							(lastLoadFailureMessage.empty()
 								? std::string(u8"未提供详细原因")
-								: lastLoadFailureMessage) +
-							u8"。",
+								: lastLoadFailureMessage),
 						15000);
 				}
 				clearLastLoadFailureMessage();
@@ -3193,19 +3192,21 @@ GameManager::CheatOperationResult GameManager::performCheatAction(
 		if (practiceMagic.level >= MAGIC_MAX_LEVEL)
 		{
 			return completeCheatOperation(false,
-				convert::formatString("%s已达到最高等级",
-					practiceMagic.magic->name.c_str()));
+				"“" + practiceMagic.magic->name + "”已达到最高等级");
 		}
 		if (!applyCheatPracticeMagicLevelIncrease())
 		{
 			return completeCheatOperation(false,
 				"当前修炼武功无法继续提升");
 		}
+		const std::string playerName = player->getDisplayName();
+		const std::string owner = playerName.empty() ? std::string{} : playerName + "的";
 		return completeCheatOperation(true,
-			convert::formatString("%s已提升至%d级",
-				practiceMagic.magic->name.c_str(), practiceMagic.level));
+			owner + "“" + practiceMagic.magic->name + "”已提升至"
+				+ std::to_string(practiceMagic.level) + "级");
 	}
 	case CheatAction::IncreasePlayerLevel:
+	{
 		if (player->level >= static_cast<int>(player->levelList.size()))
 		{
 			return completeCheatOperation(false, "角色已达到最高等级");
@@ -3214,8 +3215,11 @@ GameManager::CheatOperationResult GameManager::performCheatAction(
 		{
 			return completeCheatOperation(false, "当前角色无法继续提升");
 		}
+		const std::string playerName = player->getDisplayName();
 		return completeCheatOperation(true,
-			convert::formatString("角色已提升至%d级", player->level));
+			(playerName.empty() ? "角色" : playerName)
+				+ "已提升至" + std::to_string(player->level) + "级");
+	}
 	case CheatAction::AddMoney:
 	{
 		const int previousMoney = player->money;

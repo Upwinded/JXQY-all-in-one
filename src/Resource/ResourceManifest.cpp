@@ -412,7 +412,7 @@ bool ResourceManifest::loadFromBuffer(const char* data, int len)
 
 	levelUpMessageDefined = hasIniKey(ini, "LevelUp", "Message");
 	levelUpMessage = ini.get(
-		"LevelUp", "Message", "{name}的等级得到提升！");
+		"LevelUp", "Message", "{name}的等级得到提升");
 	levelUpEffectMode = toLowerAscii(trimAscii(
 		ini.get("LevelUp", "EffectMode", "Append"))) == "replace"
 		? LevelUpEffectMode::Replace : LevelUpEffectMode::Append;
@@ -576,7 +576,7 @@ ResourceManifest ResourceManifest::createDefault(const std::string& root)
 	manifest.specialActionModeDefined = false;
 	manifest.addLifeMode = ScriptAddLifeMode::PlayerRules;
 	manifest.addLifeModeDefined = false;
-	manifest.levelUpMessage = "{name}的等级得到提升！";
+	manifest.levelUpMessage = "{name}的等级得到提升";
 	manifest.levelUpRandomEffects.clear();
 	manifest.levelUpMaleEffect = "";
 	manifest.levelUpFemaleEffect = "";

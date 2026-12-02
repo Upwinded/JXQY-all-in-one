@@ -296,15 +296,15 @@ void Option::syncMoreSettings()
 	}
 	if (settingsHelp)
 	{
-		const char *moveHelp[] = {u8"手指点按优先步行；鼠标仍按 Shift 跑步。",
-		                          u8"手指点按允许时跑步，体力不足则步行。",
-		                          u8"手指点按时，体力够跑完整路线才跑。"};
+		const char *moveHelp[] = {u8"手指点按优先步行；鼠标仍按 Shift 跑步",
+		                          u8"手指点按允许时跑步，体力不足则步行",
+		                          u8"手指点按时，体力够跑完整路线才跑"};
 		settingsHelp->setStr(settingsPage == 1   ? moveHelp[static_cast<int>(Config::touchMoveMode)]
-		                     : settingsPage == 0 ? u8"界面主题在重新进入游戏后生效。"
-		                                         : u8"作弊设置仅本次运行有效。其他设置自动保存。");
+		                     : settingsPage == 0 ? u8"界面主题在重新进入游戏后生效"
+		                                         : u8"作弊设置仅本次运行有效。其他设置自动保存");
 		if (const auto jump = getComponentByName("ignoreJumpDisabledButton"); jump && jump->visible)
 		{
-			settingsHelp->setStr(u8"忽略禁跳可能影响剧情，不建议开启。");
+			settingsHelp->setStr(u8"忽略禁跳可能影响剧情，不建议开启");
 		}
 	}
 }
@@ -461,7 +461,7 @@ void Option::activateMoreSetting(const std::string &name)
 			syncMoreSettings();
 			if (settingsHelp)
 			{
-				settingsHelp->setStr(u8"视距设置保存失败，请重试。");
+				settingsHelp->setStr(u8"视距设置保存失败，请重试");
 			}
 			return;
 		}
@@ -487,7 +487,7 @@ void Option::activateMoreSetting(const std::string &name)
 			syncMoreSettings();
 			if (settingsHelp)
 			{
-				settingsHelp->setStr(u8"战斗设置保存失败，请重试。");
+				settingsHelp->setStr(u8"战斗设置保存失败，请重试");
 			}
 			return;
 		}
@@ -572,7 +572,7 @@ private:
 	{
 		layoutPending = false;
 		inputs = controller.getTouchLayoutInputs();
-		safeArea = inputs.safeArea.w > 0 && inputs.safeArea.h > 0 ? inputs.safeArea : rect;
+		safeArea = engine->getLogicalSafeArea();
 
 		const int gap = 10;
 		const int paneWidth = std::clamp(safeArea.w / 4, 144, 220);
@@ -594,10 +594,11 @@ private:
 
 		const Rect available = { safeArea.x + gap, safeArea.y + 46,
 			std::max(1, paneX - safeArea.x - gap * 2), std::max(1, safeArea.h - 106) };
-		const float scale = std::min(static_cast<float>(available.w) / std::max(1, safeArea.w),
-			static_cast<float>(available.h) / std::max(1, safeArea.h));
-		const int previewWidth = std::max(1, static_cast<int>(std::lround(safeArea.w * scale)));
-		const int previewHeight = std::max(1, static_cast<int>(std::lround(safeArea.h * scale)));
+		const Rect& window = inputs.logicalWindow;
+		const float scale = std::min(static_cast<float>(available.w) / std::max(1, window.w),
+			static_cast<float>(available.h) / std::max(1, window.h));
+		const int previewWidth = std::max(1, static_cast<int>(std::lround(window.w * scale)));
+		const int previewHeight = std::max(1, static_cast<int>(std::lround(window.h * scale)));
 		viewport = { available.x + (available.w - previewWidth) / 2,
 			available.y + (available.h - previewHeight) / 2, previewWidth, previewHeight };
 		updatePreview();
@@ -647,9 +648,9 @@ protected:
 			{
 				Rect control = controlStart;
 				control.x += static_cast<int>(std::lround(
-					static_cast<double>(event.eventX - dragStart.x) * safeArea.w / viewport.w));
+					static_cast<double>(event.eventX - dragStart.x) * inputs.logicalWindow.w / viewport.w));
 				control.y += static_cast<int>(std::lround(
-					static_cast<double>(event.eventY - dragStart.y) * safeArea.h / viewport.h));
+					static_cast<double>(event.eventY - dragStart.y) * inputs.logicalWindow.h / viewport.h));
 				placeSelected(control);
 			}
 			else if (event.eventType == ET_FINGERUP || (event.eventType == ET_MOUSEUP && event.eventData == MBC_MOUSE_LEFT))
@@ -745,8 +746,8 @@ protected:
 		engine->fillRect(viewport.x, viewport.y, viewport.w, viewport.h, 31, 40, 43, 255);
 		drawText(titleTexture, u8"虚拟按键布局调整", safeArea.x + 12, safeArea.y + 13, 22, 0xFFFFE3B0);
 		drawText(helpTexture, notice.empty() ? layout.valid
-			? u8"拖动按键或交互组，选中后可放大或缩小。"
-			: u8"红边标出冲突。请移开按键或缩小后再应用。" : notice,
+			? u8"拖动按键或交互组，选中后可放大或缩小"
+			: u8"红边标出冲突。请移开按键或缩小后再应用" : notice,
 			safeArea.x + 12, safeArea.y + safeArea.h - 38, 14, layout.valid ? 0xFFE8DDC4 : 0xFFFFA18F);
 		if (!drawArtwork())
 		{
@@ -823,14 +824,15 @@ private:
 
 	Rect project(const Rect& control) const
 	{
-		if (control.w <= 0 || control.h <= 0 || safeArea.w <= 0 || safeArea.h <= 0)
+		const Rect& window = inputs.logicalWindow;
+		if (control.w <= 0 || control.h <= 0 || window.w <= 0 || window.h <= 0)
 		{
 			return {};
 		}
-		const float x = static_cast<float>(viewport.w) / safeArea.w;
-		const float y = static_cast<float>(viewport.h) / safeArea.h;
-		return { viewport.x + static_cast<int>(std::lround((control.x - safeArea.x) * x)),
-			viewport.y + static_cast<int>(std::lround((control.y - safeArea.y) * y)),
+		const float x = static_cast<float>(viewport.w) / window.w;
+		const float y = static_cast<float>(viewport.h) / window.h;
+		return { viewport.x + static_cast<int>(std::lround((control.x - window.x) * x)),
+			viewport.y + static_cast<int>(std::lround((control.y - window.y) * y)),
 			static_cast<int>(std::lround(control.w * x)), static_cast<int>(std::lround(control.h * y)) };
 	}
 
@@ -920,7 +922,7 @@ private:
 	void placeSelected(Rect control)
 	{
 		control = TouchLayout::clampCustomBounds(control, static_cast<TouchLayout::Control>(selected), inputs);
-		draft.overrides[selected] = TouchLayout::toPlacement(control, safeArea);
+		draft.overrides[selected] = TouchLayout::toPlacement(control, inputs.logicalWindow);
 		updatePreview();
 	}
 
@@ -962,7 +964,7 @@ private:
 		if (!Config::save())
 		{
 			Config::touchLayout = previous;
-			notice = u8"布局保存失败，请重试。";
+			notice = u8"布局保存失败，请重试";
 			return;
 		}
 		stop(erOK);
@@ -997,7 +999,7 @@ private:
 		}
 		if (artworkReady)
 		{
-			Rect source = safeArea;
+			Rect source = inputs.logicalWindow;
 			engine->drawImage(artworkCanvas, &source, &viewport);
 		}
 		return artworkReady;

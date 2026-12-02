@@ -17,12 +17,12 @@ namespace
 	const char* FishUiManifest = "ini\\ui\\fishgame\\window.ini";
 	constexpr double Pi = 3.14159265358979323846;
 	const std::array<const char*, 6> DiceTalks = {
-		"不要走，决战到天亮。",
-		"谁掌控全局谁就能笑到最后。",
-		"放人一马会给自己创造机会。",
-		"别得意忘形，你很强，别人同样也很强，一山更比一山高。",
-		"你们这是自寻死路!",
-		"弱，便是你犯下的罪！",
+		"不要走，决战到天亮",
+		"谁掌控全局谁就能笑到最后",
+		"放人一马会给自己创造机会",
+		"别得意忘形，你很强，别人同样也很强，一山更比一山高",
+		"你们这是自寻死路",
+		"弱，便是你犯下的罪",
 	};
 
 	enum FishMovieIndex
@@ -669,8 +669,8 @@ void GambleMenu::updateResourceLayout()
 	else if (settled)
 	{
 		message = moneyDelta >= 0
-			? convert::formatString("你赢了%d两银子", moneyDelta)
-			: convert::formatString("你输了%d两银子", -moneyDelta);
+			? convert::formatString("赢了%d两银子", moneyDelta)
+			: convert::formatString("输了%d两银子", -moneyDelta);
 	}
 	else if (roundResolved)
 	{
@@ -678,7 +678,7 @@ void GambleMenu::updateResourceLayout()
 		message = convert::formatString("%d点%s，%s",
 			total,
 			total > 9 ? "大" : "小",
-			roundWin ? "你赢了" : "你输了");
+			roundWin ? "赢了" : "输了");
 	}
 	else
 	{
@@ -831,7 +831,7 @@ void GambleMenu::increaseDiceBet()
 	{
 		if (gm != nullptr)
 		{
-			gm->showMessage("银两不足！");
+			gm->showMessage("银两不足");
 		}
 	}
 	else if (engine != nullptr)
@@ -1193,7 +1193,7 @@ void GambleMenu::roll()
 			{
 				if (gm != nullptr)
 				{
-					gm->showMessage("请先下注！");
+					gm->showMessage("请先下注");
 				}
 			}
 		}
@@ -1223,7 +1223,7 @@ void GambleMenu::roll()
 	{
 		if (gm != nullptr)
 		{
-			gm->showMessage("不下注，开什么开！");
+			gm->showMessage("不下注，开什么开");
 		}
 		return;
 	}
@@ -1330,11 +1330,11 @@ void GambleMenu::finishGamble()
 	}
 	if (moneyDelta >= 0)
 	{
-		gm->showMessage(convert::formatString("你赢了%d两银子", moneyDelta));
+		gm->showMessage(convert::formatString("赢了%d两银子", moneyDelta));
 	}
 	else
 	{
-		gm->showMessage(convert::formatString("你输了%d两银子", -moneyDelta));
+		gm->showMessage(convert::formatString("输了%d两银子", -moneyDelta));
 	}
 	updateLabels();
 }
@@ -1436,7 +1436,7 @@ void GambleMenu::updateLabels()
 				}
 				else
 				{
-					resultText = win ? "赌局结束：你赢了！" : "赌局结束：你输了！";
+					resultText = win ? "赌局结束：赢了" : "赌局结束：输了";
 				}
 			}
 			else if (roundResolved)
@@ -1602,7 +1602,7 @@ void GambleMenu::requestExit()
 	if (miniGameRules && npcType == 1 && gm != nullptr && gm->player != nullptr
 		&& gm->player->money > 100 && diceState.npcMoney() > 0)
 	{
-		diceNpcTalk = "想走？你身上还有银两呢！";
+		diceNpcTalk = "想走？你身上还有银两呢";
 		updateLabels();
 		return;
 	}

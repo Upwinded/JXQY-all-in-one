@@ -231,7 +231,7 @@ void PartnerEquipMenu::configureControllerFocus()
 			gm->goodsManager.goodsList[playerIndex].goods->part);
 		if (slotIndex < 0)
 		{
-			gm->showMessage("只能装备武器防具！");
+			gm->showMessage("只能装备武器防具");
 			return;
 		}
 		equipFromPlayerSlot(playerIndex, slotIndex);

@@ -7,10 +7,10 @@
 
 namespace
 {
-	const char* PlayerWinTalk = "在命运的赌桌上，不在乎输赢的人，运气总不会太差！";
-	const char* PlayerLoseTalk = "一时的输赢并不重要，重要的是在重重的博弈中，不要迷失自己。";
+	const char* PlayerWinTalk = "在命运的赌桌上，不在乎输赢的人，运气总不会太差";
+	const char* PlayerLoseTalk = "一时的输赢并不重要，重要的是在重重的博弈中，不要迷失自己";
 	const char* PlayerTieTalk = "来，决战到天亮";
-	const char* NpcLoseTalk = "辛辛苦苦二十年，一赌回到解放前！";
+	const char* NpcLoseTalk = "辛辛苦苦二十年，一赌回到解放前";
 	const char* NpcWinTalk = "没银两了我这有，再来一局怎么样";
 	const char* NpcTieTalk = "太可惜了，再来一局";
 

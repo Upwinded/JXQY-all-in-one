@@ -38,6 +38,7 @@ public:
 
 	// 移动端是否启用外部资源目录扫描（用户在资源选择页切换，持久化到 config.ini）。
 	static bool externalResourcesEnabled;
+	static bool automaticUpdateCheckEnabled;
 #if defined(__ANDROID__)
 	static bool closeAndroidProcessOnExit;
 #endif

@@ -16,12 +16,12 @@
 #include <cctype>
 #include <cmath>
 
-#define GOODS_LOW_MSG "物品不足!"
+#define GOODS_LOW_MSG "物品不足"
 
-#define THEW_LOW_MSG "体力不足!"
-#define MANA_LOW_MSG "内力不足!"
-#define LIFE_LOW_MSG "生命不足!"
-#define RAGE_LOW_MSG "怒气不足!"
+#define THEW_LOW_MSG "体力不足"
+#define MANA_LOW_MSG "内力不足"
+#define LIFE_LOW_MSG "生命不足"
+#define RAGE_LOW_MSG "怒气不足"
 
 namespace
 {
@@ -897,14 +897,14 @@ void Player::syncEquipmentGrantedMagic(const std::map<std::string, int>& activeC
 	{
 		if (gm != nullptr && info != nullptr && info->magic != nullptr)
 		{
-			gm->showMessage(convert::formatString("武功%s已可使用", info->magic->name.c_str()));
+			gm->showMessage("武功“" + info->magic->name + "”已可使用");
 		}
 	};
 	auto showMagicUnavailable = [](MagicInfo* info)
 	{
 		if (gm != nullptr && info != nullptr && info->magic != nullptr)
 		{
-			gm->showMessage(convert::formatString("武功%s已不可使用", info->magic->name.c_str()));
+			gm->showMessage("武功“" + info->magic->name + "”已不可使用");
 		}
 	};
 
@@ -1778,7 +1778,7 @@ void Player::levelUp()
 	}
 
 	const std::string message = formatLevelUpMessage(
-		manifest.levelUpMessage, npcName, level);
+		manifest.levelUpMessage, getDisplayName(), level);
 	if (!message.empty())
 	{
 		gm->showMessage(message);

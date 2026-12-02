@@ -418,12 +418,21 @@ private:
 	std::shared_ptr<FlatTextButton> saveExportButton;
 	std::shared_ptr<FlatTextButton> saveImportButton;
 	std::shared_ptr<FlatTextButton> displaySettingsButton;
+	static constexpr int FontSettingsRow = 4;
+	static constexpr int AutomaticUpdateCheckSettingsRow = FontSettingsRow + 1;
+#if defined(__MOBILE__)
+	static constexpr int FirstDisplaySettingsRow = FontSettingsRow;
+#else
+	static constexpr int FirstDisplaySettingsRow = 0;
+#endif
 #if defined(__ANDROID__)
-	static constexpr int DisplaySettingsRowCount = 6;
+	static constexpr int AndroidExitSettingsRow = AutomaticUpdateCheckSettingsRow + 1;
+	static constexpr int DisplaySettingsRowCount = AndroidExitSettingsRow + 1;
 	bool pendingCloseAndroidProcessOnExit = false;
 #else
-	static constexpr int DisplaySettingsRowCount = 5;
+	static constexpr int DisplaySettingsRowCount = AutomaticUpdateCheckSettingsRow + 1;
 #endif
+	bool pendingAutomaticUpdateCheckEnabled = true;
 	std::array<std::shared_ptr<FlatTextButton>, DisplaySettingsRowCount>
 		displaySettingsPreviousButtons;
 	std::array<std::shared_ptr<FlatTextButton>, DisplaySettingsRowCount>

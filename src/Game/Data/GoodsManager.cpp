@@ -639,7 +639,7 @@ bool GoodsManager::addItem(const std::string & itemName, int num)
 	{
 		if (countFreeBagSlots(*this) < num)
 		{
-			gm->showMessage(u8"物品栏已满！！");
+			gm->showMessage(u8"物品栏已满");
 			return false;
 		}
 
@@ -660,7 +660,7 @@ bool GoodsManager::addItem(const std::string & itemName, int num)
 			const int freeIndex = findFreeBagIndex(*this);
 			if (freeIndex < 0)
 			{
-				gm->showMessage(u8"物品栏已满！！");
+				gm->showMessage(u8"物品栏已满");
 				return false;
 			}
 			if (!setGoodsListSlot(goodsList[freeIndex], instance.sourceFileName, instance, 1))
@@ -673,7 +673,7 @@ bool GoodsManager::addItem(const std::string & itemName, int num)
 		refreshEquipmentEffects();
 		if (lastIndex >= 0 && goodsList[lastIndex].goods != nullptr)
 		{
-			gm->showMessage(convert::formatString("得到%s!", goodsList[lastIndex].goods->name.c_str()));
+			gm->showMessage(convert::formatString("得到“%s”", goodsList[lastIndex].goods->name.c_str()));
 		}
 		return true;
 	}
@@ -687,7 +687,7 @@ bool GoodsManager::addItem(const std::string & itemName, int num)
 				goodsList[i].number = saturatingGoodsCountAdd(goodsList[i].number, num);
 				refreshEquipmentEffects();
 				updateMenu(static_cast<int>(i));
-				gm->showMessage(convert::formatString("得到%s!", goodsList[i].goods->name.c_str()));
+				gm->showMessage(convert::formatString("得到“%s”", goodsList[i].goods->name.c_str()));
 				return true;
 			}
 		}
@@ -697,7 +697,7 @@ bool GoodsManager::addItem(const std::string & itemName, int num)
 	{
 		if (countFreeBagSlots(*this) < num)
 		{
-			gm->showMessage(u8"物品栏已满！！");
+			gm->showMessage(u8"物品栏已满");
 			return false;
 		}
 		int lastIndex = -1;
@@ -706,7 +706,7 @@ bool GoodsManager::addItem(const std::string & itemName, int num)
 			int freeIndex = findFreeBagIndex(*this);
 			if (freeIndex < 0)
 			{
-				gm->showMessage(u8"物品栏已满！！");
+				gm->showMessage(u8"物品栏已满");
 				return false;
 			}
 			if (!setGoodsListSlot(goodsList[freeIndex], itemName, templateGoods, 1))
@@ -719,7 +719,7 @@ bool GoodsManager::addItem(const std::string & itemName, int num)
 		refreshEquipmentEffects();
 		if (lastIndex >= 0 && goodsList[lastIndex].goods != nullptr)
 		{
-			gm->showMessage(convert::formatString("得到%s!", goodsList[lastIndex].goods->name.c_str()));
+			gm->showMessage(convert::formatString("得到“%s”", goodsList[lastIndex].goods->name.c_str()));
 		}
 		return true;
 	}
@@ -733,10 +733,10 @@ bool GoodsManager::addItem(const std::string & itemName, int num)
 		}
 		refreshEquipmentEffects();
 		updateMenu(freeIndex);
-		gm->showMessage(convert::formatString("得到%s!", goodsList[freeIndex].goods->name.c_str()));
+				gm->showMessage(convert::formatString("得到“%s”", goodsList[freeIndex].goods->name.c_str()));
 		return true;
 	}
-	gm->showMessage(u8"物品栏已满！！");
+	gm->showMessage(u8"物品栏已满");
 	return false;
 }
 
@@ -827,14 +827,14 @@ bool GoodsManager::buyItem(const std::string & itemName, int num)
 	goods.initFromIni(itemName);
 	if (!goods.loadSucceeded)
 	{
-		gm->showMessage("物品数据无效！");
+		gm->showMessage("物品数据无效");
 		return false;
 	}
 	const int unitCost = goods.getBuyPrice(currentBuyPercent());
 	const int64_t totalCost = static_cast<int64_t>(unitCost) * num;
 	if (totalCost > INT_MAX || gm->player->money < totalCost)
 	{
-		gm->showMessage("金钱不足！");
+		gm->showMessage("金钱不足");
 		return false;
 	}
 	if (addItem(itemName, num))
@@ -842,7 +842,7 @@ bool GoodsManager::buyItem(const std::string & itemName, int num)
 		gm->player->setMoney(static_cast<int64_t>(gm->player->money) - totalCost);
 		return true;
 	}
-	gm->showMessage("物品栏位置已满！");
+	gm->showMessage("物品栏位置已满");
 	return false;
 }
 

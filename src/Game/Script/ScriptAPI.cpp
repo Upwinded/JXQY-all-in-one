@@ -9713,12 +9713,12 @@ void ScriptAPI::addMoney(int value)
 	gameManager->player->addMoney(value);
 	if (value > 0)
 	{
-		showMessage(convert::formatString("获得%d两银子！", value));
+		showMessage(convert::formatString("得到%d两银子", value));
 	}
 	else
 	{
 		const long long lostMoney = -static_cast<long long>(value);
-		showMessage(convert::formatString("失去%lld两银子！", lostMoney));
+		showMessage(convert::formatString("失去%lld两银子", lostMoney));
 	}
 }
 
@@ -10292,7 +10292,7 @@ bool ScriptAPI::showGamble(int cost, int npcType)
 	}
 	if (gameManager->player->money < cost)
 	{
-		gameManager->showMessage("金钱不足！");
+		gameManager->showMessage("金钱不足");
 		return false;
 	}
 	if (gameManager->menu == nullptr || gameManager->menu->gambleMenu == nullptr)
@@ -10390,7 +10390,7 @@ void ScriptAPI::showStealWin(const std::string& npcName, const std::string& succ
 	std::vector<StealGoodsEntry> entries = parseStealGoodsEntries(targetNPC->bagGoods);
 	if (entries.empty())
 	{
-		gameManager->showMessage("没有东西可偷！");
+		gameManager->showMessage("没有东西可偷");
 		return;
 	}
 	if (gameManager->menu == nullptr || gameManager->menu->chooseMenu == nullptr)
@@ -10436,12 +10436,12 @@ void ScriptAPI::showStealWin(const std::string& npcName, const std::string& succ
 		}
 		else
 		{
-			gameManager->showMessage("物品栏位置已满！");
+			gameManager->showMessage("物品栏位置已满");
 		}
 	}
 	else if (playerSteal < requiredSteal)
 	{
-		gameManager->showMessage("偷窃能力不足！");
+		gameManager->showMessage("偷窃能力不足");
 	}
 
 	const std::string& scriptName = success ? successScript : failScript;

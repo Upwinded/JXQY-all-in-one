@@ -55,11 +55,11 @@ struct Settings
 	std::array<int, 5> skillSlots = { 0, 1, 2, 3, 4 };
 	int medicineCount = 0;
 	std::array<std::optional<Placement>, ControlCount> overrides{};
+	bool usesLegacySafeArea = false;
 };
 
 struct Inputs
 {
-	Rect safeArea{};
 	Rect logicalWindow{};
 	std::array<Rect, ControlCount> controls{};
 	std::array<Rect, 4> fastInteractions{};
@@ -81,6 +81,7 @@ struct Layout
 Layout preview(const Inputs& inputs, const Settings& settings);
 Layout resolve(const Inputs& inputs, const Settings& settings);
 Rect clampCustomBounds(Rect bounds, Control control, const Inputs& inputs);
-Placement toPlacement(const Rect& bounds, const Rect& safeArea);
+Placement toPlacement(const Rect& bounds, const Rect& window);
+void rebaseLegacyPlacements(Settings& settings, const Rect& safeArea, const Rect& window);
 const char* controlName(Control control);
 }

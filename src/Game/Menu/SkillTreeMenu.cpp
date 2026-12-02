@@ -250,12 +250,26 @@ void SkillTreeMenu::confirmLearning()
 	notice = gm->magicManager.skillTreeLearningFailure(nodeIds[selected]);
 	if (notice.empty())
 	{
-		if (!confirming) { confirming = true; notice = u8"再次确认将花费 1 个技能点。"; }
+		if (!confirming) { confirming = true; notice = u8"再次确认将花费 1 个技能点"; }
 		else
 		{
 			const bool learned = gm->magicManager.learnSkillTreeNode(nodeIds[selected], &notice);
 			confirming = false;
-			if (learned) notice = u8"学习成功。";
+			if (learned)
+			{
+				const auto& nodes = gm->magicManager.skillTree().nodes;
+				const std::string playerName = gm->player->getDisplayName();
+				const std::string skillName = "“" + names[selected] + "”";
+				if (selected < nodes.size() && nodes[selected].currentLevel > 1)
+				{
+					const std::string owner = playerName.empty() ? std::string{} : playerName + "的";
+					notice = owner + skillName + "等级提升了";
+				}
+				else
+				{
+					notice = playerName + "学会了" + skillName;
+				}
+			}
 		}
 	}
 	else confirming = false;
