@@ -156,6 +156,42 @@ std::shared_ptr<Object> getPointerHitObject(GameManager* gameManager, int x, int
 }
 }
 
+class GameController::TouchControlsLayer final : public Element
+{
+public:
+	explicit TouchControlsLayer(GameController& controller) : controller(controller)
+	{
+		name = "TouchControls";
+		coverMouse = false;
+		canCallBack = true;
+		// Draw over the bottom bar and status column, below the other menu children.
+		setPriority(epMin - 2);
+	}
+
+	void onChildCallBack(PElement child) override
+	{
+		if (canHandleControls())
+		{
+			controller.onChildCallBack(child);
+		}
+	}
+
+protected:
+	bool acceptsPointerContact(EventTouchID id) const override
+	{
+		return canHandleControls() && controller.acceptsPointerContact(id);
+	}
+
+private:
+	GameController& controller;
+
+	bool canHandleControls() const
+	{
+		return controller.visible && controller.activated && controller.needEvents
+			&& (gm == nullptr || !gm->blocksWorldPointerInput());
+	}
+};
+
 GameController::GameController()
 	: touchControlsVisible(Config::showVirtualButtons)
 {
@@ -170,6 +206,7 @@ GameController::GameController()
 
 GameController::~GameController()
 {
+	freeResource();
 	removeAllChild();
 }
 
@@ -197,6 +234,11 @@ void GameController::freeResource()
 	virtualControlPointerTransactions.clear();
 	mouseWorldInputSuppressedUntilRelease = false;
 
+	if (touchControlsLayer != nullptr && touchControlsLayer->parent != nullptr)
+	{
+		touchControlsLayer->parent->removeChild(touchControlsLayer);
+	}
+	touchControlsLayer.reset();
 	freeComponent(joystickPanel);
 	freeComponent(skillPanel);
 }
@@ -210,10 +252,19 @@ void GameController::init()
 	worldInputWasEnabled = false;
 	mouseWorldInputSuppressedUntilRelease = !acceptsPointerContact(TOUCH_MOUSEID);
 
+	touchControlsLayer = std::make_shared<TouchControlsLayer>(*this);
+	if (gm != nullptr && gm->menu != nullptr)
+	{
+		gm->menu->addChild(touchControlsLayer);
+	}
+	else
+	{
+		addChild(touchControlsLayer);
+	}
 	joystickPanel = std::make_shared<JoystickPanel>();
-	addChild(joystickPanel);
+	touchControlsLayer->addChild(joystickPanel);
 	skillPanel = std::make_shared<SkillsPanel>();
-	addChild(skillPanel);
+	touchControlsLayer->addChild(skillPanel);
 	authoredTouchLayout = {};
 	const auto buttons = getTouchLayoutButtons(*joystickPanel, *skillPanel);
 	for (std::size_t index = 0; index < buttons.size(); ++index)
@@ -257,6 +308,7 @@ TouchLayout::Inputs GameController::getTouchLayoutInputs() const
 	TouchLayout::Inputs inputs = authoredTouchLayout;
 	if (engine != nullptr)
 	{
+		engine->getWindowSize(inputs.logicalWindow.w, inputs.logicalWindow.h);
 		inputs.safeArea = engine->getLogicalSafeArea();
 	}
 	if (gm != nullptr && gm->menu != nullptr)
@@ -364,6 +416,15 @@ void GameController::endTouchLayoutEditing()
 	blockedLayoutContacts.clear();
 	applyTouchLayout();
 	setTouchControlsVisible(touchControlsVisible);
+}
+
+void GameController::syncTouchControlsDrawing()
+{
+	if (touchControlsLayer != nullptr)
+	{
+		touchControlsLayer->visible = visible;
+		touchControlsLayer->canDraw = canDraw;
+	}
 }
 
 void GameController::setTouchControlsVisible(bool visible)

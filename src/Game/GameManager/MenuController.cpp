@@ -3179,6 +3179,14 @@ bool MenuController::onHandleUIAction(UIAction action)
 	return false;
 }
 
+void MenuController::onDraw()
+{
+	if (gm != nullptr && gm->controller != nullptr)
+	{
+		gm->controller->syncTouchControlsDrawing();
+	}
+}
+
 void MenuController::onDrawEnd()
 {
 	if (!visible || engine == nullptr

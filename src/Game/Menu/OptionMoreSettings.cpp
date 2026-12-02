@@ -773,7 +773,7 @@ protected:
 			{
 				if (auto image = circleTexture(visualState, artworkPainted[index]))
 				{
-					engine->drawImageWithAlpha(image, nullptr, &circle, 255);
+					drawPreviewImage(image, circle);
 				}
 			}
 			if (!artworkPainted[index])
@@ -919,8 +919,7 @@ private:
 
 	void placeSelected(Rect control)
 	{
-		control.x = std::clamp(control.x, safeArea.x, safeArea.x + std::max(0, safeArea.w - control.w));
-		control.y = std::clamp(control.y, safeArea.y, safeArea.y + std::max(0, safeArea.h - control.h));
+		control = TouchLayout::clampCustomBounds(control, static_cast<TouchLayout::Control>(selected), inputs);
 		draft.overrides[selected] = TouchLayout::toPlacement(control, safeArea);
 		updatePreview();
 	}
@@ -1032,6 +1031,31 @@ private:
 		return image;
 	}
 
+	void drawPreviewImage(const _shared_image& image, Rect destination)
+	{
+		const int left = std::max(destination.x, viewport.x);
+		const int top = std::max(destination.y, viewport.y);
+		const int right = std::min(destination.x + destination.w, viewport.x + viewport.w);
+		const int bottom = std::min(destination.y + destination.h, viewport.y + viewport.h);
+		if (left == destination.x && top == destination.y
+			&& right == destination.x + destination.w && bottom == destination.y + destination.h)
+		{
+			engine->drawImageWithAlpha(image, nullptr, &destination, 255);
+			return;
+		}
+		int width = 0, height = 0;
+		if (right <= left || bottom <= top || !engine->getImageSize(image, width, height))
+		{
+			return;
+		}
+		Rect source{ (left - destination.x) * width / destination.w,
+			(top - destination.y) * height / destination.h, 0, 0 };
+		source.w = (right - destination.x) * width / destination.w - source.x;
+		source.h = (bottom - destination.y) * height / destination.h - source.y;
+		Rect visible{ left, top, right - left, bottom - top };
+		engine->drawImageWithAlpha(image, &source, &visible, 255);
+	}
+
 	void drawInteractionGroup(int state)
 	{
 		static constexpr std::array<FlatButtonColor, 3> borders = {{
@@ -1059,8 +1083,8 @@ private:
 		int width = 0, height = 0;
 		if (engine->getImageSize(image, width, height) && width + 2 <= bounds.w && height <= bounds.h)
 		{
-			engine->drawImageWithAlpha(image, bounds.x + (bounds.w - width) / 2,
-				bounds.y + (bounds.h - height) / 2, 255);
+			drawPreviewImage(image, { bounds.x + (bounds.w - width) / 2,
+				bounds.y + (bounds.h - height) / 2, width, height });
 		}
 	}
 

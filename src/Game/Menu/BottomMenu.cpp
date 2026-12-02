@@ -39,6 +39,7 @@ BottomMenu::BottomMenu()
 {
 	name = "BottomMenu";
 	visible = true;
+	setPriority(epMin);
 	init();
 }
 

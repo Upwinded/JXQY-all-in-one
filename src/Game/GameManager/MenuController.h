@@ -384,6 +384,7 @@ private:
 	void updateControllerMenuSelection(
 		ControllerMenuRole role, bool selected);
 	virtual bool onHandleUIAction(UIAction action) override;
+	void onDraw() override;
 	virtual void onDrawEnd() override;
 	void updateLeftButtonChecks(bool stateVisible, bool equipVisible, bool practiceVisible);
 	void updateRightButtonChecks(bool goodsVisible, bool magicVisible, bool memoVisible);

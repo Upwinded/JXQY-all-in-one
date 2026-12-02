@@ -9,6 +9,7 @@ namespace TouchLayout
 namespace
 {
 constexpr int ReferenceShortSide = 500;
+constexpr int RoundControlEdgeAllowance = 9;
 constexpr std::size_t Group = index(Control::FastInteractions);
 
 bool present(const Rect& bounds)
@@ -42,6 +43,24 @@ bool inside(const Rect& bounds, const Rect& area)
 	return bounds.x >= area.x && bounds.y >= area.y
 		&& bounds.x + bounds.w <= area.x + area.w
 		&& bounds.y + bounds.h <= area.y + area.h;
+}
+
+Rect customRoundControlArea(const Inputs& inputs, const Rect& bounds)
+{
+	const Rect& safe = inputs.safeArea;
+	const Rect& window = inputs.logicalWindow;
+	if (!present(window))
+	{
+		return safe;
+	}
+	// Joysticks and action buttons share the same allowance at a bare edge.
+	// Keep very small controls at least half visible and honor system insets.
+	const int allowance = std::min(RoundControlEdgeAllowance, std::min(bounds.w, bounds.h) / 2);
+	const int left = safe.x == window.x ? allowance : 0;
+	const int top = safe.y == window.y ? allowance : 0;
+	const int right = safe.x + safe.w == window.x + window.w ? allowance : 0;
+	const int bottom = safe.y + safe.h == window.y + window.h ? allowance : 0;
+	return { safe.x - left, safe.y - top, safe.w + left + right, safe.h + top + bottom };
 }
 
 bool tooClose(const Rect& first, bool firstGroup, const Rect& second, bool secondGroup, int gap)
@@ -182,7 +201,8 @@ void validateHitAreas(Layout& layout, const Inputs& inputs)
 		{
 			continue;
 		}
-		if (!inside(bounds, inputs.safeArea) || hitsOccupiedArea(bounds, false))
+		const Rect area = layout.overridden[control] ? customRoundControlArea(inputs, bounds) : inputs.safeArea;
+		if (!inside(bounds, area) || hitsOccupiedArea(bounds, false))
 		{
 			layout.conflicts[control] = true;
 		}
@@ -407,9 +427,8 @@ bool applyPlacement(Rect& bounds, const Placement& placement, const Rect& safeAr
 	bounds = centered(x, safeArea.y + safeArea.h - units(placement.insetY), width, height);
 	return present(bounds);
 }
-}
 
-Layout preview(const Inputs& inputs, const Settings& settings)
+Layout buildLayout(const Inputs& inputs, const Settings& settings, bool preferAuthoredPositions)
 {
 	Layout result{};
 	const int shortSide = std::min(inputs.safeArea.w, inputs.safeArea.h);
@@ -430,7 +449,11 @@ Layout preview(const Inputs& inputs, const Settings& settings)
 		{
 			continue;
 		}
-		const auto position = placeControl(requested[control], control, inputs, result, shortSide, gap);
+		const Rect& preferred = requested[control];
+		const bool keepPreferred = preferAuthoredPositions && control != Group && !isMedicine(control)
+			&& inside(preferred, inputs.safeArea) && hasClearance(preferred, control, inputs, result, 0);
+		const auto position = keepPreferred ? std::optional<Rect>{ preferred }
+			: placeControl(preferred, control, inputs, result, shortSide, gap);
 		result.conflicts[control] = !position;
 		result.controls[control] = position.value_or(Rect{});
 		const Rect authored = control == Group ? groupBounds(inputs.fastInteractions) : inputs.controls[control];
@@ -457,6 +480,43 @@ Layout preview(const Inputs& inputs, const Settings& settings)
 	return result;
 }
 
+Layout previewCustomLayout(const Inputs& inputs, const Settings& settings)
+{
+	Layout result = buildLayout(inputs, settings, true);
+	if (!result.valid)
+	{
+		// An override saved with the previous spacing can depend on those default positions.
+		Layout spaced = buildLayout(inputs, settings, false);
+		if (spaced.valid)
+		{
+			return spaced;
+		}
+	}
+	return result;
+}
+}
+
+Layout preview(const Inputs& inputs, const Settings& settings)
+{
+	const Settings defaults;
+	if (present(inputs.safeArea) && settings.skillCount == defaults.skillCount
+		&& settings.skillSlots == defaults.skillSlots && settings.medicineCount == defaults.medicineCount
+		&& std::none_of(settings.overrides.begin(), settings.overrides.end(),
+			[](const auto& placement) { return placement.has_value(); }))
+	{
+		// The unchanged layout uses the same resource rectangles as before editing was added.
+		Layout result;
+		result.controls = inputs.controls;
+		std::fill(result.controls.begin() + index(Control::Medicine1),
+			result.controls.begin() + index(Control::Medicine3) + 1, Rect{});
+		result.controls[Group] = groupBounds(inputs.fastInteractions);
+		result.fastInteractions = inputs.fastInteractions;
+		result.valid = true;
+		return result;
+	}
+	return previewCustomLayout(inputs, settings);
+}
+
 Layout resolve(const Inputs& inputs, const Settings& settings)
 {
 	Layout result = preview(inputs, settings);
@@ -466,13 +526,21 @@ Layout resolve(const Inputs& inputs, const Settings& settings)
 	}
 	Settings fallback = settings;
 	fallback.overrides = {};
-	result = preview(inputs, fallback);
+	result = previewCustomLayout(inputs, fallback);
 	while (!result.valid && fallback.medicineCount > 0)
 	{
 		--fallback.medicineCount;
-		result = preview(inputs, fallback);
+		result = previewCustomLayout(inputs, fallback);
 	}
 	return result;
+}
+
+Rect clampCustomBounds(Rect bounds, Control control, const Inputs& inputs)
+{
+	const Rect area = control == Control::FastInteractions ? inputs.safeArea : customRoundControlArea(inputs, bounds);
+	bounds.x = std::clamp(bounds.x, area.x, area.x + std::max(0, area.w - bounds.w));
+	bounds.y = std::clamp(bounds.y, area.y, area.y + std::max(0, area.h - bounds.h));
+	return bounds;
 }
 
 Placement toPlacement(const Rect& bounds, const Rect& safeArea)

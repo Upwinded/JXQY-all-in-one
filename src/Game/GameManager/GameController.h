@@ -62,6 +62,7 @@ public:
 	void applyTouchLayout();
 	void beginTouchLayoutEditing();
 	void endTouchLayoutEditing();
+	void syncTouchControlsDrawing();
 	bool synchronizeInputLifecycle();
 	void processPhysicalInputFrame();
 	std::shared_ptr<NPC> getFriendlyMagicTarget();
@@ -83,6 +84,8 @@ public:
 		bool hostile = false);
 
 private:
+	class TouchControlsLayer;
+	std::shared_ptr<TouchControlsLayer> touchControlsLayer;
 	int _last_magic_index = -1;
 	bool touchControlsVisible;
 	std::uint32_t activeGamepadInstanceID = 0;

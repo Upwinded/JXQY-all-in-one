@@ -60,6 +60,7 @@ struct Settings
 struct Inputs
 {
 	Rect safeArea{};
+	Rect logicalWindow{};
 	std::array<Rect, ControlCount> controls{};
 	std::array<Rect, 4> fastInteractions{};
 	std::vector<Rect> occupiedAreas;
@@ -79,6 +80,7 @@ struct Layout
 // instead falls back to automatic placement and retains saved adjustments.
 Layout preview(const Inputs& inputs, const Settings& settings);
 Layout resolve(const Inputs& inputs, const Settings& settings);
+Rect clampCustomBounds(Rect bounds, Control control, const Inputs& inputs);
 Placement toPlacement(const Rect& bounds, const Rect& safeArea);
 const char* controlName(Control control);
 }
