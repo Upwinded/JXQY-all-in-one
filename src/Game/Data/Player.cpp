@@ -7,6 +7,9 @@
 #include "NPCManager.h"
 #include "ColorStyle.h"
 #include "../GameManager/GameManager.h"
+#include "../Config/Config.h"
+#include "../Menu/GoodsMenu.h"
+#include "../Menu/StateMenu.h"
 #include "../GameManager/SaveFileManager.h"
 #include "../../Resource/ResourceManager.h"
 
@@ -1119,38 +1122,7 @@ void Player::onUpdate()
 		result |= erRunDeathScript;
 		return;
 	}
-	if (shieldLife > 0)
-	{
-		if (getTime() - shieldBeginTime >= shieldLastTime)
-		{
-			shieldLife = 0;
-			if (auto shield = shieldEffect.lock())
-			{
-				if (!shield->vanishing)
-				{
-					shield->vanishing = true;
-					gm->magicManager.addSupportEffectEndExperience(*shield);
-					shield->beginExplode(shield->position);
-				}
-			}
-			shieldEffect.reset();
-		}
-		else
-		{
-			shieldBeginTime += ft;
-			if (shieldLastTime > ft) { shieldLastTime -= ft; } else { shieldLastTime = 0; }
-		}
-	}
-	else if (auto shield = shieldEffect.lock())
-	{
-		shieldLife = 0;
-		if (!shield->vanishing)
-		{
-			shield->vanishing = true;
-			shield->beginExplode(shield->position);
-		}
-		shieldEffect.reset();
-	}
+	updateLifeShield(ft);
 
 	if (poisoned && !isDying())
 	{
@@ -1185,86 +1157,7 @@ void Player::onUpdate()
 		return;
 	}
 
-	bool stateActionDone = false;
-	bool movementLockedByMagic = disableMoveMilliseconds > 0 && !isDying() && (isWalking() || isRunning() || isJumping());
-	updateActionLockTimers(ft);
-
-	if (petrified && !isDying())
-	{
-		clearFrozenState();
-		clearImmobilizedState();
-		if (petrifiedLastTime > ft)
-		{
-			petrifiedLastTime -= ft;
-			setTime(getTime() - ft);
-			stateActionDone = true;
-		}
-		else
-		{
-			auto lastT = ft - petrifiedLastTime;
-			setTime(getTime() - petrifiedLastTime);
-			clearPetrifiedState();
-			updateAction(lastT);
-			stateActionDone = true;
-		}
-	}
-	else if (immobilized && !isDying())
-	{
-		if (immobilizedLastTime > ft)
-		{
-			immobilizedLastTime -= ft;
-			setTime(getTime() - ft);
-			stateActionDone = true;
-		}
-		else
-		{
-			auto lastT = ft - immobilizedLastTime;
-			setTime(getTime() - immobilizedLastTime);
-			clearImmobilizedState();
-			updateAction(lastT);
-			stateActionDone = true;
-		}
-	}
-	else if (movementLockedByMagic)
-	{
-		setTime(getTime() - ft);
-		stateActionDone = true;
-	}
-
-	if (!stateActionDone)
-	{
-		if (frozen && !isDying())
-		{
-			if (frozenLastTime > ft)
-			{
-				frozenLastTime -= ft;
-				setTime(getTime() - ft / 2);
-				ft /= 2;
-			}
-			else
-			{
-				auto remainingFreezeTime = frozenLastTime;
-				setTime(getTime() - remainingFreezeTime / 2);
-				clearFrozenState();
-				ft = ft - remainingFreezeTime / 2;
-			}
-		}
-		else
-		{
-			clearFrozenState();
-		}
-
-		updateAction(ft);
-	}
-	if (isBouncing() && actionManager->getCurrentActionType() != acBounce)
-	{
-		updateBounceMovement(ft);
-	}
-	if (isMagicForcedMoving() && actionManager->getCurrentActionType() != acMagicForcedMove)
-	{
-		updateMagicForcedMovement(ft);
-	}
-	updateEquipmentLifeRestore(ft);
+	updateActionWithStatus(ft);
 
 	triggerTouchObjects();
 	processControlledNextAction();
@@ -1442,7 +1335,7 @@ void Player::freeResource()
 	{
 		gm->magicManager.tryCleanAttackMagic();
 	}
-	followNPC = "";
+	setFollowName({});
 	freeNPCRes();
 	stepList.resize(0);
 	cancelMoveResumeState();
@@ -1529,23 +1422,11 @@ void Player::hurt(std::shared_ptr<Effect> e, int hitRoll)
 	{
 		damage = 0;
 	}
-	if (damage > 0 && shieldLife > 0)
+	if (damage > 0)
 	{
-		if (damage > shieldLife)
+		damage = absorbShieldDamage(damage);
+		if (damage == 0)
 		{
-			damage -= shieldLife;
-			shieldLife = 0;
-			if (auto shield = shieldEffect.lock())
-			{
-				shield->vanishing = true;
-				shield->beginExplode(shield->position);
-			}
-			shieldEffect.reset();
-		}
-		else
-		{
-			shieldLife -= damage;
-			damage = 0;
 			triggerMagicWhenBeAttacked(*e);
 			applyOriginalOrdinaryMagicStatus(*e, effectLevel, applyAttachedEffects);
 			return;
@@ -1608,50 +1489,11 @@ void Player::hurtLife(int damage, bool ignoreDefense)
 	{
 		damage -= defend;
 	}
-	for (auto it = shieldEffects.begin(); it != shieldEffects.end(); )
-	{
-		if (auto shield = it->lock())
-		{
-			if (shield->vanishing || (shield->doing != ekFlying && shield->doing != ekExploding && shield->doing != ekHiding))
-			{
-				it = shieldEffects.erase(it);
-				continue;
-			}
-			damage -= getShieldEffectAmount(*shield);
-		}
-		else
-		{
-			it = shieldEffects.erase(it);
-			continue;
-		}
-		++it;
-	}
-	if (damage < 0) { damage = 0; }
-    if (damage > 0 && shieldLife > 0)
-	{
-		if (damage > shieldLife)
-		{
-			damage -= shieldLife;
-			shieldLife = 0;
-			if (auto shield = shieldEffect.lock())
-			{
-				shield->vanishing = true;
-				shield->beginExplode(shield->position);
-			}
-			shieldEffect.reset();
-		}
-		else
-		{
-			shieldLife -= damage;
-			return;
-		}
-	}
-	if (damage > 0)
-	{
-		damage = applyPartyDamageReduction(damage);
-		recordActualDamageForRage(damage);
-		addLife(-damage, false);
-	}
+	damage = applyLifeDamageShields(damage);
+	if (damage == 0) return;
+	damage = applyPartyDamageReduction(damage);
+	recordActualDamageForRage(damage);
+	addLife(-damage, false);
 }
 
 void Player::addExp(int aExp)

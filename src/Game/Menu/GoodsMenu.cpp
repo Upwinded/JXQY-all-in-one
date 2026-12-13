@@ -1,5 +1,8 @@
 #include "GoodsMenu.h"
 #include "../GameManager/GameManager.h"
+#include "BottomMenu.h"
+#include "EquipMenu.h"
+#include "ToolTip.h"
 #include "../../libconvert/libconvert.h"
 #include "BuySellMenu.h"
 #include "MenuResource.h"
@@ -160,35 +163,10 @@ void GoodsMenu::onEvent()
 			item[i]->resetHint();
 			continue;
 		}
-#ifndef __MOBILE__
-		if (gm->menu != nullptr && gm->menu->toolTip != nullptr
-			&& gm->menu->toolTip->supportsFullDetails() && (ret & erClick)
-			&& !(ret & (erDropped | erDragEnd))
-			&& gm->goodsManager.goodsListExists(listIndex))
+		if ((ret & (erClick | erShowHint | erHideHint)) && gm->menu &&
+			gm->menu->handleInventoryToolTip(getMySharedPtr(), item[i], ret, listIndex))
 		{
-			gm->menu->showGoodsToolTip(getMySharedPtr(),
-				gm->goodsManager.goodsList[listIndex].goods, item[i], true);
-			item[i]->resetHint();
 			continue;
-		}
-#endif
-		if (ret & erShowHint)
-		{
-			if (gm->goodsManager.goodsListExists(listIndex))
-			{
-				gm->menu->showGoodsToolTip(
-					getMySharedPtr(),
-					gm->goodsManager.goodsList[listIndex].goods,
-					item[i]);
-			}
-			else
-			{
-				gm->menu->toolTip->visible = false;
-			}
-		}
-		if (ret & erHideHint)
-		{
-			gm->menu->toolTip->visible = false;
 		}
 #ifdef __MOBILE__
 		if ((ret & erMouseRDown) || (ret & erClick))
@@ -291,118 +269,15 @@ void GoodsMenu::onEvent()
 					}
 				}
 			}
-			else if (item[i]->dropType == dtBuy && item[i]->dropIndex >= 0 && item[i]->dropIndex < BUYSELL_GOODS_COUNT)
+			else if (item[i]->dropType == dtBuy || item[i]->dropType == dtSell)
 			{
-				auto buySellMenu = BuySellMenu::getInstance();
-				if (buySellMenu != nullptr && buySellMenu->visible && buySellMenu->goodsList[item[i]->dropIndex].iniFile != "")
+				auto* shop = BuySellMenu::getInstance();
+				if (shop && ((item[i]->dropType == dtBuy && shop->bsKind == bsBuy)
+					|| (item[i]->dropType == dtSell && shop->bsKind == bsSell)))
 				{
-					if (buySellMenu->numberValid && buySellMenu->goodsList[item[i]->dropIndex].number <= 0)
-					{
-						gm->showMessage("该物品已售罄");
-					}
-					else if (gm->goodsManager.goodsList[item[i]->dragIndex].iniFile.empty())
-					{
-						if (gm->goodsManager.buyItem(buySellMenu->goodsList[item[i]->dropIndex].iniFile, 1))
-						{
-							std::string iniName = buySellMenu->goodsList[item[i]->dropIndex].iniFile;
-							updateMoney();
-							if (buySellMenu->numberValid)
-							{
-								buySellMenu->goodsList[item[i]->dropIndex].number--;
-								buySellMenu->updateGoods();
-							}
-							int idx = 0;
-							for (int j = 0; j < gm->goodsManager.listLength(); j++)
-							{
-								if (gm->goodsManager.goodsList[j].iniFile == iniName)
-								{
-									idx = j;
-									break;
-								}
-							}
-							gm->goodsManager.exchange(item[i]->dragIndex, idx);
-							updateGoods(i);
-							if (gm->goodsManager.isStoreIndex(idx))
-							{
-								updateGoods();
-							}
-							else if (gm->goodsManager.isBottomIndex(idx))
-							{
-								gm->menu->bottomMenu->updateGoodsItem();
-							}
-							else
-							{
-								gm->menu->equipMenu->updateGoods();
-							}
-						}
-
-					}
-					else if (gm->goodsManager.goodsList[item[i]->dragIndex].iniFile == buySellMenu->goodsList[item[i]->dropIndex].iniFile)
-					{
-						if (gm->goodsManager.buyItem(buySellMenu->goodsList[item[i]->dropIndex].iniFile, 1))
-						{
-							if (buySellMenu->numberValid)
-							{
-								buySellMenu->goodsList[item[i]->dropIndex].number--;
-								buySellMenu->updateGoods();
-							}
-							updateGoods(i);
-							updateMoney();
-						}
-					}
-				}			
+					shop->buyFromShopSlot(item[i]->dropIndex, listIndex);
+				}
 			}
-			else if (item[i]->dropType == dtSell && item[i]->dropIndex >= 0 && item[i]->dropIndex < BUYSELL_GOODS_COUNT)
-			{
-				if (BuySellMenu::getInstance() != nullptr && BuySellMenu::getInstance()->visible && BuySellMenu::getInstance()->goodsList[item[i]->dropIndex].iniFile != "")
-				{
-					if (gm->goodsManager.goodsList[item[i]->dragIndex].iniFile.empty())
-					{
-						if (gm->goodsManager.buyItem(BuySellMenu::getInstance()->goodsList[item[i]->dropIndex].iniFile, BuySellMenu::getInstance()->goodsList[item[i]->dropIndex].number))
-						{
-							std::string iniName = BuySellMenu::getInstance()->goodsList[item[i]->dropIndex].iniFile;
-							updateMoney();
-							BuySellMenu::getInstance()->goodsList[item[i]->dropIndex].clear();
-							BuySellMenu::getInstance()->updateGoods();
-
-
-							int idx = 0;
-							for (int j = 0; j < gm->goodsManager.listLength(); j++)
-							{
-								if (gm->goodsManager.goodsList[j].iniFile == iniName)
-								{
-									idx = j;
-									break;
-								}
-							}
-							gm->goodsManager.exchange(item[i]->dragIndex, idx);
-							updateGoods(i);
-							if (gm->goodsManager.isStoreIndex(idx))
-							{
-								updateGoods();
-							}
-							else if (gm->goodsManager.isBottomIndex(idx))
-							{
-								gm->menu->bottomMenu->updateGoodsItem();
-							}
-							else
-							{
-								gm->menu->equipMenu->updateGoods();
-							}
-						}
-					}
-					else if (gm->goodsManager.goodsList[item[i]->dragIndex].iniFile == BuySellMenu::getInstance()->goodsList[item[i]->dropIndex].iniFile)
-					{
-						if (gm->goodsManager.buyItem(BuySellMenu::getInstance()->goodsList[item[i]->dropIndex].iniFile, BuySellMenu::getInstance()->goodsList[item[i]->dropIndex].number))
-						{
-							BuySellMenu::getInstance()->goodsList[item[i]->dropIndex].clear();
-							BuySellMenu::getInstance()->updateGoods();
-							updateGoods(i);
-							updateMoney();
-						}
-					}
-				}			
-			}						
 		}
 	}
 }

@@ -5,6 +5,7 @@
 #include <climits>
 #include <cmath>
 #include <list>
+#include <optional>
 #include <unordered_set>
 #include <vector>
 
@@ -335,15 +336,20 @@ namespace
 
 	std::shared_ptr<NPC> findBestCollisionTarget(
 		const std::shared_ptr<Effect>& effect,
-		PointEx characterReach,
+		std::optional<PointEx>& cachedCharacterReach,
 		float& collisionFraction)
 	{
 		std::shared_ptr<NPC> bestTarget;
 		int bestPriority = INT_MAX;
 		collisionFraction = 1.0f;
 		if (effect->skipsCharacterCollision()) return bestTarget;
-        const auto& index = gm->map->spatialIndex;
-        if (index.width() <= 0 || index.height() <= 0) return bestTarget;
+		const auto& index = gm->map->spatialIndex;
+		if (index.width() <= 0 || index.height() <= 0) return bestTarget;
+		if (!cachedCharacterReach)
+		{
+			cachedCharacterReach = getCharacterCollisionReach();
+		}
+		PointEx characterReach = *cachedCharacterReach;
 		const Point startTile = effect->collisionSweepInitialized
 			? effect->collisionSweepStartPosition : effect->position;
 		const PointEx startOffset = effect->collisionSweepInitialized
@@ -422,7 +428,7 @@ namespace
 		{
 			return true;
 		}
-		if (!npc->isFighterLike() || !gm->npcManager->findNPC(npc))
+		if (!npc->isFighterLike() || !npc->isSceneOwned())
 		{
 			return false;
 		}
@@ -593,8 +599,12 @@ namespace
 
 void CollisionDetector::detectCollision()
 {
+	if (gm->effectManager->effectList.empty())
+	{
+		return;
+	}
 	auto effectList = gm->effectManager->effectList;
-	const PointEx characterReach = getCharacterCollisionReach();
+	std::optional<PointEx> characterReach;
 	const bool hasSpecialProjectile = std::any_of(
 		effectList.begin(),
 		effectList.end(),

@@ -110,7 +110,8 @@ void drawControllerHint(Engine* engine)
 		}
 	}
 	const auto labels = gameManager != nullptr
-		? ControllerPromptPresenter::formatItems(ControllerPromptPresenter::worldPromptItems(),
+		? ControllerPromptPresenter::formatItems(ControllerPromptPresenter::worldPromptItems(
+			gameManager->global.feature.allowFriendlyMagicTargets),
 			ControllerPromptPresenter::captureTheme(engine->inputActions()))
 		: std::vector<std::string>{"手柄已连接"};
 	ControllerPromptPresenter::draw(engine, labels, options, controllerHint->textures);
@@ -374,6 +375,13 @@ int Game::run()
 				EditorRunGameFailure::EngineInitialization;
 		}
 		return -1;
+	}
+
+	if (Config::touchLayout.placementFormat != TouchLayout::PlacementFormat::Pixels)
+	{
+		Rect window{};
+		Engine::getInstance()->getWindowSize(window.w, window.h);
+		Config::migrateTouchLayout(Engine::getInstance()->getLogicalSafeArea(), window);
 	}
 
 	auto& resourceManager = ResourceManager::instance();

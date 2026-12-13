@@ -54,6 +54,45 @@ namespace
 {
 constexpr UTime DefaultParasiticIntervalMilliseconds = 1000;
 
+// A counterattack can create another batch while the outer spell is still paused.
+class ScopedMagicPause
+{
+public:
+	explicit ScopedMagicPause(const std::shared_ptr<Element>& target)
+	{
+		if (target && !target->isPaused())
+		{
+			paused = target;
+			paused->setPaused(true);
+		}
+	}
+
+	ScopedMagicPause(ScopedMagicPause&&) noexcept = default;
+
+	~ScopedMagicPause()
+	{
+		if (paused) paused->setPaused(false);
+	}
+
+private:
+	std::shared_ptr<Element> paused;
+};
+
+struct SectorPattern
+{
+	int count;
+	double halfAngle;
+	double step;
+};
+
+SectorPattern getSectorPattern(int level)
+{
+	if (level < 4) return { 3, M_PI / 12, M_PI / 12 };
+	if (level < 7) return { 5, M_PI / 10, M_PI / 20 };
+	if (level < MAGIC_MAX_LEVEL) return { 7, M_PI / 5, M_PI / 15 };
+	return { 9, M_PI / 4, M_PI / 16 };
+}
+
 int clampMagicLevel(int level)
 {
 	if (level < 1)
@@ -403,7 +442,8 @@ void applyBeginPositionRules(const Magic& magic, std::shared_ptr<GameElement> us
 
 bool Magic::supportsFriendlyTarget(int effectLevel) const
 {
-	return effectLevel >= 1 && effectLevel <= MAGIC_MAX_LEVEL
+	return (gm == nullptr || gm->global.feature.allowFriendlyMagicTargets)
+		&& effectLevel >= 1 && effectLevel <= MAGIC_MAX_LEVEL
 		&& level[effectLevel].moveKind == mmkSelf
 		&& level[effectLevel].specialKind >= mskAddLife
 		&& level[effectLevel].specialKind <= mskChangeFlyIni
@@ -1993,7 +2033,7 @@ std::vector<std::shared_ptr<Effect>> Magic::addContinuousFlyEffect(std::shared_p
 	{
 		dir = getDirection(from, to);
 	}
-	gm->effectManager->setPaused(true);
+	ScopedMagicPause pause(gm->effectManager);
 	for (int i = 0; i < lvl; i++)
 	{
 		std::shared_ptr<Effect> e = std::make_shared<Effect>();
@@ -2049,7 +2089,6 @@ std::vector<std::shared_ptr<Effect>> Magic::addContinuousFlyEffect(std::shared_p
 		e->beginTime = e->getTime();
 		ret.push_back(e);
 	}
-	gm->effectManager->setPaused(false);
 	return ret;
 }
 
@@ -2057,7 +2096,7 @@ std::vector<std::shared_ptr<Effect>> Magic::addCircleEffect(std::shared_ptr<Magi
 {
 	std::vector<std::shared_ptr<Effect>> ret;
 	float angle = -M_PI;
-	gm->effectManager->setPaused(true);
+	ScopedMagicPause pause(gm->effectManager);
 	for (size_t i = 0; i < MAGIC_CIRCLE_COUNT; i++)
 	{
 		std::shared_ptr<Effect> e = std::make_shared<Effect>();
@@ -2090,7 +2129,6 @@ std::vector<std::shared_ptr<Effect>> Magic::addCircleEffect(std::shared_ptr<Magi
 		angle += MAGIC_CIRCLE_ANGLE_SPACE;
 		ret.push_back(e);
 	}
-	gm->effectManager->setPaused(false);
 	return ret;
 }
 
@@ -2098,7 +2136,7 @@ std::vector<std::shared_ptr<Effect>> Magic::addHeartCircleEffect(std::shared_ptr
 {
 	std::vector<std::shared_ptr<Effect>> ret;
 	float angle = -M_PI;
-	gm->effectManager->setPaused(true);
+	ScopedMagicPause pause(gm->effectManager);
 	for (size_t i = 0; i < MAGIC_CIRCLE_COUNT; i++)
 	{
 		std::shared_ptr<Effect> e = std::make_shared<Effect>();
@@ -2162,14 +2200,13 @@ std::vector<std::shared_ptr<Effect>> Magic::addHeartCircleEffect(std::shared_ptr
 		angle += MAGIC_CIRCLE_ANGLE_SPACE;
 		ret.push_back(e);
 	}
-	gm->effectManager->setPaused(false);
 	return ret;
 }
 
 std::vector<std::shared_ptr<Effect>> Magic::addHelixCircleEffect(std::shared_ptr<Magic> srcMagic, std::shared_ptr<GameElement> user, Point from, Point to, int lvl, int damage, int evade, int launcher)
 {
 	std::vector<std::shared_ptr<Effect>> ret;
-	gm->effectManager->setPaused(true);
+	ScopedMagicPause pause(gm->effectManager);
 	int startDir = getDirection(from, to, MAGIC_CIRCLE_COUNT);
 	startDir -= MAGIC_CIRCLE_COUNT / 4;
 	if (startDir < 0)
@@ -2217,191 +2254,62 @@ std::vector<std::shared_ptr<Effect>> Magic::addHelixCircleEffect(std::shared_ptr
 		angle += MAGIC_CIRCLE_ANGLE_SPACE;
 		ret.push_back(e);
 	}
-	gm->effectManager->setPaused(false);
 	return ret;
 }
 
 std::vector<std::shared_ptr<Effect>> Magic::addSectorEffect(std::shared_ptr<Magic> srcMagic, std::shared_ptr<GameElement> user, Point from, Point to, int lvl, int damage, int evade, int launcher, bool randTime)
 {
 	std::vector<std::shared_ptr<Effect>> ret;
-	gm->effectManager->setPaused(true);
+	ScopedMagicPause pause(gm->effectManager);
 	if (from == to && !preserveZeroMoveDirection(*srcMagic))
 	{
 		to = Map::getSubPoint(to, 0);
 	}
-	int dir = NPC::getDirection(from, to);
-	Point src = from;
-	//from = Map::getSubPoint(from, NPC::getDirection(from, to));
+	const auto pattern = getSectorPattern(lvl);
 	auto tempPos = Map::getTilePosition(to, from);
 	tempPos.y = (int)round(MapXRatio * tempPos.y);
-	float angle = atan2(-tempPos.x, tempPos.y); //dir * M_PI / 4;
-	if (lvl < 4)
+	float angle = atan2(-tempPos.x, tempPos.y);
+	angle -= pattern.halfAngle;
+	ret.reserve(pattern.count);
+	for (int i = 0; i < pattern.count; ++i)
 	{
-		angle -= M_PI / 12;
-		for (size_t i = 0; i < 3; i++)
+		auto e = std::make_shared<Effect>();
+		e->level = lvl;
+		e->user = user;
+		e->initFromMagic(srcMagic);
+		e->flyingDirection.x = (int)(-sin(angle) * 1000.0);
+		e->flyingDirection.y = (int)(cos(angle) * 1000.0);
+		e->direction = e->getDirection();
+		e->position = from;
+		e->src = e->position;
+		e->launcherKind = launcher;
+		e->damage = damage;
+		e->evade = evade;
+		if (randTime)
 		{
-			std::shared_ptr<Effect> e = std::make_shared<Effect>();
-			e->level = lvl;
-			e->user = user;
-			e->initFromMagic(srcMagic);
-			e->flyingDirection.x = (int)(-sin(angle) * 1000.0);// / TILE_HEIGHT);
-			e->flyingDirection.y = (int)(cos(angle) * 1000.0);// / TILE_WIDTH);
-			e->direction = e->getDirection();
-			e->position = from;
-			e->src = e->position;
-			e->launcherKind = launcher;
-			e->damage = damage;
-			e->evade = evade;
-
-			if (randTime)
-			{
-				e->waitTime += Engine::getInstance()->getRand(200);
-			}
-			e->lifeTime = e->getFlyinUTime();
-			if (e->waitTime > 0)
-			{
-				e->doing = ekHiding;
-			}
-			else
-			{
-				//e->doing = ekFlying;
-				e->beginFly();
-			}
-			e->calDest();
-
-			gm->effectManager->addEffect(e);
-			e->beginTime = e->getTime();
-			angle += M_PI / 12;
-
-			ret.push_back(e);
+			e->waitTime += Engine::getInstance()->getRand(200);
 		}
-	}
-	else if (lvl < 7)
-	{
-		angle -= M_PI / 10;
-		for (size_t i = 0; i < 5; i++)
+		if (e->waitTime > 0)
 		{
-			std::shared_ptr<Effect> e = std::make_shared<Effect>();
-			e->level = lvl;
-			e->user = user;
-			e->initFromMagic(srcMagic);
-			e->flyingDirection.x = (int)(-sin(angle) * 1000.0);// / TILE_HEIGHT);
-			e->flyingDirection.y = (int)(cos(angle) * 1000.0);// / TILE_WIDTH);
-			e->direction = e->getDirection();
-			e->position = from;
-			e->src = e->position;
-			e->launcherKind = launcher;
-			e->damage = damage;
-			e->evade = evade;
-
-			if (randTime)
-			{
-				e->waitTime += Engine::getInstance()->getRand(200);
-			}
-
-			if (e->waitTime > 0)
-			{
-				e->doing = ekHiding;
-			}
-			else
-			{
-				//e->doing = ekFlying;
-				e->beginFly();
-			}
-			e->calDest();
-			gm->effectManager->addEffect(e);
-			e->beginTime = e->getTime();
-			angle += M_PI / 20;
-			ret.push_back(e);
+			e->doing = ekHiding;
 		}
-	}
-	else if (lvl < MAGIC_MAX_LEVEL)
-	{
-		angle -= M_PI / 5;
-		for (size_t i = 0; i < 7; i++)
+		else
 		{
-
-			std::shared_ptr<Effect> e = std::make_shared<Effect>();
-			e->level = lvl;
-			e->user = user;
-			e->initFromMagic(srcMagic);
-
-			e->flyingDirection.x = (int)(-sin(angle) * 1000.0);// / TILE_HEIGHT);
-			e->flyingDirection.y = (int)(cos(angle) * 1000.0);// / TILE_WIDTH);
-			e->direction = e->getDirection();
-			e->position = from;
-			e->src = e->position;
-			e->launcherKind = launcher;
-			e->damage = damage;
-			e->evade = evade;
-
-			if (randTime)
-			{
-				e->waitTime += Engine::getInstance()->getRand(200);
-			}
-
-			if (e->waitTime > 0)
-			{
-				e->doing = ekHiding;
-			}
-			else
-			{
-				//e->doing = ekFlying;
-				e->beginFly();
-			}
-			e->calDest();
-			gm->effectManager->addEffect(e);
-			e->beginTime = e->getTime();
-			angle += M_PI / 15;
-			ret.push_back(e);
+			e->beginFly();
 		}
+		e->calDest();
+		gm->effectManager->addEffect(e);
+		e->beginTime = e->getTime();
+		angle += pattern.step;
+		ret.push_back(e);
 	}
-	else
-	{
-		angle -= M_PI / 4;
-		for (size_t i = 0; i < 9; i++)
-		{
-			std::shared_ptr<Effect> e = std::make_shared<Effect>();
-			e->level = lvl;
-			e->user = user;
-			e->initFromMagic(srcMagic);
-			e->flyingDirection.x = (int)(-sin(angle) * 1000.0);// / TILE_HEIGHT);
-			e->flyingDirection.y = (int)(cos(angle) * 1000.0);// / TILE_WIDTH);
-			e->direction = e->getDirection();
-			e->position = from;
-			e->src = e->position;
-			e->launcherKind = launcher;
-			e->damage = damage;
-			e->evade = evade;
-			if (randTime)
-			{
-				e->waitTime += Engine::getInstance()->getRand(200);
-			}
-
-			if (e->waitTime > 0)
-			{
-				e->doing = ekHiding;
-			}
-			else
-			{
-				//e->doing = ekFlying;
-				e->beginFly();
-			}
-			e->calDest();
-			gm->effectManager->addEffect(e);
-			e->beginTime = e->getTime();
-			angle += M_PI / 16;
-			ret.push_back(e);
-		}
-	}
-	gm->effectManager->setPaused(false);
 	return ret;
 }
 
 std::vector<std::shared_ptr<Effect>> Magic::addLineEffect(std::shared_ptr<Magic> srcMagic, std::shared_ptr<GameElement> user, Point from, Point to, int lvl, int damage, int evade, int launcher)
 {
 	std::vector<std::shared_ptr<Effect>> ret;
-	gm->effectManager->setPaused(true);
+	ScopedMagicPause pause(gm->effectManager);
 	{
 		Point tempTo = to;
 		if (from == to && !preserveZeroMoveDirection(*srcMagic))
@@ -2461,14 +2369,13 @@ std::vector<std::shared_ptr<Effect>> Magic::addLineEffect(std::shared_ptr<Magic>
 			ret.push_back(e);
 		}
 	}
-	gm->effectManager->setPaused(false);
 	return ret;
 }
 
 std::vector<std::shared_ptr<Effect>> Magic::addMoveLineEffect(std::shared_ptr<Magic> srcMagic, std::shared_ptr<GameElement> user, Point from, Point to, int lvl, int damage, int evade, int launcher)
 {
 	std::vector<std::shared_ptr<Effect>> ret;
-	gm->effectManager->setPaused(true);
+	ScopedMagicPause pause(gm->effectManager);
 	{
 		Point tempTo = to;
 		if (from == to && !preserveZeroMoveDirection(*srcMagic))
@@ -2524,7 +2431,6 @@ std::vector<std::shared_ptr<Effect>> Magic::addMoveLineEffect(std::shared_ptr<Ma
 			ret.push_back(e);
 		}
 	}
-	gm->effectManager->setPaused(false);
 	return ret;
 }
 
@@ -2575,7 +2481,7 @@ std::vector<std::shared_ptr<Effect>> Magic::addVMoveEffect(std::shared_ptr<Magic
 		ret.push_back(e);
 	};
 
-	gm->effectManager->setPaused(true);
+	ScopedMagicPause pause(gm->effectManager);
 	addMovingEffect({ 0.0f, 0.0f });
 	for (int i = 1; i <= lvl; i++)
 	{
@@ -2618,7 +2524,6 @@ std::vector<std::shared_ptr<Effect>> Magic::addVMoveEffect(std::shared_ptr<Magic
 			break;
 		}
 	}
-	gm->effectManager->setPaused(false);
 	return ret;
 }
 
@@ -2636,7 +2541,7 @@ std::vector<std::shared_ptr<Effect>> Magic::addRoundMoveEffect(std::shared_ptr<M
 		count = 1;
 	}
 
-	gm->effectManager->setPaused(true);
+	ScopedMagicPause pause(gm->effectManager);
 	for (int i = 0; i < count; i++)
 	{
 		std::shared_ptr<Effect> e = std::make_shared<Effect>();
@@ -2666,14 +2571,13 @@ std::vector<std::shared_ptr<Effect>> Magic::addRoundMoveEffect(std::shared_ptr<M
 		e->beginTime = e->getTime();
 		ret.push_back(e);
 	}
-	gm->effectManager->setPaused(false);
 	return ret;
 }
 
 std::vector<std::shared_ptr<Effect>> Magic::addSquareEffect(std::shared_ptr<Magic> srcMagic, std::shared_ptr<GameElement> user, Point from, Point to, int lvl, int damage, int evade, int launcher, int range)
 {
 	std::vector<std::shared_ptr<Effect>> ret;
-	gm->effectManager->setPaused(true);
+	ScopedMagicPause pause(gm->effectManager);
 	int mrange = 3 + ((lvl - 1) / 3) * 2;
 	if (range >= 0)
 	{
@@ -2722,23 +2626,20 @@ std::vector<std::shared_ptr<Effect>> Magic::addSquareEffect(std::shared_ptr<Magi
 		}
 		pos = Map::getSubPoint(pos, 3);
 	}
-	gm->effectManager->setPaused(false);
 	return ret;
 }
 
-std::vector<std::shared_ptr<Effect>> Magic::addWaveEffect(std::shared_ptr<Magic> srcMagic, std::shared_ptr<GameElement> user, Point from, Point to, int lvl, int damage, int evade, int launcher)
+namespace
+{
+std::vector<std::shared_ptr<Effect>> addRegionTileEffects(
+	const std::shared_ptr<Magic>& srcMagic, const std::shared_ptr<GameElement>& user,
+	const std::vector<MagicRegionFixedTile>& tiles, int lvl, int damage, int evade, int launcher)
 {
 	std::vector<std::shared_ptr<Effect>> ret;
-	gm->effectManager->setPaused(true);
-	Point tempTo = to;
-	if (from == to && !preserveZeroMoveDirection(*srcMagic))
-	{
-		tempTo = Map::getSubPoint(to, 0);
-	}
-	const auto tiles = getWaveMagicRegionTiles(from, NPC::getDirection(from, tempTo), lvl);
+	ret.reserve(tiles.size());
 	for (const auto& tile : tiles)
 	{
-		std::shared_ptr<Effect> e = std::make_shared<Effect>();
+		auto e = std::make_shared<Effect>();
 		e->user = user;
 		e->level = lvl;
 		e->initFromMagic(srcMagic);
@@ -2761,7 +2662,6 @@ std::vector<std::shared_ptr<Effect>> Magic::addWaveEffect(std::shared_ptr<Magic>
 		}
 		else
 		{
-			//e->doing = ekFlying;
 			e->beginFly();
 		}
 		e->calDest();
@@ -2769,14 +2669,26 @@ std::vector<std::shared_ptr<Effect>> Magic::addWaveEffect(std::shared_ptr<Magic>
 		e->beginTime = e->getTime();
 		ret.push_back(e);
 	}
-	gm->effectManager->setPaused(false);
 	return ret;
+}
+}
+
+std::vector<std::shared_ptr<Effect>> Magic::addWaveEffect(std::shared_ptr<Magic> srcMagic, std::shared_ptr<GameElement> user, Point from, Point to, int lvl, int damage, int evade, int launcher)
+{
+	ScopedMagicPause pause(gm->effectManager);
+	Point tempTo = to;
+	if (from == to && !preserveZeroMoveDirection(*srcMagic))
+	{
+		tempTo = Map::getSubPoint(to, 0);
+	}
+	const auto tiles = getWaveMagicRegionTiles(from, NPC::getDirection(from, tempTo), lvl);
+	return addRegionTileEffects(srcMagic, user, tiles, lvl, damage, evade, launcher);
 }
 
 std::vector<std::shared_ptr<Effect>> Magic::addCrossEffect(std::shared_ptr<Magic> srcMagic, std::shared_ptr<GameElement> user, Point from, Point to, int lvl, int damage, int evade, int launcher)
 {
 	std::vector<std::shared_ptr<Effect>> ret;
-	gm->effectManager->setPaused(true);
+	ScopedMagicPause pause(gm->effectManager);
 	int mrange = 3 + ((lvl - 1) / 3) * 2;
 	Point pos[4] = { from, from, from, from };
 	for (int i = 0; i < mrange; i++)
@@ -2816,14 +2728,13 @@ std::vector<std::shared_ptr<Effect>> Magic::addCrossEffect(std::shared_ptr<Magic
 			ret.push_back(e);
 		}
 	}
-	gm->effectManager->setPaused(false);
 	return ret;
 }
 
 std::vector<std::shared_ptr<Effect>> Magic::addTriangleEffect(std::shared_ptr<Magic> srcMagic, std::shared_ptr<GameElement> user, Point from, Point to, int lvl, int damage, int evade, int launcher)
 {
 	std::vector<std::shared_ptr<Effect>> ret;
-	gm->effectManager->setPaused(true);
+	ScopedMagicPause pause(gm->effectManager);
 	Point tempTo = to;
 	if (from == to && !preserveZeroMoveDirection(*srcMagic))
 	{
@@ -2888,13 +2799,11 @@ std::vector<std::shared_ptr<Effect>> Magic::addTriangleEffect(std::shared_ptr<Ma
 			ret.push_back(e);
 		}
 	}
-	gm->effectManager->setPaused(false);
 	return ret;
 }
 
 std::vector<std::shared_ptr<Effect>> Magic::addVTypeEffect(std::shared_ptr<Magic> srcMagic, std::shared_ptr<GameElement> user, Point from, Point to, int lvl, int damage, int evade, int launcher)
 {
-	std::vector<std::shared_ptr<Effect>> ret;
 	Point tempTo = to;
 	if (from == to && !preserveZeroMoveDirection(*srcMagic))
 	{
@@ -2903,41 +2812,8 @@ std::vector<std::shared_ptr<Effect>> Magic::addVTypeEffect(std::shared_ptr<Magic
 	int srcDir = NPC::getDirection(from, tempTo);
 	auto tiles = getVTypeMagicRegionTiles(from, srcDir, lvl);
 
-	gm->effectManager->setPaused(true);
-	for (const auto& tile : tiles)
-	{
-		std::shared_ptr<Effect> e = std::make_shared<Effect>();
-		e->user = user;
-		e->level = lvl;
-		e->initFromMagic(srcMagic);
-		e->direction = 0;
-		e->flyingDirection = { 0, 0 };
-		e->position = tile.position;
-		e->src = e->position;
-		e->launcherKind = launcher;
-		e->damage = damage;
-		e->evade = evade;
-		e->lifeTime = e->getFlyinUTime();
-		e->waitTime += tile.delayMilliseconds;
-		if (e->lifeTime == 0)
-		{
-			e->lifeTime = (unsigned int)(EFFECT_FRAME_TIME * 2);
-		}
-		if (e->waitTime > 0)
-		{
-			e->doing = ekHiding;
-		}
-		else
-		{
-			e->beginFly();
-		}
-		e->calDest();
-		gm->effectManager->addEffect(e);
-		e->beginTime = e->getTime();
-		ret.push_back(e);
-	}
-	gm->effectManager->setPaused(false);
-	return ret;
+	ScopedMagicPause pause(gm->effectManager);
+	return addRegionTileEffects(srcMagic, user, tiles, lvl, damage, evade, launcher);
 }
 
 std::vector<std::shared_ptr<Effect>> Magic::addRegionFileEffect(std::shared_ptr<Magic> srcMagic, std::shared_ptr<GameElement> user, Point from, Point to, int lvl, int damage, int evade, int launcher)
@@ -2968,7 +2844,7 @@ std::vector<std::shared_ptr<Effect>> Magic::addRegionFileEffect(std::shared_ptr<
 		return ret;
 	}
 
-	gm->effectManager->setPaused(true);
+	ScopedMagicPause pause(gm->effectManager);
 	for (const auto& item : *items)
 	{
 		std::shared_ptr<Effect> e = std::make_shared<Effect>();
@@ -3008,7 +2884,6 @@ std::vector<std::shared_ptr<Effect>> Magic::addRegionFileEffect(std::shared_ptr<
 		e->beginTime = e->getTime();
 		ret.push_back(e);
 	}
-	gm->effectManager->setPaused(false);
 	return ret;
 }
 
@@ -3299,19 +3174,22 @@ std::vector<std::shared_ptr<Effect>> Magic::addFullScreenEffect(std::shared_ptr<
 	e->evade = evade;
 	e->lifeTime = e->getSuperImageTime();
 	e->calDest();
-	gm->npcManager->setPaused(true);
-	gm->player->setPaused(true);
-	gm->objectManager->setPaused(true);
-	gm->effectManager->pauseAllEffect();
-	gm->effectManager->addEffect(e);
-	e->beginTime = e->getTime();
-	e->doing = ekSuperMode;
-	e->playSound(ekSuperMode);
-	e->run();
-	gm->npcManager->setPaused(false);
-	gm->player->setPaused(false);
-	gm->objectManager->setPaused(false);
-	gm->effectManager->resumeAllEffect();
+	{
+		std::vector<ScopedMagicPause> pauses;
+		pauses.reserve(gm->effectManager->effectList.size() + 3);
+		pauses.emplace_back(gm->npcManager);
+		pauses.emplace_back(gm->player);
+		pauses.emplace_back(gm->objectManager);
+		for (const auto& effect : gm->effectManager->effectList)
+		{
+			pauses.emplace_back(effect);
+		}
+		gm->effectManager->addEffect(e);
+		e->beginTime = e->getTime();
+		e->doing = ekSuperMode;
+		e->playSound(ekSuperMode);
+		e->run();
+	}
 	auto caster = std::dynamic_pointer_cast<NPC>(user);
 
 	std::vector<std::shared_ptr<NPC>> damageList;
@@ -3347,30 +3225,31 @@ std::vector<std::shared_ptr<Effect>> Magic::addFullScreenEffect(std::shared_ptr<
 	}
 	std::shared_ptr<Effect> oriE = e;
 	std::vector<std::shared_ptr<Effect>> ret;
-	gm->effectManager->setPaused(true);
-	for (size_t i = 0; i < damageList.size(); i++)
 	{
-		damageList[i]->directHurt(oriE);
-		e = std::make_shared<Effect>();
-		e->user = user;
-		e->level = lvl;
-		e->initFromMagic(srcMagic, dispatchContext);
-		e->flyingDirection = { 0, 0 };
-		e->position = damageList[i]->getPosition();
-		e->src = e->position;
-		e->offset = damageList[i]->getOffset();
-		e->direction = 0;
-		e->lifeTime = 0;
-		e->launcherKind = launcher;
+		ScopedMagicPause pause(gm->effectManager);
+		for (size_t i = 0; i < damageList.size(); i++)
+		{
+			damageList[i]->directHurt(oriE);
+			e = std::make_shared<Effect>();
+			e->user = user;
+			e->level = lvl;
+			e->initFromMagic(srcMagic, dispatchContext);
+			e->flyingDirection = { 0, 0 };
+			e->position = damageList[i]->getPosition();
+			e->src = e->position;
+			e->offset = damageList[i]->getOffset();
+			e->direction = 0;
+			e->lifeTime = 0;
+			e->launcherKind = launcher;
 
-		e->damage = damage;
-		e->evade = evade;
-		e->lifeTime = e->getExplodinUTime();
-		e->calDest();
-		gm->effectManager->addEffect(e);
-		e->beginExplode(e->position);		
+			e->damage = damage;
+			e->evade = evade;
+			e->lifeTime = e->getExplodinUTime();
+			e->calDest();
+			gm->effectManager->addEffect(e);
+			e->beginExplode(e->position);
+		}
 	}
-	gm->effectManager->setPaused(false);
 	gm->effectManager->deleteEffect(oriE);
 	return ret;
 }

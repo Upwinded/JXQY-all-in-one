@@ -6,6 +6,10 @@
 #include "../../libconvert/libconvert.h"
 #include "../../File/log.h"
 #include "../GameManager/GameManager.h"
+#include "../Menu/BottomMenu.h"
+#include "../Menu/EquipMenu.h"
+#include "../Menu/MagicMenu.h"
+#include "../Menu/PracticeMenu.h"
 #include "../GameManager/SaveFileManager.h"
 #include "../../File/File.h"
 

@@ -7,6 +7,10 @@
 #include <cmath>
 #include "GameController.h"
 #include "GameManager.h"
+#include "../Menu/BottomMenu.h"
+#include "../Menu/JoystickPanel.h"
+#include "../Menu/SkillsPanel.h"
+#include "../Menu/TopMenu.h"
 #include "../Config/Config.h"
 #include "../Menu/MinimapToggleButton.h"
 #include "../Menu/MapThumbnailMenu.h"
@@ -361,9 +365,9 @@ void GameController::applyTouchLayout()
 	}
 	cancelWorldViewportInput();
 	const auto inputs = getTouchLayoutInputs();
-	if (engine != nullptr && Config::touchLayout.usesLegacySafeArea)
+	if (engine != nullptr && Config::touchLayout.placementFormat != TouchLayout::PlacementFormat::Pixels)
 	{
-		TouchLayout::rebaseLegacyPlacements(Config::touchLayout, engine->getLogicalSafeArea(), inputs.logicalWindow);
+		Config::migrateTouchLayout(engine->getLogicalSafeArea(), inputs.logicalWindow);
 	}
 	auto settings = Config::touchLayout;
 	const int slotCount = gm == nullptr ? 0 : std::clamp(gm->goodsManager.bottomCount(), 0, GOODS_TOOLBAR_COUNT);
@@ -841,7 +845,8 @@ void GameController::clearFriendlyMagicTargets()
 
 std::shared_ptr<NPC> GameController::getFriendlyMagicTarget()
 {
-	if (!canHandleWorldInput() || gm->player->isControllingCharacter())
+	if (!canHandleWorldInput() || !gm->global.feature.allowFriendlyMagicTargets
+		|| gm->player->isControllingCharacter())
 	{
 		clearFriendlyMagicTargets();
 		return nullptr;
@@ -1459,7 +1464,8 @@ void GameController::handlePhysicalInput()
 	{
 		cycleControllerInteractionTarget();
 	}
-	if (engine->consumeInputAction(GameInput::InputAction::CycleFriendlyTarget))
+	if (engine->consumeInputAction(GameInput::InputAction::CycleFriendlyTarget)
+		&& gm->global.feature.allowFriendlyMagicTargets)
 	{
 		cycleControllerFriendlyTarget();
 	}

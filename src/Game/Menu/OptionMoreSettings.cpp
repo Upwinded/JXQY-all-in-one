@@ -935,22 +935,12 @@ private:
 		auto defaults = displayedSettings();
 		defaults.overrides = {};
 		const Rect original = TouchLayout::preview(inputs, defaults).controls[selected];
-		Rect control = layout.controls[selected];
-		const int reference = original.w;
-		if (reference <= 0)
+		const Rect current = layout.controls[selected];
+		const Rect next = TouchLayout::resizeControl(static_cast<TouchLayout::Control>(selected), current, original, direction);
+		if (next.w != current.w)
 		{
-			return;
+			placeSelected(next);
 		}
-		const int width = std::clamp(control.w + direction * std::max(1, reference / 20),
-			(reference * 3 + 3) / 4, reference * 5 / 4);
-		const int height = static_cast<std::size_t>(selected) == fastInteractionsIndex
-			? std::max(1, static_cast<int>(std::lround(static_cast<double>(width) * original.h / reference)))
-			: width;
-		control.x += (control.w - width) / 2;
-		control.y += (control.h - height) / 2;
-		control.w = width;
-		control.h = height;
-		placeSelected(control);
 	}
 
 	void apply()

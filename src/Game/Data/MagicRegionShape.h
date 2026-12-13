@@ -1,10 +1,9 @@
 #pragma once
 
 #include <algorithm>
-#include <cstdlib>
-#include <limits>
 #include <vector>
 #include "../GameTypes.h"
+#include "TileGeometry.h"
 
 struct MagicRegionFixedTile
 {
@@ -14,56 +13,12 @@ struct MagicRegionFixedTile
 
 inline int normalizeMagicRegionDirection(int direction)
 {
-	int normalized = direction % 8;
-	return normalized < 0 ? normalized + 8 : normalized;
+	return TileGeometry::normalizeDirection(direction);
 }
 
 inline Point getMagicRegionSubPoint(Point from, int direction)
 {
-	direction = normalizeMagicRegionDirection(direction);
-	int line = std::abs(from.y % 2);
-	auto addCoordinate = [](int value, int offset)
-	{
-		const long long result = static_cast<long long>(value) + offset;
-		return static_cast<int>(std::clamp(result,
-			static_cast<long long>((std::numeric_limits<int>::min)()),
-			static_cast<long long>((std::numeric_limits<int>::max)())));
-	};
-	Point to = from;
-	switch (direction)
-	{
-	case 0:
-		to.y = addCoordinate(to.y, 2);
-		break;
-	case 1:
-		to.y = addCoordinate(to.y, 1);
-		to.x = addCoordinate(to.x, line - 1);
-		break;
-	case 2:
-		to.x = addCoordinate(to.x, -1);
-		break;
-	case 3:
-		to.y = addCoordinate(to.y, -1);
-		to.x = addCoordinate(to.x, line - 1);
-		break;
-	case 4:
-		to.y = addCoordinate(to.y, -2);
-		break;
-	case 5:
-		to.y = addCoordinate(to.y, -1);
-		to.x = addCoordinate(to.x, line);
-		break;
-	case 6:
-		to.x = addCoordinate(to.x, 1);
-		break;
-	case 7:
-		to.y = addCoordinate(to.y, 1);
-		to.x = addCoordinate(to.x, line);
-		break;
-	default:
-		break;
-	}
-	return to;
+	return TileGeometry::neighbor(from, direction);
 }
 
 inline int getMagicRegionShapeRange(int level)

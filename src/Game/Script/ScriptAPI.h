@@ -10,6 +10,11 @@
 #include "../../File/RootedResourceReader.h"
 #include "../Loading/ExclusiveLoadingRunner.h"
 
+namespace ScriptLoading
+{
+struct PreparedSaveResources;
+}
+
 class GameManager;
 class Engine;
 struct ExactScriptExecutionResult;
@@ -458,6 +463,10 @@ private:
 			const std::string& generationDirectory,
 			const std::function<bool()>& ownerCheckpoint)>&
 				generationLoadOverride = {});
+	GameLoading::LoadingTaskResult finishPreparedGameLoad(
+		const std::string& preparedDirectory,
+		ScriptLoading::PreparedSaveResources& preparedResources,
+		const std::function<bool()>& ownerCheckpoint);
 	bool loadGameFromGeneration(
 		const std::string& generationDirectory,
 		const std::function<bool()>& ownerCheckpoint = {},

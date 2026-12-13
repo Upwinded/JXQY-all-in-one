@@ -1,4 +1,6 @@
 #include "MenuController.h"
+#include "../Menu/Menu.h"
+#include "../Menu/NpcInfoPanel.h"
 #include "../../Engine/Engine.h"
 #include "../Menu/SystemNotice.h"
 #include "GameController.h"
@@ -3505,6 +3507,48 @@ void MenuController::showSystemNotice(
 			std::string(u8"系统：") + str,
 			duration);
 	}
+}
+
+bool MenuController::openGoodsDetailsOnClick(const PElement& owner, const std::shared_ptr<Item>& slot,
+	unsigned int events, const std::shared_ptr<Goods>& goods)
+{
+#ifndef __MOBILE__
+	if ((events & erClick) && !(events & (erDropped | erDragEnd)) &&
+		goods && slot && toolTip && toolTip->supportsFullDetails())
+	{
+		showGoodsToolTip(owner, goods, slot, true);
+		slot->resetHint();
+		return true;
+	}
+#endif
+	return false;
+}
+
+void MenuController::updateGoodsHint(const PElement& owner, const std::shared_ptr<Item>& slot,
+	unsigned int events, const std::shared_ptr<Goods>& goods)
+{
+	if (!toolTip) return;
+	if ((events & erHideHint) || ((events & erShowHint) && !goods))
+	{
+		toolTip->visible = false;
+	}
+	else if (events & erShowHint)
+	{
+		showGoodsToolTip(owner, goods, slot);
+	}
+}
+
+bool MenuController::handleInventoryToolTip(const PElement& owner, const std::shared_ptr<Item>& slot,
+	unsigned int events, int listIndex)
+{
+	auto& inventory = gm->goodsManager;
+	const auto goods = inventory.goodsListExists(listIndex) ? inventory.goodsList[listIndex].goods : nullptr;
+	if (openGoodsDetailsOnClick(owner, slot, events, goods))
+	{
+		return true;
+	}
+	updateGoodsHint(owner, slot, events, goods);
+	return false;
 }
 
 bool MenuController::showGoodsToolTip(

@@ -8,7 +8,6 @@
 #include "../../Weather/Weather.h"
 #include "GameController.h"
 #include "MenuController.h"
-#include "../Menu/Menu.h"
 #include <functional>
 #include <atomic>
 #include <mutex>

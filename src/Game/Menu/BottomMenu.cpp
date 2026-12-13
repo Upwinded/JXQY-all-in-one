@@ -2,6 +2,12 @@
 #include "ControllerTransferCoordinator.h"
 #include "../../libconvert/libconvert.h"
 #include "../GameManager/GameManager.h"
+#include "ColumnMenu.h"
+#include "EquipMenu.h"
+#include "GoodsMenu.h"
+#include "MagicMenu.h"
+#include "PracticeMenu.h"
+#include "ToolTip.h"
 #include "../Data/Global.h"
 #include "MenuResource.h"
 
@@ -248,36 +254,10 @@ void BottomMenu::onEvent()
 		}
 		int ret = goodsItem[i]->getResult();
 		int listIndex = gm->goodsManager.bottomIndex(i);
-#ifndef __MOBILE__
-		if (gm->menu != nullptr && gm->menu->toolTip != nullptr
-			&& gm->menu->toolTip->supportsFullDetails() && (ret & erClick)
-			&& !(ret & (erDropped | erDragEnd))
-			&& gm->goodsManager.goodsListExists(listIndex))
+		if ((ret & (erClick | erShowHint | erHideHint)) && gm->menu &&
+			gm->menu->handleInventoryToolTip(getMySharedPtr(), goodsItem[i], ret, listIndex))
 		{
-			gm->menu->showGoodsToolTip(getMySharedPtr(),
-				gm->goodsManager.goodsList[listIndex].goods, goodsItem[i], true);
-			goodsItem[i]->resetHint();
 			continue;
-		}
-#endif
-		if (ret & erShowHint)
-		{
-			if (gm->goodsManager.goodsListExists(listIndex))
-			{
-				gm->menu->showGoodsToolTip(
-					getMySharedPtr(),
-					gm->goodsManager.goodsList[listIndex].goods,
-					goodsItem[i]);
-			}
-			else
-			{
-				gm->menu->toolTip->visible = false;
-			}
-			
-		}
-		if (ret & erHideHint)
-		{
-			gm->menu->toolTip->visible = false;
 		}
 		if ((ret & erMouseLDown) || (ret & erMouseRDown)
 			|| (ret & erClick) || (ret & erDropped))

@@ -3,6 +3,7 @@
 #include "Map.h"
 #include "ProjectedMovement.h"
 #include "../GameManager/GameManager.h"
+#include "../Config/Config.h"
 
 
 GameElement::GameElement()

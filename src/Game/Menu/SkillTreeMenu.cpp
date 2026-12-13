@@ -1,5 +1,6 @@
 #include "SkillTreeMenu.h"
 #include "../GameManager/GameManager.h"
+#include "MagicMenu.h"
 #include "../../Engine/Engine.h"
 
 #include <algorithm>

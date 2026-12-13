@@ -3,6 +3,7 @@
 #include "../ProjectedMovement.h"
 #include "../Player.h"
 #include "../../GameManager/GameManager.h"
+#include "../../Config/Config.h"
 #include "../../../Image/IMP.h"
 #include <cmath>
 

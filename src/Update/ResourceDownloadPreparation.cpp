@@ -414,6 +414,25 @@ ResourceDownloadPreparationResult prepareResourceDownload(
 		currentEngineVersion,
 		installedArtifacts,
 		requestedMode);
+	return preparePlannedResourceDownload(catalog, plan, currentEngineVersion, catalogSources, workspacePath,
+		installedResourceRoots, progress, artifactDownloader, catalogDownloader, partialDownloadDirectory);
+}
+
+ResourceDownloadPreparationResult preparePlannedResourceDownload(
+	const Catalog& catalog, const ResourceDownloadPlan& plan,
+	const std::string& currentEngineVersion, const CatalogMirrorSources& catalogSources,
+	const std::filesystem::path& workspacePath, const InstalledResourceRootMap& installedResourceRoots,
+	const ResourceDownloadPreparationProgressCallback& progress,
+	const ResourceArtifactDownloadFunction& artifactDownloader,
+	const CatalogDownloadFunction& catalogDownloader,
+	const std::filesystem::path& partialDownloadDirectory)
+{
+	ResourceDownloadPreparationResult result;
+	result.workspacePath = workspacePath;
+	if (currentEngineVersion.empty() || catalogSources.catalogUrls.empty() || workspacePath.empty())
+	{
+		return result;
+	}
 	result.planStatus = plan.status;
 	result.failedGameId = plan.blockingGameId;
 	result.totalDownloadBytes = plan.totalDownloadBytes;

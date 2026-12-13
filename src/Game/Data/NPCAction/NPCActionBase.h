@@ -67,5 +67,12 @@ protected:
     // 判断战斗动作是否可用（处于战斗状态且动作资源可用）
     bool isFightActionAvailable(NPCActionType normalAction, NPCActionType fightAction) const;
     bool shouldDisplayFightAction(NPCActionType normalAction, NPCActionType fightAction) const;
+    struct ChaseTarget
+    {
+        Point position;
+        bool visible;
+    };
+    std::optional<ChaseTarget> resolveChaseTarget(const std::shared_ptr<NPC>& target) const;
+    NPCActionType chooseFollowMovement(Point destination) const;
     NPC* _npc = nullptr; // 关联的NPC对象
 };

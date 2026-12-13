@@ -50,6 +50,7 @@ public:
 	static std::string fontId;
 
 	static void load();
+	static void migrateTouchLayout(const Rect& safeArea, const Rect& window);
 	static bool save();
 	static float getMusicVolume();
 	static float getSoundVolume();

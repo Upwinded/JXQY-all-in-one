@@ -4,6 +4,10 @@
 #include "../../File/log.h"
 #include "../../libconvert/libconvert.h"
 #include "../GameManager/GameManager.h"
+#include "../Menu/BottomMenu.h"
+#include "../Menu/BuySellMenu.h"
+#include "../Menu/EquipMenu.h"
+#include "../Menu/GoodsMenu.h"
 #include "../GameManager/SaveFileManager.h"
 
 #include <algorithm>
@@ -183,53 +187,13 @@ bool isItemPerSlotListType()
 	return gm != nullptr && gm->global.goodsLayout.listType == 1;
 }
 
-int findFreeBagIndex(const GoodsManager& manager)
-{
-	for (int i = manager.storeBegin(); i <= manager.bottomEnd() && i < manager.listLength(); i++)
-	{
-		if ((manager.isStoreIndex(i) || manager.isBottomIndex(i)) &&
-			manager.goodsList[i].iniFile.empty())
-		{
-			return i;
-		}
-	}
-	return -1;
 }
 
-int countFreeBagSlots(const GoodsManager& manager)
+// Shop and bag slots use the same ASCII case rules as resource lookup.
+bool GoodsInfo::matchesFile(const std::string& fileName) const
 {
-	int count = 0;
-	for (int i = manager.storeBegin(); i <= manager.bottomEnd() && i < manager.listLength(); i++)
-	{
-		if ((manager.isStoreIndex(i) || manager.isBottomIndex(i)) &&
-			manager.goodsList[i].iniFile.empty())
-		{
-			count++;
-		}
-	}
-	return count;
+	return equalsGoodsFileName(iniFile, fileName);
 }
-
-bool setGoodsListSlot(GoodsInfo& goodsInfo, const std::string& itemName, const Goods& templateGoods, int number)
-{
-	auto goods = std::make_shared<Goods>();
-	*goods = templateGoods.sourceFileName == itemName ? templateGoods : Goods();
-	if (goods->sourceFileName != itemName)
-	{
-		goods->initFromIni(itemName);
-	}
-	if (!goods->loadSucceeded)
-	{
-		return false;
-	}
-	goodsInfo.iniFile = itemName;
-	goodsInfo.number = number;
-	goodsInfo.goods = goods;
-	goodsInfo.remainColdMilliseconds = 0;
-	return true;
-}
-}
-
 
 GoodsManager::GoodsManager()
 {
@@ -617,127 +581,140 @@ void GoodsManager::sellItem(const std::string & itemName)
 	}
 }
 
-bool GoodsManager::addItem(const std::string & itemName, int num)
+bool GoodsManager::addItem(const std::string& itemName, int num)
 {
-	if (itemName.empty())
+	if (itemName.empty() || num <= 0)
 	{
 		return false;
 	}
-	if (num <= 0)
-	{
-		return false;
-	}
-
-	Goods templateGoods;
-	templateGoods.initFromIni(itemName);
-	if (!templateGoods.loadSucceeded)
+	Goods item;
+	item.initFromIni(itemName);
+	if (!item.loadSucceeded)
 	{
 		GameLog::write("GoodsManager: cannot add invalid goods %s\n", itemName.c_str());
 		return false;
 	}
-	if (shouldInstantiateRandomGoods(templateGoods))
+	return addLoadedItem(item, num, -1, false);
+}
+
+bool GoodsManager::addLoadedItem(const Goods& item, int count, int destination, bool purchase)
+{
+	const bool randomEquipment = shouldInstantiateRandomGoods(item);
+	const bool separateSlots = randomEquipment || isItemPerSlotListType();
+	const bool hasDestination = destination >= 0;
+	if (hasDestination && (!isStoreIndex(destination) || destination >= listLength()
+		|| (!goodsList[destination].iniFile.empty() && !goodsList[destination].matchesFile(item.sourceFileName))))
 	{
-		if (countFreeBagSlots(*this) < num)
+		return false;
+	}
+
+	// A matching worn item is never a bag stack. Prefer the stack under the pointer.
+	int stack = -1;
+	if (!separateSlots)
+	{
+		if (hasDestination && goodsList[destination].matchesFile(item.sourceFileName))
+		{
+			stack = destination;
+		}
+		else
+		{
+			for (int i = 0; i < listLength(); ++i)
+			{
+				if (!isEquipIndex(i) && goodsList[i].matchesFile(item.sourceFileName))
+				{
+					stack = i;
+					break;
+				}
+			}
+		}
+	}
+
+	int receivedIndex = -1;
+	bool refreshBottom = false;
+	bool refreshBag = false;
+	if (stack >= 0)
+	{
+		auto& slot = goodsList[stack];
+		if (purchase && slot.number > INT_MAX - count)
+		{
+			gm->showMessage(u8"该物品数量已达到上限");
+			return false;
+		}
+		slot.number = saturatingGoodsCountAdd(slot.number, count);
+		receivedIndex = hasDestination ? destination : stack;
+		if (receivedIndex != stack)
+		{
+			std::swap(slot, goodsList[receivedIndex]);
+		}
+		refreshBottom = isBottomIndex(stack);
+		refreshBag = isStoreIndex(receivedIndex);
+	}
+	else
+	{
+		// Select all slots before generating random instances or changing the inventory.
+		const int required = separateSlots ? count : 1;
+		std::vector<int> slots;
+		if (hasDestination && goodsList[destination].iniFile.empty())
+		{
+			slots.push_back(destination);
+		}
+		for (int i = storeBegin(); i <= bottomEnd() && i < listLength()
+			&& static_cast<int>(slots.size()) < required; ++i)
+		{
+			if (i != destination && (isStoreIndex(i) || isBottomIndex(i)) && goodsList[i].iniFile.empty())
+			{
+				slots.push_back(i);
+			}
+		}
+		if (static_cast<int>(slots.size()) < required)
 		{
 			gm->showMessage(u8"物品栏已满");
 			return false;
 		}
 
 		std::vector<Goods> instances;
-		instances.reserve(static_cast<size_t>(num));
-		for (int i = 0; i < num; i++)
+		if (randomEquipment)
 		{
-			Goods instance = templateGoods.createNonRandomInstance();
-			if (instance.sourceFileName.empty() || !instance.saveRuntimeIni(instance.sourceFileName))
+			instances.reserve(slots.size());
+			for (int i = 0; i < required; ++i)
 			{
-				return false;
+				auto instance = item.createNonRandomInstance();
+				if (instance.sourceFileName.empty() || !instance.saveRuntimeIni(instance.sourceFileName))
+				{
+					if (purchase)
+					{
+						gm->showMessage(u8"无法保存随机装备");
+					}
+					return false;
+				}
+				instances.push_back(std::move(instance));
 			}
-			instances.push_back(std::move(instance));
 		}
-		int lastIndex = -1;
-		for (const Goods& instance : instances)
+		for (int i = 0; i < required; ++i)
 		{
-			const int freeIndex = findFreeBagIndex(*this);
-			if (freeIndex < 0)
-			{
-				gm->showMessage(u8"物品栏已满");
-				return false;
-			}
-			if (!setGoodsListSlot(goodsList[freeIndex], instance.sourceFileName, instance, 1))
-			{
-				return false;
-			}
-			lastIndex = freeIndex;
-			updateMenu(freeIndex);
-		}
-		refreshEquipmentEffects();
-		if (lastIndex >= 0 && goodsList[lastIndex].goods != nullptr)
-		{
-			gm->showMessage(convert::formatString("得到“%s”", goodsList[lastIndex].goods->name.c_str()));
-		}
-		return true;
-	}
-
-	if (!isItemPerSlotListType())
-	{
-		for (size_t i = 0; i < goodsList.size(); i++)
-		{
-			if (!isEquipIndex(static_cast<int>(i)) && equalsGoodsFileName(goodsList[i].iniFile, itemName))
-			{
-				goodsList[i].number = saturatingGoodsCountAdd(goodsList[i].number, num);
-				refreshEquipmentEffects();
-				updateMenu(static_cast<int>(i));
-				gm->showMessage(convert::formatString("得到“%s”", goodsList[i].goods->name.c_str()));
-				return true;
-			}
+			receivedIndex = slots[i];
+			auto& slot = goodsList[receivedIndex];
+			slot.goods = randomEquipment ? std::make_shared<Goods>(std::move(instances[i]))
+				: std::make_shared<Goods>(item);
+			slot.iniFile = slot.goods->sourceFileName;
+			slot.number = separateSlots ? 1 : count;
+			slot.remainColdMilliseconds = 0;
+			refreshBag |= isStoreIndex(receivedIndex);
+			refreshBottom |= isBottomIndex(receivedIndex);
 		}
 	}
 
-	if (isItemPerSlotListType())
+	refreshEquipmentEffects();
+	if (refreshBag)
 	{
-		if (countFreeBagSlots(*this) < num)
-		{
-			gm->showMessage(u8"物品栏已满");
-			return false;
-		}
-		int lastIndex = -1;
-		for (int count = 0; count < num; count++)
-		{
-			int freeIndex = findFreeBagIndex(*this);
-			if (freeIndex < 0)
-			{
-				gm->showMessage(u8"物品栏已满");
-				return false;
-			}
-			if (!setGoodsListSlot(goodsList[freeIndex], itemName, templateGoods, 1))
-			{
-				return false;
-			}
-			lastIndex = freeIndex;
-			updateMenu(freeIndex);
-		}
-		refreshEquipmentEffects();
-		if (lastIndex >= 0 && goodsList[lastIndex].goods != nullptr)
-		{
-			gm->showMessage(convert::formatString("得到“%s”", goodsList[lastIndex].goods->name.c_str()));
-		}
-		return true;
+		updateMenu(storeBegin());
 	}
-
-	int freeIndex = findFreeBagIndex(*this);
-	if (freeIndex >= 0)
+	if (refreshBottom)
 	{
-		if (!setGoodsListSlot(goodsList[freeIndex], itemName, templateGoods, num))
-		{
-			return false;
-		}
-		refreshEquipmentEffects();
-		updateMenu(freeIndex);
-				gm->showMessage(convert::formatString("得到“%s”", goodsList[freeIndex].goods->name.c_str()));
-		return true;
+		updateMenu(bottomBegin());
 	}
-	gm->showMessage(u8"物品栏已满");
-	return false;
+	gm->showMessage(convert::formatString("得到“%s”", goodsList[receivedIndex].goods->name.c_str()));
+	return true;
 }
 
 void GoodsManager::clearItemByFileName(const std::string& itemName)
@@ -817,9 +794,9 @@ void GoodsManager::deleteItemByDisplayName(const std::string& name, int count)
 	updateMenu();
 }
 
-bool GoodsManager::buyItem(const std::string & itemName, int num)
+bool GoodsManager::buyItem(const std::string& itemName, int num, int destination)
 {
-	if (num <= 0)
+	if (num <= 0 || destination < -1)
 	{
 		return false;
 	}
@@ -837,13 +814,12 @@ bool GoodsManager::buyItem(const std::string & itemName, int num)
 		gm->showMessage("金钱不足");
 		return false;
 	}
-	if (addItem(itemName, num))
+	if (!addLoadedItem(goods, num, destination, true))
 	{
-		gm->player->setMoney(static_cast<int64_t>(gm->player->money) - totalCost);
-		return true;
+		return false;
 	}
-	gm->showMessage("物品栏位置已满");
-	return false;
+	gm->player->setMoney(static_cast<int64_t>(gm->player->money) - totalCost);
+	return true;
 }
 
 bool GoodsManager::useItem(int itemIndex)

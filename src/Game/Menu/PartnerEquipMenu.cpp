@@ -5,6 +5,7 @@
 #include "../Data/Goods.h"
 #include "../Data/NPC.h"
 #include "../GameManager/GameManager.h"
+#include "ToolTip.h"
 
 #include <utility>
 
@@ -548,33 +549,13 @@ void PartnerEquipMenu::onEvent()
 		}
 
 		unsigned int ret = item[i]->getResult();
-#ifndef __MOBILE__
-		if (gm->menu != nullptr && gm->menu->toolTip != nullptr
-			&& gm->menu->toolTip->supportsFullDetails()
-			&& (ret & erClick) && !(ret & (erDropped | erDragEnd)) && itemGoods[i])
+		if ((ret & (erClick | erShowHint | erHideHint)) && gm->menu)
 		{
-			gm->menu->showGoodsToolTip(getMySharedPtr(), itemGoods[i], item[i], true);
-			item[i]->resetHint();
-			continue;
-		}
-#endif
-		if (ret & erShowHint)
-		{
-			if (itemGoods[i] != nullptr)
+			if (gm->menu->openGoodsDetailsOnClick(getMySharedPtr(), item[i], ret, itemGoods[i]))
 			{
-				gm->menu->showGoodsToolTip(
-					getMySharedPtr(),
-					itemGoods[i],
-					item[i]);
+				continue;
 			}
-			else
-			{
-				gm->menu->toolTip->visible = false;
-			}
-		}
-		if (ret & erHideHint)
-		{
-			gm->menu->toolTip->visible = false;
+			gm->menu->updateGoodsHint(getMySharedPtr(), item[i], ret, itemGoods[i]);
 		}
 		if (ret & erMouseRDown)
 		{

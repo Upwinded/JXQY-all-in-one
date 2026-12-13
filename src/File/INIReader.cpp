@@ -13,6 +13,7 @@
 #include <cstring>
 #include "File.h"
 #include "ini.h"
+#include "Utf8.h"
 
 #include "../libconvert/libconvert.h"
 #include "INIReader.h"
@@ -36,79 +37,6 @@ std::string toLowerAscii(std::string value)
 		}
 	}
 	return value;
-}
-
-bool isValidUtf8(const char* data, size_t length)
-{
-	if (data == nullptr)
-	{
-		return true;
-	}
-
-	size_t index = 0;
-	while (index < length)
-	{
-		unsigned char lead = static_cast<unsigned char>(data[index]);
-		if (lead < 0x80)
-		{
-			index++;
-			continue;
-		}
-
-		size_t extraBytes = 0;
-		uint32_t codePoint = 0;
-		if ((lead & 0xE0) == 0xC0)
-		{
-			extraBytes = 1;
-			codePoint = lead & 0x1F;
-			if (codePoint == 0)
-			{
-				return false;
-			}
-		}
-		else if ((lead & 0xF0) == 0xE0)
-		{
-			extraBytes = 2;
-			codePoint = lead & 0x0F;
-		}
-		else if ((lead & 0xF8) == 0xF0)
-		{
-			extraBytes = 3;
-			codePoint = lead & 0x07;
-		}
-		else
-		{
-			return false;
-		}
-
-		if (index + extraBytes >= length)
-		{
-			return false;
-		}
-
-		for (size_t offset = 1; offset <= extraBytes; offset++)
-		{
-			unsigned char continuation = static_cast<unsigned char>(data[index + offset]);
-			if ((continuation & 0xC0) != 0x80)
-			{
-				return false;
-			}
-			codePoint = (codePoint << 6) | (continuation & 0x3F);
-		}
-
-		if ((extraBytes == 1 && codePoint < 0x80) ||
-			(extraBytes == 2 && codePoint < 0x800) ||
-			(extraBytes == 3 && codePoint < 0x10000) ||
-			codePoint > 0x10FFFF ||
-			(codePoint >= 0xD800 && codePoint <= 0xDFFF))
-		{
-			return false;
-		}
-
-		index += extraBytes + 1;
-	}
-
-	return true;
 }
 
 std::string convertGbkToUtf8(const std::string& text)
@@ -150,13 +78,13 @@ std::string normalizeIniTextEncoding(const char* data, size_t length)
 	}
 
 	std::string text(data, length);
-	if (isValidUtf8(text.data(), text.size()))
+	if (Utf8::isValid(text))
 	{
 		return text;
 	}
 
 	std::string converted = convertGbkToUtf8(text);
-	if (!converted.empty() && isValidUtf8(converted.data(), converted.size()))
+	if (!converted.empty() && Utf8::isValid(converted))
 	{
 		return converted;
 	}

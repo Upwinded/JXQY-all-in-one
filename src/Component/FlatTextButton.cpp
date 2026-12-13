@@ -114,7 +114,14 @@ void FlatTextButton::onDraw()
 		std::max(0, rect.h - borderThickness * 2)
 	};
 	fillRectangle(engine, backgroundRect, visual->background);
-	if (image[0] != nullptr) Button::draw();
+	if (image[0] != nullptr)
+	{
+		Button::draw();
+		if (image[1] == nullptr && style.hovered.border.alpha == 0 && style.hovered.background.alpha == 0)
+		{
+			drawFocusBorder();
+		}
+	}
 
 	const int textPadding = std::max(0, style.textPadding);
 	label.rect =

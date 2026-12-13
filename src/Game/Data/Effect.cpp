@@ -1997,10 +1997,6 @@ std::shared_ptr<NPC> Effect::findNextLeapTarget(Point fromPosition) const
 		{
 			return;
 		}
-		if (candidate != gm->player && !gm->npcManager->findNPC(candidate))
-		{
-			return;
-		}
 		if (magic.attackAll <= 0 && !NPCManager::canLauncherHitNPC(launcherKind, candidate, user.lock()))
 		{
 			return;
@@ -4158,17 +4154,16 @@ void Effect::onUpdate()
 						{
 							return false;
 						}
-						if (candidate != gm->player && !gm->npcManager->findNPC(candidate))
-						{
-							return false;
-						}
 						if (magic.attackAll > 0)
 						{
 							return candidate != caster && isAttackAllFighterTarget(candidate);
 						}
 						return NPCManager::canLauncherHitNPC(launcherKind, candidate, user.lock());
 					};
-					if (canFollowTarget(targetNPC))
+					// Only the retained reference can point outside the current scene.
+					// Reacquisition below already visits the live NPC list and player.
+					if (targetNPC && (targetNPC == gm->player || gm->npcManager->findNPC(targetNPC))
+						&& canFollowTarget(targetNPC))
 					{
 						followDirectionUpdated = updateFollowDirectionToTarget(targetNPC);
 						useTraceSpeed = followDirectionUpdated;

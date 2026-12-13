@@ -618,22 +618,46 @@ std::vector<std::shared_ptr<NPC>> NPCManager::findNPC(int launcherKind)
 	return findNPC(launcherKind, { 0, 0 }, 0);
 }
 
-std::vector<std::shared_ptr<NPC>> NPCManager::findNPC(const std::string & npcName)
+namespace
 {
-	const std::string targetName = gm->global.resolveScriptCharacterName(npcName);
-	std::vector<std::shared_ptr<NPC>> result;
-	result.resize(0);
-	if (gm->player != nullptr && targetName == gm->player->npcName)
+// Script lookups always visit the player first, then the scene in list order.
+template<typename Visitor>
+void visitNamedNPCs(const NPCManager& manager, const std::string& name, Visitor visit)
+{
+	const std::string targetName = gm->global.resolveScriptCharacterName(name);
+	if (gm->player && gm->player->npcName == targetName && !visit(gm->player))
 	{
-		result.push_back(gm->player);
+		return;
 	}
-	for (size_t i = 0; i < npcList.size(); i++)
+	for (const auto& npc : manager.npcList)
 	{
-		if (npcList[i] != nullptr && npcList[i]->npcName == targetName)
+		if (npc && npc->npcName == targetName && !visit(npc))
 		{
-			result.push_back(npcList[i]);
+			return;
 		}
 	}
+}
+}
+
+std::shared_ptr<NPC> NPCManager::findFirstNPC(const std::string& npcName) const
+{
+	std::shared_ptr<NPC> first;
+	visitNamedNPCs(*this, npcName, [&](const std::shared_ptr<NPC>& npc)
+	{
+		first = npc;
+		return false;
+	});
+	return first;
+}
+
+std::vector<std::shared_ptr<NPC>> NPCManager::findNPC(const std::string & npcName)
+{
+	std::vector<std::shared_ptr<NPC>> result;
+	visitNamedNPCs(*this, npcName, [&](const std::shared_ptr<NPC>& npc)
+	{
+		result.push_back(npc);
+		return true;
+	});
 	return result;
 }
 

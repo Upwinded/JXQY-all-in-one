@@ -1,6 +1,7 @@
 #include "GameplayAutomationSession.h"
 #if defined(JXQY_ENABLE_AUTOMATION_HOOKS)
 #include "../Game/GameManager/GameManager.h"
+#include "../Game/Menu/System.h"
 #include "../Engine/Engine.h"
 #include "../Game/GameManager/GameController.h"
 #include "../Game/Data/MagicRegionShape.h"

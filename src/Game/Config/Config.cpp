@@ -10,8 +10,7 @@
 
 namespace
 {
-constexpr int SafeAreaTouchLayoutVersion = 2;
-constexpr int TouchLayoutVersion = 3;
+constexpr int TouchLayoutVersion = static_cast<int>(TouchLayout::PlacementFormat::Pixels);
 constexpr long MaximumTouchLayoutUnits = 100000;
 constexpr const char* TouchLayoutSection = "TouchLayout";
 #if defined(__MOBILE__)
@@ -80,6 +79,8 @@ TouchLayout::Settings loadTouchLayout(const INIReader& ini)
 	{
 		return settings;
 	}
+	settings.placementFormat = version == 1 ? TouchLayout::PlacementFormat::SafeAreaRatio
+		: static_cast<TouchLayout::PlacementFormat>(version);
 	if (version == 1)
 	{
 		if (ini.Get(TouchLayoutSection, "Preset", "") == "Compact")
@@ -112,8 +113,8 @@ TouchLayout::Settings loadTouchLayout(const INIReader& ini)
 		const long x = ini.GetInteger(section, "InsetX", -1);
 		const long y = ini.GetInteger(section, "InsetY", -1);
 		const long diameter = ini.GetInteger(section, "Diameter", 0);
-		const long maximumSize = control == TouchLayout::Control::FastInteractions
-			? MaximumTouchLayoutUnits : TouchLayout::CoordinateUnit;
+		const long maximumSize = version == TouchLayoutVersion || control == TouchLayout::Control::FastInteractions
+			? MaximumTouchLayoutUnits : TouchLayout::LegacyCoordinateUnit;
 		if ((anchor == "BottomLeft" || anchor == "BottomRight")
 			&& x >= 0 && x <= MaximumTouchLayoutUnits
 			&& y >= 0 && y <= MaximumTouchLayoutUnits
@@ -123,7 +124,6 @@ TouchLayout::Settings loadTouchLayout(const INIReader& ini)
 				anchor == "BottomLeft" ? TouchLayout::Anchor::BottomLeft : TouchLayout::Anchor::BottomRight,
 				static_cast<int>(x), static_cast<int>(y), static_cast<int>(diameter)
 			};
-			settings.usesLegacySafeArea = version <= SafeAreaTouchLayoutVersion;
 		}
 	}
 	return settings;
@@ -131,8 +131,8 @@ TouchLayout::Settings loadTouchLayout(const INIReader& ini)
 
 void saveTouchLayout(INIReader& ini, const TouchLayout::Settings& settings)
 {
-	ini.SetInteger(TouchLayoutSection, "Version",
-		settings.usesLegacySafeArea ? SafeAreaTouchLayoutVersion : TouchLayoutVersion);
+	// Before the first gameplay window is available, keep any pending legacy values in their original units.
+	ini.SetInteger(TouchLayoutSection, "Version", static_cast<int>(settings.placementFormat));
 	ini.SetInteger(TouchLayoutSection, "SkillCount", settings.skillCount);
 	ini.Set(TouchLayoutSection, "SkillSlots", skillSlotsText(settings.skillSlots));
 	ini.SetInteger(TouchLayoutSection, "MedicineCount", settings.medicineCount);
@@ -163,6 +163,18 @@ void saveTouchLayout(INIReader& ini, const TouchLayout::Settings& settings)
 			}
 		}
 	}
+}
+
+bool writeConfig(INIReader& ini)
+{
+	std::string configText = ini.saveToString();
+	if (!File::writeSharedApplicationFile(CONFIG_INI, configText.data(),
+		static_cast<int>(configText.size())))
+	{
+		GameLog::write("Can not save shared application config %s\n", CONFIG_INI);
+		return false;
+	}
+	return true;
 }
 }
 
@@ -292,6 +304,31 @@ void Config::load()
 	Engine::getInstance()->setSoundVolume(soundVolume);
 }
 
+void Config::migrateTouchLayout(const Rect& safeArea, const Rect& window)
+{
+	if (touchLayout.placementFormat == TouchLayout::PlacementFormat::Pixels)
+	{
+		return;
+	}
+	TouchLayout::rebaseLegacyPlacements(touchLayout, safeArea, window);
+	if (touchLayout.placementFormat != TouchLayout::PlacementFormat::Pixels)
+	{
+		return;
+	}
+
+	// Only rewrite the layout. Other preferences may still be initializing.
+	std::unique_ptr<char[]> configData;
+	int configLength = 0;
+	if (!File::readSharedApplicationFile(CONFIG_INI, configData, configLength))
+	{
+		GameLog::write("Can not read shared application config for touch layout migration\n");
+		return;
+	}
+	INIReader ini(configData);
+	saveTouchLayout(ini, touchLayout);
+	writeConfig(ini);
+}
+
 bool Config::save()
 {
 	LogicalResolutionPolicy::constrain(windowWidth, windowHeight);
@@ -353,14 +390,7 @@ bool Config::save()
 	ini.SetInteger("game", "windowwidth", windowWidth);
 	ini.SetInteger("game", "windowheight", windowHeight);
 	ini.SetInteger("game", "display", display);
-	std::string configText = ini.saveToString();
-	if (!File::writeSharedApplicationFile(CONFIG_INI, configText.data(),
-		static_cast<int>(configText.size())))
-	{
-		GameLog::write("Can not save shared application config %s\n", CONFIG_INI);
-		return false;
-	}
-	return true;
+	return writeConfig(ini);
 }
 
 float Config::getMusicVolume()

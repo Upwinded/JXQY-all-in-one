@@ -2,6 +2,8 @@
 #include "../../Engine/Engine.h"
 #include "GambleMenuPolicy.h"
 #include "../GameManager/GameManager.h"
+#include "GoodsMenu.h"
+#include "ToolTip.h"
 #include "../../Component/TextLayout.h"
 #include "../../File/File.h"
 #include <algorithm>

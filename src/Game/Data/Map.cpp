@@ -10,14 +10,18 @@
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include "Map.h"
+#include "TileGeometry.h"
+#include "../../File/Utf8.h"
 #include "ProjectedMovement.h"
 #include "ColorStyle.h"
 #include "../../Image/ImageAnimationPlayback.h"
 #include "../GameManager/GameManager.h"
+#include "../Config/Config.h"
 
 // 定义节点结构体
 struct MapNode
@@ -72,14 +76,9 @@ public:
 	};
 };
 
-static int normalizeDirection8(int direction)
-{
-	return ((direction % 8) + 8) % 8;
-}
-
 static int getDirectionDistance8(int dir1, int dir2)
 {
-	int delta = std::abs(normalizeDirection8(dir1) - normalizeDirection8(dir2));
+	int delta = std::abs(TileGeometry::normalizeDirection(dir1) - TileGeometry::normalizeDirection(dir2));
 	return std::min(delta, 8 - delta);
 }
 
@@ -191,83 +190,10 @@ static std::string readFixedMapString(const char* data, size_t capacity)
 	return std::string(data, length);
 }
 
-static bool isValidUtf8(const char* data, size_t length)
-{
-	if (data == nullptr)
-	{
-		return true;
-	}
-
-	size_t index = 0;
-	while (index < length)
-	{
-		unsigned char lead = static_cast<unsigned char>(data[index]);
-		if (lead < 0x80)
-		{
-			index++;
-			continue;
-		}
-
-		size_t extraBytes = 0;
-		uint32_t codePoint = 0;
-		if ((lead & 0xE0) == 0xC0)
-		{
-			extraBytes = 1;
-			codePoint = lead & 0x1F;
-			if (codePoint == 0)
-			{
-				return false;
-			}
-		}
-		else if ((lead & 0xF0) == 0xE0)
-		{
-			extraBytes = 2;
-			codePoint = lead & 0x0F;
-		}
-		else if ((lead & 0xF8) == 0xF0)
-		{
-			extraBytes = 3;
-			codePoint = lead & 0x07;
-		}
-		else
-		{
-			return false;
-		}
-
-		if (index + extraBytes >= length)
-		{
-			return false;
-		}
-
-		for (size_t offset = 1; offset <= extraBytes; offset++)
-		{
-			unsigned char continuation = static_cast<unsigned char>(data[index + offset]);
-			if ((continuation & 0xC0) != 0x80)
-			{
-				return false;
-			}
-			codePoint = (codePoint << 6) | (continuation & 0x3F);
-		}
-
-		if ((extraBytes == 1 && codePoint < 0x80) ||
-			(extraBytes == 2 && codePoint < 0x800) ||
-			(extraBytes == 3 && codePoint < 0x10000) ||
-			codePoint > 0x10FFFF ||
-			(codePoint >= 0xD800 && codePoint <= 0xDFFF))
-		{
-			return false;
-		}
-
-		index += extraBytes + 1;
-	}
-
-	return true;
-}
-
 static bool readUtf8MapString(const char* data, size_t capacity, std::string& text)
 {
 	text = readFixedMapString(data, capacity);
-	return isValidUtf8(text.data(), text.size());
+	return Utf8::isValid(text);
 }
 
 Map::Map()
@@ -595,9 +521,6 @@ bool Map::parsePreparedLoadCandidate(
 		size -= reservedLen;
 	}
 
-	// Keep visible or traversable edge columns within the camera bounds.
-	int firstContentColumn = parsedData->head.width;
-	int lastContentColumn = -1;
 	parsedData->tile.resize(parsedData->head.height);
 	for (int i = 0; i < parsedData->head.height; i++)
 	{
@@ -623,19 +546,7 @@ bool Map::parsePreparedLoadCandidate(
 			mapReadData(&parsedData->tile[i][j].trap, 1);
 			mapReadData(&parsedData->tile[i][j].end[0], 1);
 			mapReadData(&parsedData->tile[i][j].end[1], 1);
-			const auto& tile = parsedData->tile[i][j];
-			if (tile.layer[0].mpc != 0 || tile.layer[1].mpc != 0 || tile.layer[2].mpc != 0
-				|| tile.trap != 0 || tileObstacleAllowsWalk(tile.obstacle) || tileObstacleAllowsJump(tile.obstacle))
-			{
-				firstContentColumn = std::min(firstContentColumn, j);
-				lastContentColumn = std::max(lastContentColumn, j);
-			}
 		}
-	}
-	if (lastContentColumn >= 0)
-	{
-		parsedData->leftEmptyColumns = firstContentColumn;
-		parsedData->rightEmptyColumns = parsedData->head.width - 1 - lastContentColumn;
 	}
 
 	MapSpatialIndex preparedSpatialIndex;
@@ -1818,53 +1729,13 @@ bool Map::canPass(Point pos)
 
 Point Map::getSubPoint(Point from, int direction)
 {
-	direction = ((direction % 8) + 8) % 8;
-	int line = std::abs(from.y % 2);
-	auto addCoordinate = [](int value, int delta) {
-		const int64_t result = static_cast<int64_t>(value) + delta;
-		return static_cast<int>(std::clamp<int64_t>(result, INT_MIN, INT_MAX));
-	};
-	Point to = from;
-	switch (direction)
-	{
-	case 0:
-		to.y = addCoordinate(to.y, 2);
-		break;
-	case 1:
-		to.y = addCoordinate(to.y, 1);
-		to.x = addCoordinate(to.x, line - 1);
-		break;
-	case 2:
-		to.x = addCoordinate(to.x, -1);
-		break;
-	case 3:
-		to.y = addCoordinate(to.y, -1);
-		to.x = addCoordinate(to.x, line - 1);
-		break;
-	case 4:
-		to.y = addCoordinate(to.y, -2);
-		break;
-	case 5:
-		to.y = addCoordinate(to.y, -1);
-		to.x = addCoordinate(to.x, line);
-		break;
-	case 6:
-		to.x = addCoordinate(to.x, 1);
-		break;
-	case 7:
-		to.y = addCoordinate(to.y, 1);
-		to.x = addCoordinate(to.x, line);
-		break;
-	default:
-		break;
-	}
-	return to;
+	return TileGeometry::neighbor(from, direction);
 }
 
 std::vector<Point> Map::getSubPointEx(Point from, int direction)
 {
 	std::vector<Point> result;
-	direction = ((direction % 8) + 8) % 8;
+	direction = TileGeometry::normalizeDirection(direction);
 	if (direction % 2 == 0)
 	{
 		result.push_back(getSubPoint(from, direction - 1));
@@ -1914,6 +1785,48 @@ int Map::calDistance(Point from, Point to)
 	return static_cast<int>(std::min<int64_t>(distance, INT_MAX));
 }
 
+
+namespace
+{
+constexpr int FriendlyRingWidth = 36;
+constexpr int FriendlyRingHeight = 14;
+
+_shared_image createFriendlyTargetRing(Engine* engine)
+{
+	std::array<std::uint32_t, FriendlyRingWidth * FriendlyRingHeight> pixels{};
+	for (int y = 0; y < FriendlyRingHeight; ++y)
+	{
+		for (int x = 0; x < FriendlyRingWidth; ++x)
+		{
+			const float dx = (2 * x + 1.0f - FriendlyRingWidth) / FriendlyRingWidth;
+			const float dy = (2 * y + 1.0f - FriendlyRingHeight) / FriendlyRingHeight;
+			const float radius = std::hypot(dx, dy);
+			const float fill = std::clamp((1.0f - radius) * 7.0f, 0.0f, 1.0f);
+			const float rim = std::max(0.0f, 1.0f - 4.8f * std::abs(radius - 0.79f));
+			const auto alpha = static_cast<std::uint32_t>(std::lround(24 * fill + 148 * rim));
+			pixels[y * FriendlyRingWidth + x] = (alpha << 24) | 0xAEF0BA;
+		}
+	}
+	return engine->createImageFromPixelData(
+		reinterpret_cast<const std::uint8_t*>(pixels.data()), FriendlyRingWidth, FriendlyRingHeight);
+}
+}
+
+void Map::drawFriendlyTargetRing(NPC& actor, Point tileCenter)
+{
+	if (!actor.isVisibleForRuntime() || actor.isHiddenByCarryMagic() || !actor.getActionImage(nullptr, nullptr))
+	{
+		return;
+	}
+	if (!friendlyTargetRing)
+	{
+		friendlyTargetRing = createFriendlyTargetRing(engine);
+	}
+	const auto offset = actor.getDrawOffset();
+	engine->drawImage(friendlyTargetRing,
+		tileCenter.x + static_cast<int>(std::lround(offset.x)) - FriendlyRingWidth / 2,
+		tileCenter.y + static_cast<int>(std::lround(offset.y)) - FriendlyRingHeight / 2);
+}
 
 void Map::drawMap()
 {
@@ -1969,6 +1882,8 @@ void Map::drawMap()
 	}
 
 	const EffectMap& emap = gm->effectManager->createMap(cenTile.x - xscal, cenTile.y - yscal, xscal * 2, yscal * 2 + tileHeightScal);
+	const auto friendlyTarget = gm->global.feature.allowFriendlyMagicTargets && gm->controller
+		? gm->controller->getFriendlyMagicTarget() : nullptr;
 
 	for (int i = cenTile.y - yscal; i < cenTile.y + yscal + tileHeightScal; i++)
 	{
@@ -2007,6 +1922,10 @@ void Map::drawMap()
             });
             spatialIndex.visitNPCsAt(tile, NPCSpatialCategory::Occupied, [&](const auto& actor)
             {
+				if (actor == friendlyTarget)
+				{
+					drawFriendlyTargetRing(*actor, getTileCenter(tile, cenTile, cenScreen, offset));
+				}
                 if (actor == gm->player)
 				{
 					if (!gm->player->isJumping() || gm->player->getJumpState() != jsJumping)

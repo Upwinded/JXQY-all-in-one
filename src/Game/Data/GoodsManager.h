@@ -8,6 +8,8 @@ class INIReader;
 
 struct GoodsInfo
 {
+	bool matchesFile(const std::string& fileName) const;
+
 	void clear()
 	{
 		iniFile = "";
@@ -61,7 +63,7 @@ public:
 	void clearItemByFileName(const std::string& itemName);
 	void deleteItem(const std::string & itemName);
 	void deleteItemByDisplayName(const std::string& name, int count = 0);
-	bool buyItem(const std::string & itemName, int num);
+	bool buyItem(const std::string& itemName, int num, int destination = -1);
 	bool useItem(int itemIndex);
 	void updateColdTimes(UTime frameTime);
 	void refreshEquipmentEffects(bool adjustCurrentValues = true);
@@ -95,5 +97,6 @@ public:
 	std::vector<GoodsInfo> goodsList;
 	bool goodsListExists(int index);
 private:
+	bool addLoadedItem(const Goods& item, int count, int destination, bool purchase);
 	int returnToBag(const GoodsInfo& item, int count, int preferredIndex = -1);
 };

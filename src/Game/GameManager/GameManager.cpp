@@ -1,5 +1,10 @@
 #include "../../GameplayAutomation/GameplayAutomationSession.h"
 #include "GameManager.h"
+#include "../Menu/Option.h"
+#include "../Menu/SaveLoad.h"
+#include "../Menu/System.h"
+#include "../Menu/TimerMenu.h"
+#include "../Config/Config.h"
 #include "../Game.h"
 #include "../../Engine/Engine.h"
 #include "ScriptRuntimeState.h"
@@ -765,6 +770,59 @@ EditorRun::SceneApplicationResult GameManager::applyEditorRunSceneTarget()
 			return result;
 		};
 	EditorRun::SceneApplicationResult result;
+	const auto setStageError = [&]()
+	{
+		switch (applicationStage)
+		{
+		case ApplicationStage::IntegerVariable:
+			result.error =
+				EditorRun::SceneApplicationError::
+					IntegerVariableFailed;
+			result.diagnosticCode =
+				"editor_run.target.variable_exception";
+			result.fieldPath = "variables";
+			break;
+		case ApplicationStage::Map:
+			result.error =
+				EditorRun::SceneApplicationError::MapLoadFailed;
+			result.diagnosticCode =
+				"editor_run.target.map_exception";
+			result.fieldPath = "target.map";
+			break;
+		case ApplicationStage::Npc:
+			result.error =
+				EditorRun::SceneApplicationError::NpcLoadFailed;
+			result.diagnosticCode =
+				"editor_run.target.npc_exception";
+			result.fieldPath = "target.npc";
+			break;
+		case ApplicationStage::Object:
+			result.error =
+				EditorRun::SceneApplicationError::
+					ObjectLoadFailed;
+			result.diagnosticCode =
+				"editor_run.target.object_exception";
+			result.fieldPath = "target.object";
+			break;
+		case ApplicationStage::PlayerPosition:
+			result.error =
+				EditorRun::SceneApplicationError::
+					PlayerPositionFailed;
+			result.diagnosticCode =
+				"editor_run.target.position_exception";
+			result.fieldPath = "target.player";
+			break;
+		case ApplicationStage::EntryScript:
+		default:
+			result.error =
+				EditorRun::SceneApplicationError::
+					EntryScriptRuntimeFailed;
+			result.diagnosticCode =
+				"editor_run.target.entry_script_exception";
+			result.fieldPath = "target.entry_script";
+			break;
+		}
+	};
 	try
 	{
 		result = EditorRun::applyEditorRunScene(
@@ -774,56 +832,7 @@ EditorRun::SceneApplicationResult GameManager::applyEditorRunSceneTarget()
 	}
 	catch (const std::exception& error)
 	{
-		switch (applicationStage)
-		{
-		case ApplicationStage::IntegerVariable:
-			result.error =
-				EditorRun::SceneApplicationError::
-					IntegerVariableFailed;
-			result.diagnosticCode =
-				"editor_run.target.variable_exception";
-			result.fieldPath = "variables";
-			break;
-		case ApplicationStage::Map:
-			result.error =
-				EditorRun::SceneApplicationError::MapLoadFailed;
-			result.diagnosticCode =
-				"editor_run.target.map_exception";
-			result.fieldPath = "target.map";
-			break;
-		case ApplicationStage::Npc:
-			result.error =
-				EditorRun::SceneApplicationError::NpcLoadFailed;
-			result.diagnosticCode =
-				"editor_run.target.npc_exception";
-			result.fieldPath = "target.npc";
-			break;
-		case ApplicationStage::Object:
-			result.error =
-				EditorRun::SceneApplicationError::
-					ObjectLoadFailed;
-			result.diagnosticCode =
-				"editor_run.target.object_exception";
-			result.fieldPath = "target.object";
-			break;
-		case ApplicationStage::PlayerPosition:
-			result.error =
-				EditorRun::SceneApplicationError::
-					PlayerPositionFailed;
-			result.diagnosticCode =
-				"editor_run.target.position_exception";
-			result.fieldPath = "target.player";
-			break;
-		case ApplicationStage::EntryScript:
-		default:
-			result.error =
-				EditorRun::SceneApplicationError::
-					EntryScriptRuntimeFailed;
-			result.diagnosticCode =
-				"editor_run.target.entry_script_exception";
-			result.fieldPath = "target.entry_script";
-			break;
-		}
+		setStageError();
 		result.message =
 			std::string(
 				"Editor-run scene callback threw: ") +
@@ -831,56 +840,7 @@ EditorRun::SceneApplicationResult GameManager::applyEditorRunSceneTarget()
 	}
 	catch (...)
 	{
-		switch (applicationStage)
-		{
-		case ApplicationStage::IntegerVariable:
-			result.error =
-				EditorRun::SceneApplicationError::
-					IntegerVariableFailed;
-			result.diagnosticCode =
-				"editor_run.target.variable_exception";
-			result.fieldPath = "variables";
-			break;
-		case ApplicationStage::Map:
-			result.error =
-				EditorRun::SceneApplicationError::MapLoadFailed;
-			result.diagnosticCode =
-				"editor_run.target.map_exception";
-			result.fieldPath = "target.map";
-			break;
-		case ApplicationStage::Npc:
-			result.error =
-				EditorRun::SceneApplicationError::NpcLoadFailed;
-			result.diagnosticCode =
-				"editor_run.target.npc_exception";
-			result.fieldPath = "target.npc";
-			break;
-		case ApplicationStage::Object:
-			result.error =
-				EditorRun::SceneApplicationError::
-					ObjectLoadFailed;
-			result.diagnosticCode =
-				"editor_run.target.object_exception";
-			result.fieldPath = "target.object";
-			break;
-		case ApplicationStage::PlayerPosition:
-			result.error =
-				EditorRun::SceneApplicationError::
-					PlayerPositionFailed;
-			result.diagnosticCode =
-				"editor_run.target.position_exception";
-			result.fieldPath = "target.player";
-			break;
-		case ApplicationStage::EntryScript:
-		default:
-			result.error =
-				EditorRun::SceneApplicationError::
-					EntryScriptRuntimeFailed;
-			result.diagnosticCode =
-				"editor_run.target.entry_script_exception";
-			result.fieldPath = "target.entry_script";
-			break;
-		}
+		setStageError();
 		result.message =
 			"Editor-run scene callback threw an unknown exception";
 	}

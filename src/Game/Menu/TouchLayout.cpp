@@ -376,6 +376,10 @@ std::array<Rect, ControlCount> requestedControls(const Inputs& inputs, const Set
 			requested[slot] = present(position) ? position : inputs.controls[slot];
 		}
 	}
+	const auto skills = inputs.controls.begin() + firstSkill;
+	const auto endSkills = skills + skillSlots.size();
+	const auto firstAvailable = std::find_if(skills, endSkills, present);
+	const int skillDiameter = firstAvailable != endSkills ? firstAvailable->w : 75;
 	for (int key = 0; key < 3; ++key)
 	{
 		Rect& medicine = requested[index(Control::Medicine1) + key];
@@ -385,16 +389,15 @@ std::array<Rect, ControlCount> requestedControls(const Inputs& inputs, const Set
 			continue;
 		}
 		const int vacantPosition = skillCount + key;
-		const int diameter = std::max(1, proportional(60, shortSide, ReferenceShortSide));
 		const Rect& area = inputs.logicalWindow;
 		if (vacantPosition < 5 && present(inputs.controls[firstSkill + vacantPosition]))
 		{
-			medicine = resized(inputs.controls[firstSkill + vacantPosition], diameter);
+			medicine = inputs.controls[firstSkill + vacantPosition];
 		}
 		else
 		{
 			medicine = centered(area.x + area.w - proportional(68 + key * 74, shortSide, ReferenceShortSide),
-				area.y + area.h - proportional(144, shortSide, ReferenceShortSide), diameter, diameter);
+				area.y + area.h - proportional(144, shortSide, ReferenceShortSide), skillDiameter, skillDiameter);
 		}
 	}
 	return requested;
@@ -402,20 +405,18 @@ std::array<Rect, ControlCount> requestedControls(const Inputs& inputs, const Set
 
 bool applyPlacement(Rect& bounds, const Placement& placement, const Rect& window, int shortSide, bool group)
 {
-	const auto units = [shortSide](int value) { return proportional(value, shortSide, CoordinateUnit); };
 	if ((placement.anchor != Anchor::BottomLeft && placement.anchor != Anchor::BottomRight)
 		|| placement.diameter <= 0 || placement.insetX < 0 || placement.insetY < 0
-		|| placement.insetX > static_cast<double>(window.w) * CoordinateUnit / shortSide
-		|| placement.insetY > static_cast<double>(window.h) * CoordinateUnit / shortSide
-		|| placement.diameter > (group ? static_cast<double>(window.w) * CoordinateUnit / shortSide : CoordinateUnit))
+		|| placement.insetX > window.w || placement.insetY > window.h
+		|| placement.diameter > (group ? window.w : shortSide))
 	{
 		return false;
 	}
-	const int width = units(placement.diameter);
+	const int width = placement.diameter;
 	const int height = group ? proportional(bounds.h, width, bounds.w) : width;
 	const int x = placement.anchor == Anchor::BottomLeft
-		? window.x + units(placement.insetX) : window.x + window.w - units(placement.insetX);
-	bounds = centered(x, window.y + window.h - units(placement.insetY), width, height);
+		? window.x + placement.insetX : window.x + window.w - placement.insetX;
+	bounds = centered(x, window.y + window.h - placement.insetY, width, height);
 	return present(bounds);
 }
 
@@ -466,8 +467,41 @@ Layout buildLayout(const Inputs& inputs, const Settings& settings, bool preferAu
 			}
 		}
 	}
+	const bool placementFailed = std::any_of(result.conflicts.begin(), result.conflicts.end(),
+		[](bool conflict) { return conflict; });
 	setGroupRows(result, rows, group);
 	validateHitAreas(result, inputs);
+	if (preferAuthoredPositions || result.valid || placementFailed)
+	{
+		return result;
+	}
+
+	// Both normal arrangements failed. A new default size can put an automatic
+	// control on a saved position. Only move automatic controls, keeping the
+	// player's placements and the original resource positions fixed.
+	bool moved = false;
+	for (std::size_t control = 0; control < ControlCount; ++control)
+	{
+		const Rect& bounds = result.controls[control];
+		if (!result.conflicts[control] || result.overridden[control]
+			|| (control != Group && !isMedicine(control) && sameBounds(bounds, inputs.controls[control])))
+		{
+			continue;
+		}
+		const auto position = placeControl(bounds, control, inputs, result, shortSide, gap);
+		if (position)
+		{
+			result.controls[control] = *position;
+			moved = true;
+		}
+	}
+	if (moved)
+	{
+		result.arranged = true;
+		result.conflicts = {};
+		setGroupRows(result, rows, group);
+		validateHitAreas(result, inputs);
+	}
 	return result;
 }
 
@@ -526,6 +560,26 @@ Layout resolve(const Inputs& inputs, const Settings& settings)
 	return result;
 }
 
+Rect resizeControl(Control control, const Rect& current, const Rect& original, int direction)
+{
+	if (!present(original) || !present(current))
+	{
+		return current;
+	}
+	// A migrated size outside the current limits can step back into range without reversing the requested change.
+	const int minimum = std::min(current.w, (original.w * 3 + 3) / 4);
+	const bool button = control != Control::Joystick && control != Control::FastInteractions;
+	const int maximum = std::max(current.w, button ? 120 : original.w * 5 / 4);
+	const int step = button ? 5 : std::max(1, original.w / 20);
+	const int width = std::clamp(current.w + direction * step, minimum, maximum);
+	if (width == current.w)
+	{
+		return current;
+	}
+	return centered(current.x + current.w / 2, current.y + current.h / 2,
+		width, std::max(1, proportional(original.h, width, original.w)));
+}
+
 Rect clampCustomBounds(Rect bounds, Control control, const Inputs& inputs)
 {
 	const Rect area = control == Control::FastInteractions ? inputs.logicalWindow : customRoundControlArea(inputs, bounds);
@@ -536,30 +590,27 @@ Rect clampCustomBounds(Rect bounds, Control control, const Inputs& inputs)
 
 Placement toPlacement(const Rect& bounds, const Rect& window)
 {
-	const int shortSide = std::min(window.w, window.h);
-	if (shortSide <= 0)
+	if (!present(window))
 	{
 		return {};
 	}
-	const auto units = [shortSide](int value) { return proportional(value, CoordinateUnit, shortSide); };
 	const int x = bounds.x + bounds.w / 2 - window.x;
 	const int fromBottom = window.y + window.h - (bounds.y + bounds.h / 2);
 	const bool left = x <= window.w / 2;
-	return { left ? Anchor::BottomLeft : Anchor::BottomRight,
-		units(left ? x : window.w - x), units(fromBottom), units(bounds.w) };
+	return { left ? Anchor::BottomLeft : Anchor::BottomRight, left ? x : window.w - x, fromBottom, bounds.w };
 }
 
 void rebaseLegacyPlacements(Settings& settings, const Rect& safeArea, const Rect& window)
 {
-	if (!settings.usesLegacySafeArea || !present(safeArea) || !present(window))
+	const bool fromSafeArea = settings.placementFormat == PlacementFormat::SafeAreaRatio;
+	const Rect& source = fromSafeArea ? safeArea : window;
+	if (settings.placementFormat == PlacementFormat::Pixels || !present(source) || !present(window))
 	{
 		return;
 	}
-	const int oldShortSide = std::min(safeArea.w, safeArea.h);
-	const int newShortSide = std::min(window.w, window.h);
-	const auto oldPixels = [oldShortSide](int value) { return proportional(value, oldShortSide, CoordinateUnit); };
-	const auto newUnits = [newShortSide](int value) { return proportional(value, CoordinateUnit, newShortSide); };
-	const int bottomInset = window.y + window.h - safeArea.y - safeArea.h;
+	const int shortSide = std::min(source.w, source.h);
+	const auto pixels = [shortSide](int value) { return proportional(value, shortSide, LegacyCoordinateUnit); };
+	const int bottomInset = window.y + window.h - source.y - source.h;
 	for (auto& placement : settings.overrides)
 	{
 		if (!placement)
@@ -567,15 +618,14 @@ void rebaseLegacyPlacements(Settings& settings, const Rect& safeArea, const Rect
 			continue;
 		}
 		const bool wasLeft = placement->anchor == Anchor::BottomLeft;
-		const int oldInset = oldPixels(placement->insetX);
-		const int x = safeArea.x - window.x + (wasLeft ? oldInset : safeArea.w - oldInset);
+		const int oldInset = pixels(placement->insetX);
+		const int x = source.x - window.x + (wasLeft ? oldInset : source.w - oldInset);
 		// An off-screen placement on a narrower display can still fit later on its original side.
-		const bool left = x >= 0 && x <= window.w ? x <= window.w / 2 : wasLeft;
+		const bool left = fromSafeArea && x >= 0 && x <= window.w ? x <= window.w / 2 : wasLeft;
 		placement = Placement{ left ? Anchor::BottomLeft : Anchor::BottomRight,
-			newUnits(left ? x : window.w - x), newUnits(bottomInset + oldPixels(placement->insetY)),
-			newUnits(oldPixels(placement->diameter)) };
+			left ? x : window.w - x, bottomInset + pixels(placement->insetY), pixels(placement->diameter) };
 	}
-	settings.usesLegacySafeArea = false;
+	settings.placementFormat = PlacementFormat::Pixels;
 }
 
 const char* controlName(Control control)

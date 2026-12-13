@@ -175,6 +175,15 @@ ResourceDownloadPreparationResult prepareResourceDownload(
 	const CatalogDownloadFunction& catalogDownloader = {},
 	const std::filesystem::path& partialDownloadDirectory = {});
 
+ResourceDownloadPreparationResult preparePlannedResourceDownload(
+	const Catalog& catalog, const ResourceDownloadPlan& plan,
+	const std::string& currentEngineVersion, const CatalogMirrorSources& catalogSources,
+	const std::filesystem::path& workspacePath, const InstalledResourceRootMap& installedResourceRoots,
+	const ResourceDownloadPreparationProgressCallback& progress = {},
+	const ResourceArtifactDownloadFunction& artifactDownloader = {},
+	const CatalogDownloadFunction& catalogDownloader = {},
+	const std::filesystem::path& partialDownloadDirectory = {});
+
 // Downloads and validates the optional catalog [Common] package into a new
 // private workspace. It never replaces the installed assets/common directory.
 CommonDownloadPreparationResult prepareCommonDownload(

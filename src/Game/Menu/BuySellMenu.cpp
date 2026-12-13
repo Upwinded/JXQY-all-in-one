@@ -7,6 +7,14 @@
 #include "../Data/BuySellInventory.h"
 #include "../Data/NPC.h"
 #include "../GameManager/GameManager.h"
+#include "BottomMenu.h"
+#include "EquipMenu.h"
+#include "MagicMenu.h"
+#include "MemoMemu.h"
+#include "PracticeMenu.h"
+#include "StateMenu.h"
+#include "ToolTip.h"
+#include "TopMenu.h"
 #include "../GameManager/SaveFileManager.h"
 #include <algorithm>
 #include <climits>
@@ -26,16 +34,6 @@ void addSaleProceeds(int itemCount, int unitPrice)
 	const int64_t proceeds = static_cast<int64_t>(itemCount) * unitPrice;
 	const int64_t updatedMoney = static_cast<int64_t>(gm->player->money) + proceeds;
 	gm->player->setMoney(updatedMoney);
-}
-
-int saturatingInventoryCountAdd(int current, int added)
-{
-	const int64_t total = static_cast<int64_t>(std::max(0, current)) + added;
-	if (total <= 0)
-	{
-		return 0;
-	}
-	return static_cast<int>(std::min<int64_t>(total, INT_MAX));
 }
 
 std::string resolveBuySellListPath(const std::string& list)
@@ -190,64 +188,58 @@ bool BuySellMenu::saveNumberValidList()
 	return true;
 }
 
-bool BuySellMenu::buyOneFromShopSlot(int shopIndex)
+bool BuySellMenu::buyFromShopSlot(int shopIndex, int bagDestination)
 {
-	if (gm == nullptr || gm->menu == nullptr || gm->menu->goodsMenu == nullptr
+	if (!visible || gm == nullptr || gm->menu == nullptr || gm->menu->goodsMenu == nullptr
 		|| shopIndex < 0 || shopIndex >= BUYSELL_GOODS_COUNT
-		|| goodsList[shopIndex].iniFile.empty())
+		|| (bsKind != bsBuy && bsKind != bsSell))
 	{
 		return false;
 	}
-
-	if (bsKind == bsBuy)
+	auto& stock = goodsList[shopIndex];
+	if (stock.iniFile.empty())
 	{
-		if (numberValid && goodsList[shopIndex].number <= 0)
+		return false;
+	}
+	const bool resale = bsKind == bsSell;
+	const bool finite = resale || numberValid;
+	if (finite && stock.number <= 0)
+	{
+		if (!resale)
 		{
 			gm->showMessage("该物品已售罄");
-			return true;
 		}
-		if (!gm->goodsManager.buyItem(goodsList[shopIndex].iniFile, 1))
-		{
-			return true;
-		}
-		if (numberValid)
-		{
-			goodsList[shopIndex].number--;
-			updateGoods();
-		}
+		return !resale;
 	}
-	else if (bsKind == bsSell)
+
+	// Only dragging a resale entry buys back the whole stack.
+	const int count = resale && bagDestination >= 0 ? stock.number : 1;
+	if (!gm->goodsManager.buyItem(stock.iniFile, count, bagDestination))
 	{
-		if (goodsList[shopIndex].number <= 0)
+		return true;
+	}
+	if (finite)
+	{
+		stock.number -= count;
+		if (resale && stock.number == 0)
 		{
-			return false;
-		}
-		if (!gm->goodsManager.buyItem(goodsList[shopIndex].iniFile, 1))
-		{
-			return true;
-		}
-		goodsList[shopIndex].number--;
-		if (goodsList[shopIndex].number <= 0)
-		{
-			goodsList[shopIndex].clear();
+			stock.clear();
 		}
 		updateGoods();
 	}
-	else
-	{
-		return false;
-	}
-
-	gm->menu->goodsMenu->updateGoods();
 	gm->menu->goodsMenu->updateMoney();
 	return true;
 }
 
 bool BuySellMenu::sellOneFromPlayerSlot(int playerIndex)
 {
-	if (gm == nullptr || gm->player == nullptr || gm->menu == nullptr
-		|| gm->menu->goodsMenu == nullptr
-		|| !visible)
+	return sellFromPlayerSlot(playerIndex, -1);
+}
+
+bool BuySellMenu::sellFromPlayerSlot(int playerIndex, int shopDestination)
+{
+	if (!visible || gm == nullptr || gm->player == nullptr || gm->menu == nullptr
+		|| gm->menu->goodsMenu == nullptr)
 	{
 		return false;
 	}
@@ -256,31 +248,27 @@ bool BuySellMenu::sellOneFromPlayerSlot(int playerIndex)
 		gm->showMessage("当前只能买物品");
 		return true;
 	}
-	if (playerIndex < 0 || playerIndex >= gm->goodsManager.listLength()
-		|| !gm->goodsManager.isStoreIndex(playerIndex))
+	auto& inventory = gm->goodsManager;
+	const bool dragging = shopDestination >= 0;
+	if (!inventory.goodsListExists(playerIndex) || (!dragging && !inventory.isStoreIndex(playerIndex)))
 	{
 		return false;
 	}
-	if (!gm->goodsManager.goodsListExists(playerIndex))
-	{
-		return false;
-	}
-
-	GoodsInfo& playerGoods = gm->goodsManager.goodsList[playerIndex];
-	const int sellPrice = playerGoods.goods->getSellPrice(recyclePercent);
-	if (sellPrice <= 0 || !addGoodsItem(playerGoods.iniFile, 1))
+	auto& source = inventory.goodsList[playerIndex];
+	const int count = dragging ? source.number : 1;
+	const int sellPrice = source.goods->getSellPrice(recyclePercent);
+	if (sellPrice <= 0 || !stockGoods(source, count, shopDestination))
 	{
 		return true;
 	}
-
-	gm->player->addMoney(sellPrice);
-	playerGoods.number--;
-	if (playerGoods.number <= 0)
+	addSaleProceeds(count, sellPrice);
+	source.number -= count;
+	if (source.number == 0)
 	{
-		playerGoods.clear();
+		source.clear();
 	}
-	gm->goodsManager.refreshEquipmentEffects();
-	gm->menu->goodsMenu->updateGoods();
+	inventory.refreshEquipmentEffects();
+	inventory.updateMenu(playerIndex);
 	gm->menu->goodsMenu->updateMoney();
 	return true;
 }
@@ -400,47 +388,59 @@ void BuySellMenu::sell(const std::string & list)
 	gm->menu->upMenu->addChild(gm->menu->goodsMenu);
 }
 
-bool BuySellMenu::addGoodsItem(const std::string & itemName, int num)
+bool BuySellMenu::addGoodsItem(const std::string& itemName, int num)
 {
-	for (size_t i = 0; i < BUYSELL_GOODS_COUNT; i++)
-	{
-		if (goodsList[i].iniFile == itemName)
-		{
-			goodsList[i].number = saturatingInventoryCountAdd(goodsList[i].number, num);
-			if (goodsList[i].number <= 0)
-			{
-				goodsList[i].clear();
-			}
-			updateGoods();
-			return true;
-		}
-	}
-	if (num <= 0)
+	if (itemName.empty() || num <= 0)
 	{
 		return false;
 	}
-	for (size_t i = 0; i < BUYSELL_GOODS_COUNT; i++)
+	GoodsInfo entry;
+	entry.iniFile = itemName;
+	entry.goods = std::make_shared<Goods>();
+	entry.goods->initFromIni(itemName);
+	return entry.goods->loadSucceeded && stockGoods(entry, num, -1);
+}
+
+bool BuySellMenu::stockGoods(const GoodsInfo& source, int count, int destination)
+{
+	if (destination < 0)
 	{
-		if (goodsList[i].iniFile.empty())
+		// Prefer an existing stack to an earlier empty slot.
+		for (int i = 0; i < BUYSELL_GOODS_COUNT; ++i)
 		{
-			goodsList[i].number = num;
-			goodsList[i].iniFile = itemName;
-			goodsList[i].goods = std::make_shared<Goods>();
-			goodsList[i].goods->initFromIni(itemName);
-			if (!goodsList[i].goods->loadSucceeded)
+			if (goodsList[i].matchesFile(source.iniFile))
 			{
-				goodsList[i].clear();
-				return false;
+				destination = i;
+				break;
 			}
-			if (static_cast<int>(i) >= currentListCount)
+			if (destination < 0 && goodsList[i].iniFile.empty())
 			{
-				currentListCount = static_cast<int>(i) + 1;
+				destination = i;
 			}
-			updateGoods();
-			return true;
 		}
 	}
-	return false;
+	if (destination < 0 || destination >= BUYSELL_GOODS_COUNT)
+	{
+		return false;
+	}
+	auto& stock = goodsList[destination];
+	if (stock.iniFile.empty())
+	{
+		stock.iniFile = source.iniFile;
+		stock.goods = std::make_shared<Goods>(*source.goods);
+		stock.number = count;
+	}
+	else
+	{
+		if (!stock.matchesFile(source.iniFile) || stock.number > INT_MAX - count)
+		{
+			return false;
+		}
+		stock.number += count;
+	}
+	currentListCount = std::max(currentListCount, destination + 1);
+	updateGoods();
+	return true;
 }
 
 void BuySellMenu::setGoodsButtonChecked()
@@ -536,7 +536,7 @@ void BuySellMenu::configureControllerFocus()
 	};
 	shopBinding.primary = [this](int shopIndex, int)
 	{
-		buyOneFromShopSlot(shopIndex);
+		buyFromShopSlot(shopIndex);
 	};
 	shopBinding.details = [this](int shopIndex, int visibleIndex)
 	{
@@ -728,58 +728,22 @@ void BuySellMenu::onEvent()
 
 		int listIndex = scrollbar ? scrollbar->position * scrollbar->lineSize + static_cast<int>(i) : -1;
 		unsigned int ret = item[i]->getResult();
-#ifndef __MOBILE__
-		if (gm->menu != nullptr && gm->menu->toolTip != nullptr
-			&& gm->menu->toolTip->supportsFullDetails()
-			&& (ret & erClick) && !(ret & (erDropped | erDragEnd)) && listIndex >= 0
-			&& listIndex < BUYSELL_GOODS_COUNT && goodsList[listIndex].goods)
+		const bool validSlot = listIndex >= 0 && listIndex < BUYSELL_GOODS_COUNT;
+		if ((ret & erClick) && validSlot && gm->menu &&
+			gm->menu->openGoodsDetailsOnClick(getMySharedPtr(), item[i], ret, goodsList[listIndex].goods))
 		{
-			gm->menu->showGoodsToolTip(getMySharedPtr(), goodsList[listIndex].goods, item[i], true);
-			item[i]->resetHint();
 			continue;
 		}
-#endif
 		if (ret & (erClick | erMouseRDown | erDropped))
 		{
 			clearControllerFocus();
 		}
-		if (ret & erShowHint)
+		if (gm->menu && ((ret & erHideHint) || ((ret & erShowHint) && scrollbar)))
 		{
-			if (scrollbar)
-			{
-				if (bsKind == bsBuy)
-				{
-					if (listIndex >= 0 && listIndex < BUYSELL_GOODS_COUNT && goodsList[listIndex].iniFile != "" && goodsList[listIndex].goods != nullptr)
-					{
-						gm->menu->showGoodsToolTip(
-							getMySharedPtr(),
-							goodsList[listIndex].goods,
-							item[i]);
-					}
-					else
-					{
-						gm->menu->toolTip->visible = false;
-					}
-				}
-				else
-				{
-					if (listIndex >= 0 && listIndex < BUYSELL_GOODS_COUNT && goodsList[listIndex].iniFile != "" && goodsList[listIndex].goods != nullptr && goodsList[listIndex].number > 0)
-					{
-						gm->menu->showGoodsToolTip(
-							getMySharedPtr(),
-							goodsList[listIndex].goods,
-							item[i]);
-					}
-					else
-					{
-						gm->menu->toolTip->visible = false;
-					}
-				}
-			}
-		}
-		if (ret & erHideHint)
-		{
-			gm->menu->toolTip->visible = false;
+			const bool showGoods = validSlot && !goodsList[listIndex].iniFile.empty()
+				&& (bsKind == bsBuy || goodsList[listIndex].number > 0);
+			gm->menu->updateGoodsHint(getMySharedPtr(), item[i], ret,
+				showGoods ? goodsList[listIndex].goods : nullptr);
 		}
 #ifdef __MOBILE__
 		if (ret & erClick || ret & erMouseRDown)
@@ -789,58 +753,13 @@ void BuySellMenu::onEvent()
 		{
 			gm->menu->toolTip->visible = false;
 			item[i]->resetHint();
-			buyOneFromShopSlot(listIndex);
+			buyFromShopSlot(listIndex);
 		}
-		if (ret & erDropped)
+		if ((ret & erDropped) && validSlot && item[i]->dropType == dtGoods)
 		{
-			if ((bsKind == bsSell || canSellSelfGoods) && scrollbar)
-			{
-				int sellPrice = gm->goodsManager.goodsListExists(item[i]->dropIndex)
-					? gm->goodsManager.goodsList[item[i]->dropIndex].goods->getSellPrice(recyclePercent)
-					: 0;
-				if (listIndex >= 0 && listIndex < BUYSELL_GOODS_COUNT && item[i]->dropType == dtGoods && sellPrice > 0)
-				{
-					if (gm->goodsManager.goodsList[item[i]->dropIndex].iniFile == goodsList[listIndex].iniFile)
-					{
-						goodsList[listIndex].number = saturatingInventoryCountAdd(
-							goodsList[listIndex].number,
-							gm->goodsManager.goodsList[item[i]->dropIndex].number);
-						if (listIndex >= currentListCount)
-						{
-							currentListCount = listIndex + 1;
-						}
-						addSaleProceeds(
-							gm->goodsManager.goodsList[item[i]->dropIndex].number, sellPrice);
-						gm->goodsManager.goodsList[item[i]->dropIndex].clear();
-						gm->goodsManager.refreshEquipmentEffects();
-						gm->menu->goodsMenu->updateGoods();
-						gm->menu->goodsMenu->updateMoney();
-						updateGoods();
-
-					}
-					else if (goodsList[listIndex].iniFile.empty())
-					{
-						goodsList[listIndex].iniFile = gm->goodsManager.goodsList[item[i]->dropIndex].iniFile;
-						goodsList[listIndex].goods = std::make_shared<Goods>(
-							*gm->goodsManager.goodsList[item[i]->dropIndex].goods);
-						goodsList[listIndex].number = gm->goodsManager.goodsList[item[i]->dropIndex].number;
-						if (listIndex >= currentListCount)
-						{
-							currentListCount = listIndex + 1;
-						}
-						addSaleProceeds(
-							gm->goodsManager.goodsList[item[i]->dropIndex].number, sellPrice);
-						gm->goodsManager.goodsList[item[i]->dropIndex].clear();
-						gm->goodsManager.refreshEquipmentEffects();
-						gm->menu->goodsMenu->updateGoods();
-						gm->menu->goodsMenu->updateMoney();
-						updateGoods();
-					}
-				}
-			}
+			sellFromPlayerSlot(item[i]->dropIndex, listIndex);
 		}
 	}
-
 }
 
 bool BuySellMenu::scrollMouseWheel(int steps, const PElement& sourceElement)

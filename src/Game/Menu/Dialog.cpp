@@ -55,6 +55,28 @@ std::string Dialog::getHeadName(int index)
 	return "";
 }
 
+Rect Dialog::portraitBounds() const
+{
+	const auto& head = head2 && head2->impImage ? head2 : head1;
+	if (!head || !head->visible || !head->canDraw || !head->impImage)
+	{
+		return {};
+	}
+	Rect bounds = head->rect;
+	// Unscaled portraits can extend outside both the panel and their INI rectangle.
+	if (!head->stretch && !head->cropContent)
+	{
+		const auto image = head->frameIndex >= 0
+			? IMP::loadImage(head->impImage, head->frameIndex)
+			: IMP::loadImageForTime(head->impImage, head->getTime());
+		if (image)
+		{
+			engine->getImageSize(image, bounds.w, bounds.h);
+		}
+	}
+	return bounds;
+}
+
 void Dialog::setTalkStr(const std::string & str)
 {
 	if (label && head1 && head2 && head1->cropContent && !head1->stretch)

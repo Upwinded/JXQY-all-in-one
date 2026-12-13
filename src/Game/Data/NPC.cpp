@@ -2025,7 +2025,7 @@ bool NPC::tryRegroupWithPlayer()
 {
 	if (!isLivingPartner() || !isFollowAIEnabled() || gm->inEvent || gm->player == nullptr
 		|| gm->map == nullptr || gm->map->data == nullptr || isPartnerBlockingPlayer
-		|| !followNPC.empty() || scriptMoveDestination || scriptSpecialActionOverlayActive
+		|| followsCurrentPlayer || !followNPC.empty() || scriptMoveDestination || scriptSpecialActionOverlayActive
 		|| haveAsyncDest || hasDestinationMapPosition() || hasFixedPath() || immobilized || petrified || frozen
 		|| disableMoveMilliseconds > 0 || hasExternalDisplacement()
 		|| !(isStanding() || isWalking() || isRunning())
@@ -3231,17 +3231,8 @@ int NPC::getShieldEffectAmount(const Effect& shield, int channel)
 		static_cast<long long>(INT_MIN), static_cast<long long>(INT_MAX))));
 }
 
-void NPC::hurtLife(int damage, bool ignoreDefense)
+int NPC::applyLifeDamageShields(int damage)
 {
-	if (hasActiveSelfMagic(mskBlockDamage) || invincible > 0 || isProtectedByCheatInvincibility())
-	{
-		return;
-	}
-
-	if (!ignoreDefense)
-	{
-		damage -= defend;
-	}
 	for (auto it = shieldEffects.begin(); it != shieldEffects.end(); )
 	{
 		if (auto shield = it->lock())
@@ -3260,29 +3251,79 @@ void NPC::hurtLife(int damage, bool ignoreDefense)
 		}
 		++it;
 	}
-	if (damage < 0)
+	return absorbShieldDamage(std::max(0, damage));
+}
+
+int NPC::absorbShieldDamage(int damage)
+{
+	if (damage <= 0 || shieldLife <= 0) return damage;
+	if (damage <= shieldLife)
 	{
-		damage = 0;
+		// An exact hit leaves the effect for the next update, without expiry experience.
+		shieldLife -= damage;
+		return 0;
 	}
-	if (damage > 0 && shieldLife > 0)
+
+	damage -= shieldLife;
+	shieldLife = 0;
+	if (auto shield = shieldEffect.lock())
 	{
-		if (damage > shieldLife)
+		shield->vanishing = true;
+		shield->beginExplode(shield->position);
+	}
+	shieldEffect.reset();
+	return damage;
+}
+
+void NPC::updateLifeShield(UTime frameTime)
+{
+	if (shieldLife > 0)
+	{
+		if (getTime() - shieldBeginTime >= shieldLastTime)
 		{
-			damage -= shieldLife;
 			shieldLife = 0;
 			if (auto shield = shieldEffect.lock())
 			{
-				shield->vanishing = true;
-				shield->beginExplode(shield->position);
+				if (!shield->vanishing)
+				{
+					shield->vanishing = true;
+					gm->magicManager.addSupportEffectEndExperience(*shield);
+					shield->beginExplode(shield->position);
+				}
 			}
 			shieldEffect.reset();
 		}
 		else
 		{
-			shieldLife -= damage;
-			return;
+			shieldBeginTime += frameTime;
+			shieldLastTime = shieldLastTime > frameTime ? shieldLastTime - frameTime : 0;
 		}
 	}
+	else if (auto shield = shieldEffect.lock())
+	{
+		shieldLife = 0;
+		if (!shield->vanishing)
+		{
+			shield->vanishing = true;
+			shield->beginExplode(shield->position);
+		}
+		shieldEffect.reset();
+	}
+}
+
+void NPC::hurtLife(int damage, bool ignoreDefense)
+{
+	if (hasActiveSelfMagic(mskBlockDamage) || invincible > 0 || isProtectedByCheatInvincibility())
+	{
+		return;
+	}
+
+	if (!ignoreDefense)
+	{
+		damage -= defend;
+	}
+	damage = applyLifeDamageShields(damage);
+	if (damage == 0) return;
 
 	damage = applyPartyDamageReduction(damage);
 	if (damage <= 0)
@@ -5461,23 +5502,11 @@ void NPC::hurt(std::shared_ptr<Effect> e, int hitRoll)
 	{
 		damage = 0;
 	}
-	if (damage > 0 && shieldLife > 0)
+	if (damage > 0)
 	{
-		if (damage > shieldLife)
+		damage = absorbShieldDamage(damage);
+		if (damage == 0)
 		{
-			damage -= shieldLife;
-			shieldLife = 0;
-			if (auto shield = shieldEffect.lock())
-			{
-				shield->vanishing = true;
-				shield->beginExplode(shield->position);
-			}
-			shieldEffect.reset();
-		}
-		else
-		{
-			shieldLife -= damage;
-			damage = 0;
 			triggerMagicWhenBeAttacked(*e);
 			applyOriginalOrdinaryMagicStatus(*e, effectLevel, applyAttachedEffects);
 			return;
@@ -7497,27 +7526,44 @@ RadiusMoveResult NPC::changeRadiusMove(Point dest, int radius, bool isRun, bool 
 	}
 }
 
+void NPC::setFollowName(const std::string& leader)
+{
+	followsCurrentPlayer = false;
+	followNPC = leader;
+}
+
+void NPC::followPlayer()
+{
+	followNPC.clear();
+	followsCurrentPlayer = true;
+}
+
+bool NPC::hasFollowTarget() const
+{
+	return kind == nkPartner ? !isPartnerBlockingPlayer : followsCurrentPlayer || !followNPC.empty();
+}
+
+std::shared_ptr<NPC> NPC::resolveFollowTarget()
+{
+	if (!hasFollowTarget())
+	{
+		return nullptr;
+	}
+	if (kind == nkPartner || followsCurrentPlayer)
+	{
+		return gm->player;
+	}
+	auto target = gm->npcManager->findFirstNPC(followNPC);
+	if (!target)
+	{
+		followNPC.clear();
+	}
+	return target;
+}
+
 bool NPC::isFollower()
 {
-	if (kind == nkPartner)
-	{
-		return !isPartnerBlockingPlayer;
-	}
-	else if (followNPC != "")
-	{
-		auto fnpc = gm->npcManager->findNPC(followNPC);
-
-		if (fnpc.size() > 0)
-		{
-			return true;
-		}
-		else
-		{
-			followNPC = "";
-		}
-	}
-
-	return false;
+	return resolveFollowTarget() != nullptr;
 }
 
 bool NPC::isFollowAttack(std::shared_ptr<NPC> npc)
@@ -8584,6 +8630,85 @@ void NPC::freeActionImage(NPCActionRes * act)
 	act->shadowPackage = nullptr;
 }
 
+// Freezing also slows subsequent movement and timers. Petrification and immobilization only shorten the action step.
+UTime NPC::updateActionWithStatus(UTime elapsed)
+{
+	const bool movementLockedByMagic = disableMoveMilliseconds > 0 && !isDying() && (isWalking() || isRunning() || isJumping());
+	updateActionLockTimers(elapsed);
+
+	if (petrified && !isDying())
+	{
+		clearFrozenState();
+		clearImmobilizedState();
+		if (petrifiedLastTime > elapsed)
+		{
+			petrifiedLastTime -= elapsed;
+			setTime(getTime() - elapsed);
+		}
+		else
+		{
+			const UTime remainingTime = elapsed - petrifiedLastTime;
+			setTime(getTime() - petrifiedLastTime);
+			clearPetrifiedState();
+			updateAction(remainingTime);
+		}
+	}
+	else if (immobilized && !isDying())
+	{
+		if (immobilizedLastTime > elapsed)
+		{
+			immobilizedLastTime -= elapsed;
+			setTime(getTime() - elapsed);
+		}
+		else
+		{
+			const UTime remainingTime = elapsed - immobilizedLastTime;
+			setTime(getTime() - immobilizedLastTime);
+			clearImmobilizedState();
+			updateAction(remainingTime);
+		}
+	}
+	else if (movementLockedByMagic)
+	{
+		setTime(getTime() - elapsed);
+	}
+	else
+	{
+		if (frozen && !isDying())
+		{
+			if (frozenLastTime > elapsed)
+			{
+				frozenLastTime -= elapsed;
+				setTime(getTime() - elapsed / 2);
+				elapsed /= 2;
+			}
+			else
+			{
+				const UTime remainingFreezeTime = frozenLastTime;
+				setTime(getTime() - remainingFreezeTime / 2);
+				clearFrozenState();
+				elapsed -= remainingFreezeTime / 2;
+			}
+		}
+		else
+		{
+			clearFrozenState();
+		}
+		updateAction(elapsed);
+	}
+
+	if (isBouncing() && actionManager->getCurrentActionType() != acBounce)
+	{
+		updateBounceMovement(elapsed);
+	}
+	if (isMagicForcedMoving() && actionManager->getCurrentActionType() != acMagicForcedMove)
+	{
+		updateMagicForcedMovement(elapsed);
+	}
+	updateEquipmentLifeRestore(elapsed);
+	return elapsed;
+}
+
 void NPC::onUpdate()
 {
 	if (isImmuneToAbnormalState())
@@ -8629,38 +8754,7 @@ void NPC::onUpdate()
 		lifeMilliseconds -= ft;
 	}
 
-	if (shieldLife > 0)
-	{
-		if (getTime() - shieldBeginTime >= shieldLastTime)
-		{
-			shieldLife = 0;
-			if (auto shield = shieldEffect.lock())
-			{
-				if (!shield->vanishing)
-				{
-					shield->vanishing = true;
-					gm->magicManager.addSupportEffectEndExperience(*shield);
-					shield->beginExplode(shield->position);
-				}
-			}
-			shieldEffect.reset();
-		}
-		else
-		{
-			shieldBeginTime += ft;
-			if (shieldLastTime > ft) { shieldLastTime -= ft; } else { shieldLastTime = 0; }
-		}
-	}
-	else if (auto shield = shieldEffect.lock())
-	{
-		shieldLife = 0;
-		if (!shield->vanishing)
-		{
-			shield->vanishing = true;
-			shield->beginExplode(shield->position);
-		}
-		shieldEffect.reset();
-	}
+	updateLifeShield(ft);
 
 	if (updateScriptSpecialActionOverlayForFrame(ft))
 	{
@@ -8709,86 +8803,7 @@ void NPC::onUpdate()
 		}
 	}
 
-	bool stateActionDone = false;
-	bool movementLockedByMagic = disableMoveMilliseconds > 0 && nowAction != acDeath && (isWalking() || isRunning() || isJumping());
-	updateActionLockTimers(ft);
-
-	if (petrified && nowAction != acDeath)
-	{
-		clearFrozenState();
-		clearImmobilizedState();
-		if (petrifiedLastTime > ft)
-		{
-			petrifiedLastTime -= ft;
-			setTime(getTime() - ft);
-			stateActionDone = true;
-		}
-		else
-		{
-			auto lastT = ft - petrifiedLastTime;
-			setTime(getTime() - petrifiedLastTime);
-			clearPetrifiedState();
-			updateAction(lastT);
-			stateActionDone = true;
-		}
-	}
-	else if (immobilized && nowAction != acDeath)
-	{
-		if (immobilizedLastTime > ft)
-		{
-			immobilizedLastTime -= ft;
-			setTime(getTime() - ft);
-			stateActionDone = true;
-		}
-		else
-		{
-			auto lastT = ft - immobilizedLastTime;
-			setTime(getTime() - immobilizedLastTime);
-			clearImmobilizedState();
-			updateAction(lastT);
-			stateActionDone = true;
-		}
-	}
-	else if (movementLockedByMagic)
-	{
-		setTime(getTime() - ft);
-		stateActionDone = true;
-	}
-
-	if (!stateActionDone)
-	{
-		if (frozen && nowAction != acDeath)
-		{
-			if (frozenLastTime > ft)
-			{
-				frozenLastTime -= ft;
-				setTime(getTime() - ft / 2);
-				ft /= 2;
-			}
-			else
-			{
-				auto remainingFreezeTime = frozenLastTime;
-				setTime(getTime() - remainingFreezeTime / 2);
-				clearFrozenState();
-				ft = ft - remainingFreezeTime / 2;
-			}
-		}
-		else
-		{
-			clearFrozenState();
-		}
-		updateAction(ft);
-	}
-
-	if (isBouncing() && actionManager->getCurrentActionType() != acBounce)
-	{
-		updateBounceMovement(ft);
-	}
-	if (isMagicForcedMoving() && actionManager->getCurrentActionType() != acMagicForcedMove)
-	{
-		updateMagicForcedMovement(ft);
-	}
-	updateEquipmentLifeRestore(ft);
+	ft = updateActionWithStatus(ft);
 	tryRegroupWithPlayer();
 
 	if (hurtPlayerInterval > 0 && hurtPlayerLife != 0 && nowAction != acDeath && nowAction != acHide && gm != nullptr && gm->map != nullptr && gm->player != nullptr)
