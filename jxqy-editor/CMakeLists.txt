@@ -149,6 +149,7 @@ set(CORE_SOURCES
     core/ini.cpp
     core/INIFileEditor.cpp
     core/MapFileEditor.cpp
+    core/MapSceneLists.cpp
     core/MpcImageCache.cpp
     core/MenuPageContext.cpp
     core/ProjectManager.cpp
@@ -223,6 +224,7 @@ set(CORE_HEADERS
     core/INIFileEditor.h
     core/ImageResourceCandidates.h
     core/MapFileEditor.h
+    core/MapSceneLists.h
     core/MpcImageCache.h
     core/MenuPageContext.h
     core/ProjectManager.h
@@ -255,6 +257,7 @@ set(CORE_HEADERS
 
 set(UI_SOURCES
     ui/MainWindow.cpp
+    ui/MainWindowGames.cpp
     ui/AndroidExternalResourcePackageDialog.cpp
     ui/DesktopRunDiagnosticsModel.cpp
     ui/DesktopRunPanel.cpp
@@ -293,6 +296,7 @@ set(UI_SOURCES
     ../src/Game/Menu/ChooseMenuLayout.cpp
     ../src/Component/TextLayout.cpp
     ui/AssetBrowser.cpp
+    ui/ResourceBrowserModel.cpp
     ui/AssetDragDrop.cpp
     ui/DarkMdiSubWindow.cpp
     ui/ThemeManager.cpp
@@ -302,6 +306,7 @@ set(UI_SOURCES
     ui/ScriptVariableHints.cpp
     ui/MapRenderCanvas.cpp
     ui/MapEditorWindow.cpp
+    ui/MapEditorScene.cpp
     ui/MagicEditorWindow.cpp
     ui/MagicEditorLinked.cpp
     ui/MagicEditorAuthoring.cpp
@@ -353,6 +358,7 @@ set(UI_HEADERS
     ui/DisplayPropertyEditor.h
     ui/MenuEditorWindow.h
     ui/AssetBrowser.h
+    ui/ResourceBrowserModel.h
     ui/AssetDragDrop.h
     ui/DarkMdiSubWindow.h
     ui/ThemeManager.h

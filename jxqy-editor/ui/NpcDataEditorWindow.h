@@ -67,10 +67,16 @@ public:
     bool reloadContentDocument(const QString& path);
     static bool isNpcResourceFilePath(const QString& fileName);
     bool setAssetsBasePath(const QString& path);
+    static QString createEntityFile(const QString& assetsBasePath, ProjectDocumentType type,
+        const QString& name, const QString& mapName, QString* errorMessage);
     QString createContentFile(ProjectDocumentType type, const QString& name, const QString& mapName, QString* errorMessage = nullptr);
     QList<DesktopRunDocumentSnapshot> desktopRunDocumentSnapshots() const;
     std::optional<ProjectDocumentState> currentPlaytestList() const;
     QString currentPlaytestMap() const;
+    bool saveAllModified();
+    bool hasPendingChanges() const { return hasUnsavedChanges; }
+    bool isEmptyEditor() const { return !isNpcFile && !isObjectFile && !isNpcResourceFile && !hasUnsavedChanges; }
+    bool hasCurrentDocument() const;
     QList<ProjectDocumentState> currentProjectDocuments() const;
 
     using DocumentPathValidator =
@@ -130,12 +136,12 @@ private:
     bool writeDocumentBytes(const QString& path, const QByteArray& bytes, EditorFileState& state, bool updateBaseline);
     void initializeCombos();
     void setupAuthoringActions();
+    void promptForNewDocument(ProjectDocumentType type);
     void retranslateDynamicUi();
     bool loadNpcFromFile(const QString& fileName, bool reportLoadErrors);
     bool loadObjectFromFile(const QString& fileName, bool reportLoadErrors);
     bool loadNpcResourceFromFile(const QString& fileName,
                                  bool reportLoadErrors);
-    bool saveAllModified();
     bool saveNpcToFile(const QString& fileName, bool updateBaseline = true,
                        QStringList* savedLines = nullptr);
     bool saveNpcToFilePreserving(const QString& fileName,
@@ -193,6 +199,10 @@ private:
                               const QString& targetPath) const;
     void updateOverallDirtyStateAndNotify();
     void updatePropertyTabVisibility();
+    QString documentDirectory() const;
+    QWidget* startPage = nullptr;
+    QPushButton* openDocumentButton = nullptr;
+    QPushButton* newListButton = nullptr;
     QString currentNpcDialogueScriptPath() const;
 
     Ui::NpcDataEditorWindow* ui;

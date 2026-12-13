@@ -195,6 +195,16 @@ QByteArray dialogueBytes(const QString& path)
 
 bool testDialogueAuthoringLifecycle()
 {
+    QTemporaryDir newDialogue;
+    const QString newTalk = newDialogue.filePath("script/map/empty/talk.txt");
+    DialogueEditorWindow blank;
+    blank.setAssetsBasePath(newDialogue.path());
+    if (!check(blank.openFile(newTalk, {}, true) && !blank.hasUnsavedChanges() &&
+        blank.saveFile() && !QFileInfo::exists(QFileInfo(newTalk).path()),
+        "opening a missing dialogue keeps the directory untouched")) return false;
+    if (!check(blank.createSection("welcome", false) && blank.saveFile() &&
+        QFileInfo::exists(newTalk), "saving a new section creates the dialogue")) return false;
+
     QTemporaryDir directory;
     const QString root = directory.filePath("assets");
     const QString talk = QDir(root).filePath("script/map/test/talk.txt");

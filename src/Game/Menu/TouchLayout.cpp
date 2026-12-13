@@ -9,6 +9,7 @@ namespace TouchLayout
 namespace
 {
 constexpr int ReferenceShortSide = 500;
+constexpr int RoundControlEdgeAllowance = 9;
 constexpr std::size_t Group = index(Control::FastInteractions);
 
 bool present(const Rect& bounds)
@@ -42,6 +43,15 @@ bool inside(const Rect& bounds, const Rect& area)
 	return bounds.x >= area.x && bounds.y >= area.y
 		&& bounds.x + bounds.w <= area.x + area.w
 		&& bounds.y + bounds.h <= area.y + area.h;
+}
+
+Rect customRoundControlArea(const Inputs& inputs, const Rect& bounds)
+{
+	const Rect& window = inputs.logicalWindow;
+	// Keep very small controls at least half visible at the edge of the game view.
+	const int allowance = std::min(RoundControlEdgeAllowance, std::min(bounds.w, bounds.h) / 2);
+	return { window.x - allowance, window.y - allowance,
+		window.w + 2 * allowance, window.h + 2 * allowance };
 }
 
 bool tooClose(const Rect& first, bool firstGroup, const Rect& second, bool secondGroup, int gap)
@@ -182,7 +192,8 @@ void validateHitAreas(Layout& layout, const Inputs& inputs)
 		{
 			continue;
 		}
-		if (!inside(bounds, inputs.safeArea) || hitsOccupiedArea(bounds, false))
+		const Rect area = layout.overridden[control] ? customRoundControlArea(inputs, bounds) : inputs.logicalWindow;
+		if (!inside(bounds, area) || hitsOccupiedArea(bounds, false))
 		{
 			layout.conflicts[control] = true;
 		}
@@ -200,7 +211,7 @@ void validateHitAreas(Layout& layout, const Inputs& inputs)
 		{
 			continue;
 		}
-		if (!inside(row, inputs.safeArea) || hitsOccupiedArea(row, true))
+		if (!inside(row, inputs.logicalWindow) || hitsOccupiedArea(row, true))
 		{
 			layout.conflicts[Group] = true;
 		}
@@ -314,7 +325,7 @@ std::optional<Rect> findPosition(Rect bounds, std::size_t control, const Rect& a
 std::optional<Rect> placeControl(const Rect& preferred, std::size_t control, const Inputs& inputs,
 	const Layout& layout, int shortSide, int gap)
 {
-	Rect area = inputs.safeArea;
+	Rect area = inputs.logicalWindow;
 	if (isMedicine(control))
 	{
 		area.x += area.w / 2;
@@ -365,6 +376,10 @@ std::array<Rect, ControlCount> requestedControls(const Inputs& inputs, const Set
 			requested[slot] = present(position) ? position : inputs.controls[slot];
 		}
 	}
+	const auto skills = inputs.controls.begin() + firstSkill;
+	const auto endSkills = skills + skillSlots.size();
+	const auto firstAvailable = std::find_if(skills, endSkills, present);
+	const int skillDiameter = firstAvailable != endSkills ? firstAvailable->w : 75;
 	for (int key = 0; key < 3; ++key)
 	{
 		Rect& medicine = requested[index(Control::Medicine1) + key];
@@ -374,45 +389,41 @@ std::array<Rect, ControlCount> requestedControls(const Inputs& inputs, const Set
 			continue;
 		}
 		const int vacantPosition = skillCount + key;
-		const int diameter = std::max(1, proportional(60, shortSide, ReferenceShortSide));
-		const Rect& area = inputs.safeArea;
+		const Rect& area = inputs.logicalWindow;
 		if (vacantPosition < 5 && present(inputs.controls[firstSkill + vacantPosition]))
 		{
-			medicine = resized(inputs.controls[firstSkill + vacantPosition], diameter);
+			medicine = inputs.controls[firstSkill + vacantPosition];
 		}
 		else
 		{
 			medicine = centered(area.x + area.w - proportional(68 + key * 74, shortSide, ReferenceShortSide),
-				area.y + area.h - proportional(144, shortSide, ReferenceShortSide), diameter, diameter);
+				area.y + area.h - proportional(144, shortSide, ReferenceShortSide), skillDiameter, skillDiameter);
 		}
 	}
 	return requested;
 }
 
-bool applyPlacement(Rect& bounds, const Placement& placement, const Rect& safeArea, int shortSide, bool group)
+bool applyPlacement(Rect& bounds, const Placement& placement, const Rect& window, int shortSide, bool group)
 {
-	const auto units = [shortSide](int value) { return proportional(value, shortSide, CoordinateUnit); };
 	if ((placement.anchor != Anchor::BottomLeft && placement.anchor != Anchor::BottomRight)
 		|| placement.diameter <= 0 || placement.insetX < 0 || placement.insetY < 0
-		|| placement.insetX > static_cast<double>(safeArea.w) * CoordinateUnit / shortSide
-		|| placement.insetY > static_cast<double>(safeArea.h) * CoordinateUnit / shortSide
-		|| placement.diameter > (group ? static_cast<double>(safeArea.w) * CoordinateUnit / shortSide : CoordinateUnit))
+		|| placement.insetX > window.w || placement.insetY > window.h
+		|| placement.diameter > (group ? window.w : shortSide))
 	{
 		return false;
 	}
-	const int width = units(placement.diameter);
+	const int width = placement.diameter;
 	const int height = group ? proportional(bounds.h, width, bounds.w) : width;
 	const int x = placement.anchor == Anchor::BottomLeft
-		? safeArea.x + units(placement.insetX) : safeArea.x + safeArea.w - units(placement.insetX);
-	bounds = centered(x, safeArea.y + safeArea.h - units(placement.insetY), width, height);
+		? window.x + placement.insetX : window.x + window.w - placement.insetX;
+	bounds = centered(x, window.y + window.h - placement.insetY, width, height);
 	return present(bounds);
 }
-}
 
-Layout preview(const Inputs& inputs, const Settings& settings)
+Layout buildLayout(const Inputs& inputs, const Settings& settings, bool preferAuthoredPositions)
 {
 	Layout result{};
-	const int shortSide = std::min(inputs.safeArea.w, inputs.safeArea.h);
+	const int shortSide = std::min(inputs.logicalWindow.w, inputs.logicalWindow.h);
 	if (shortSide <= 0)
 	{
 		return result;
@@ -430,7 +441,11 @@ Layout preview(const Inputs& inputs, const Settings& settings)
 		{
 			continue;
 		}
-		const auto position = placeControl(requested[control], control, inputs, result, shortSide, gap);
+		const Rect& preferred = requested[control];
+		const bool keepPreferred = preferAuthoredPositions && control != Group && !isMedicine(control)
+			&& inside(preferred, inputs.logicalWindow) && hasClearance(preferred, control, inputs, result, 0);
+		const auto position = keepPreferred ? std::optional<Rect>{ preferred }
+			: placeControl(preferred, control, inputs, result, shortSide, gap);
 		result.conflicts[control] = !position;
 		result.controls[control] = position.value_or(Rect{});
 		const Rect authored = control == Group ? groupBounds(inputs.fastInteractions) : inputs.controls[control];
@@ -442,7 +457,7 @@ Layout preview(const Inputs& inputs, const Settings& settings)
 		{
 			result.overridden[control] = true;
 			Rect placement = result.controls[control];
-			if (applyPlacement(placement, *settings.overrides[control], inputs.safeArea, shortSide, control == Group))
+			if (applyPlacement(placement, *settings.overrides[control], inputs.logicalWindow, shortSide, control == Group))
 			{
 				result.controls[control] = placement;
 			}
@@ -452,9 +467,79 @@ Layout preview(const Inputs& inputs, const Settings& settings)
 			}
 		}
 	}
+	const bool placementFailed = std::any_of(result.conflicts.begin(), result.conflicts.end(),
+		[](bool conflict) { return conflict; });
 	setGroupRows(result, rows, group);
 	validateHitAreas(result, inputs);
+	if (preferAuthoredPositions || result.valid || placementFailed)
+	{
+		return result;
+	}
+
+	// Both normal arrangements failed. A new default size can put an automatic
+	// control on a saved position. Only move automatic controls, keeping the
+	// player's placements and the original resource positions fixed.
+	bool moved = false;
+	for (std::size_t control = 0; control < ControlCount; ++control)
+	{
+		const Rect& bounds = result.controls[control];
+		if (!result.conflicts[control] || result.overridden[control]
+			|| (control != Group && !isMedicine(control) && sameBounds(bounds, inputs.controls[control])))
+		{
+			continue;
+		}
+		const auto position = placeControl(bounds, control, inputs, result, shortSide, gap);
+		if (position)
+		{
+			result.controls[control] = *position;
+			moved = true;
+		}
+	}
+	if (moved)
+	{
+		result.arranged = true;
+		result.conflicts = {};
+		setGroupRows(result, rows, group);
+		validateHitAreas(result, inputs);
+	}
 	return result;
+}
+
+Layout previewCustomLayout(const Inputs& inputs, const Settings& settings)
+{
+	Layout result = buildLayout(inputs, settings, true);
+	if (!result.valid)
+	{
+		// An override saved with the previous spacing can depend on those default positions.
+		Layout spaced = buildLayout(inputs, settings, false);
+		if (spaced.valid)
+		{
+			return spaced;
+		}
+	}
+	return result;
+}
+}
+
+Layout preview(const Inputs& inputs, const Settings& settings)
+{
+	const Settings defaults;
+	if (present(inputs.logicalWindow) && settings.skillCount == defaults.skillCount
+		&& settings.skillSlots == defaults.skillSlots && settings.medicineCount == defaults.medicineCount
+		&& std::none_of(settings.overrides.begin(), settings.overrides.end(),
+			[](const auto& placement) { return placement.has_value(); }))
+	{
+		// The unchanged layout uses the same resource rectangles as before editing was added.
+		Layout result;
+		result.controls = inputs.controls;
+		std::fill(result.controls.begin() + index(Control::Medicine1),
+			result.controls.begin() + index(Control::Medicine3) + 1, Rect{});
+		result.controls[Group] = groupBounds(inputs.fastInteractions);
+		result.fastInteractions = inputs.fastInteractions;
+		result.valid = true;
+		return result;
+	}
+	return previewCustomLayout(inputs, settings);
 }
 
 Layout resolve(const Inputs& inputs, const Settings& settings)
@@ -466,28 +551,81 @@ Layout resolve(const Inputs& inputs, const Settings& settings)
 	}
 	Settings fallback = settings;
 	fallback.overrides = {};
-	result = preview(inputs, fallback);
+	result = previewCustomLayout(inputs, fallback);
 	while (!result.valid && fallback.medicineCount > 0)
 	{
 		--fallback.medicineCount;
-		result = preview(inputs, fallback);
+		result = previewCustomLayout(inputs, fallback);
 	}
 	return result;
 }
 
-Placement toPlacement(const Rect& bounds, const Rect& safeArea)
+Rect resizeControl(Control control, const Rect& current, const Rect& original, int direction)
 {
-	const int shortSide = std::min(safeArea.w, safeArea.h);
-	if (shortSide <= 0)
+	if (!present(original) || !present(current))
+	{
+		return current;
+	}
+	// A migrated size outside the current limits can step back into range without reversing the requested change.
+	const int minimum = std::min(current.w, (original.w * 3 + 3) / 4);
+	const bool button = control != Control::Joystick && control != Control::FastInteractions;
+	const int maximum = std::max(current.w, button ? 120 : original.w * 5 / 4);
+	const int step = button ? 5 : std::max(1, original.w / 20);
+	const int width = std::clamp(current.w + direction * step, minimum, maximum);
+	if (width == current.w)
+	{
+		return current;
+	}
+	return centered(current.x + current.w / 2, current.y + current.h / 2,
+		width, std::max(1, proportional(original.h, width, original.w)));
+}
+
+Rect clampCustomBounds(Rect bounds, Control control, const Inputs& inputs)
+{
+	const Rect area = control == Control::FastInteractions ? inputs.logicalWindow : customRoundControlArea(inputs, bounds);
+	bounds.x = std::clamp(bounds.x, area.x, area.x + std::max(0, area.w - bounds.w));
+	bounds.y = std::clamp(bounds.y, area.y, area.y + std::max(0, area.h - bounds.h));
+	return bounds;
+}
+
+Placement toPlacement(const Rect& bounds, const Rect& window)
+{
+	if (!present(window))
 	{
 		return {};
 	}
-	const auto units = [shortSide](int value) { return proportional(value, CoordinateUnit, shortSide); };
-	const int x = bounds.x + bounds.w / 2 - safeArea.x;
-	const int fromBottom = safeArea.y + safeArea.h - (bounds.y + bounds.h / 2);
-	const bool left = x <= safeArea.w / 2;
-	return { left ? Anchor::BottomLeft : Anchor::BottomRight,
-		units(left ? x : safeArea.w - x), units(fromBottom), units(bounds.w) };
+	const int x = bounds.x + bounds.w / 2 - window.x;
+	const int fromBottom = window.y + window.h - (bounds.y + bounds.h / 2);
+	const bool left = x <= window.w / 2;
+	return { left ? Anchor::BottomLeft : Anchor::BottomRight, left ? x : window.w - x, fromBottom, bounds.w };
+}
+
+void rebaseLegacyPlacements(Settings& settings, const Rect& safeArea, const Rect& window)
+{
+	const bool fromSafeArea = settings.placementFormat == PlacementFormat::SafeAreaRatio;
+	const Rect& source = fromSafeArea ? safeArea : window;
+	if (settings.placementFormat == PlacementFormat::Pixels || !present(source) || !present(window))
+	{
+		return;
+	}
+	const int shortSide = std::min(source.w, source.h);
+	const auto pixels = [shortSide](int value) { return proportional(value, shortSide, LegacyCoordinateUnit); };
+	const int bottomInset = window.y + window.h - source.y - source.h;
+	for (auto& placement : settings.overrides)
+	{
+		if (!placement)
+		{
+			continue;
+		}
+		const bool wasLeft = placement->anchor == Anchor::BottomLeft;
+		const int oldInset = pixels(placement->insetX);
+		const int x = source.x - window.x + (wasLeft ? oldInset : source.w - oldInset);
+		// An off-screen placement on a narrower display can still fit later on its original side.
+		const bool left = fromSafeArea && x >= 0 && x <= window.w ? x <= window.w / 2 : wasLeft;
+		placement = Placement{ left ? Anchor::BottomLeft : Anchor::BottomRight,
+			left ? x : window.w - x, bottomInset + pixels(placement->insetY), pixels(placement->diameter) };
+	}
+	settings.placementFormat = PlacementFormat::Pixels;
 }
 
 const char* controlName(Control control)

@@ -3,6 +3,7 @@
 #include "../NPC.h"
 #include "../Player.h"
 #include "../../GameManager/GameManager.h"
+#include "../../Config/Config.h"
 #include "../../../Image/IMP.h"
 #include <algorithm>
 #include <cmath>
@@ -170,4 +171,39 @@ void NPCActionBase::calStepLastTime(float speed)
     }
     auto tempStepLastTime = (0.5f / speed / (float)Config::getGameSpeed());
     _npc->stepLastTime = static_cast<UTime>(round(stepDistance * tempStepLastTime));
+}
+
+std::optional<NPCActionBase::ChaseTarget> NPCActionBase::resolveChaseTarget(
+    const std::shared_ptr<NPC>& target) const
+{
+    if (!_npc->isCombatTargetValid(target)) return std::nullopt;
+
+    ChaseTarget chase{ target->position, _npc->canSee(target->position) };
+    if (chase.visible)
+    {
+        _npc->rememberCombatTargetPosition(target);
+    }
+    else
+    {
+        auto lastPosition = _npc->getCombatTargetMemoryPosition(target);
+        if (!lastPosition) return std::nullopt;
+        chase.position = *lastPosition;
+    }
+
+    auto distance = gm->map->calDistance(_npc->position, chase.position);
+    if (distance > _npc->visionRadius * 2 || (!chase.visible && distance <= 1))
+    {
+        return std::nullopt;
+    }
+    return chase;
+}
+
+NPCActionType NPCActionBase::chooseFollowMovement(Point destination) const
+{
+    const auto distance = gm->map->calDistance(_npc->position, destination);
+    const bool partner = _npc->kind == nkPartner;
+    const int radius = partner ? gm->global.getPartnerFollowRadius() : NPC_FOLLOW_RADIUS;
+    const int runRadius = partner ? gm->global.getPartnerFollowRunRadius() : NPC_FOLLOW_RADIUS_RUN;
+    if (distance > runRadius && _npc->canDoAction(acRun)) return acRun;
+    return distance > radius ? acWalk : acStand;
 }

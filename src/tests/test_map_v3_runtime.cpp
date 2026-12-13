@@ -230,12 +230,13 @@ bool runMapV3RuntimeTests()
 		padded[tileStart + tileLength + 7] = 1;
 		padded[tileStart + 3 * tileLength + 6] = 0xA0;
 		padded[tileStart + 4 * tileLength + 6] = 0x40;
+		padded[tileStart + 4 * tileLength + 7] = 2;
 		auto paddedInput = copyToInput(padded);
 		Map map;
 		ok = check(map.load(paddedInput, static_cast<int>(padded.size())) && map.data &&
-			map.data->leftEmptyColumns == 1 && map.data->rightEmptyColumns == 1 &&
-			map.data->head.width == 5 && map.canFly({ 4, 0 }),
-			"camera padding excludes blank columns while keeping traps, jumpable terrain and map flags") && ok;
+			map.data->head.width == 5 && map.data->tile[0].size() == 5 &&
+			map.data->tile[0][4].trap == 2 && map.canFly({ 4, 0 }),
+			"map loading retains the last column with its trap and obstacle flags") && ok;
 	}
 	{
 		Map map;

@@ -1,4 +1,5 @@
 #include "ResourceSelectScene.h"
+#include "ResourceDisplayText.h"
 #include "../Engine/Engine.h"
 #include "../Engine/LogicalResolutionPolicy.h"
 #include "ModReleaseAssets.h"
@@ -62,6 +63,9 @@
 #include "../Platform/MacProgramUpdate.h"
 #endif
 #endif
+using ResourceDisplay::formatByteCount;
+using ResourceDisplay::valueOrUndeclared;
+
 
 namespace
 {
@@ -117,19 +121,18 @@ constexpr int ProgramActionButtonWidth = 200;
 constexpr int HeaderActionCompactButtonWidth = 88;
 constexpr int HeaderActionFontSize = 17;
 constexpr int HeaderActionCompactFontSize = 12;
-constexpr int FontSettingsRow = 4;
+constexpr int DisplaySettingsFrameWidth = 3;
+constexpr int DisplaySettingsFirstRowTopOffset = 86;
+constexpr int DisplaySettingsRowHeight = 52;
+constexpr int DisplaySettingsArrowButtonWidth = 42;
+constexpr int DisplaySettingsActionButtonHeight = 36;
+constexpr int DisplaySettingsBottomPadding = 12;
 #if defined(__ANDROID__)
-constexpr int AndroidExitSettingsRow = FontSettingsRow + 1;
-#endif
-#if defined(__MOBILE__)
-constexpr int FirstDisplaySettingsRow = FontSettingsRow;
+// Leave space for the exit behavior hint above the status line.
+constexpr int DisplaySettingsFooterSpacing = 52;
 #else
-constexpr int FirstDisplaySettingsRow = 0;
+constexpr int DisplaySettingsFooterSpacing = 28;
 #endif
-constexpr int DisplaySettingsFirstRowTopOffset = 118;
-constexpr int DisplaySettingsRowHeight = 58;
-constexpr int DisplaySettingsArrowButtonSize = 42;
-constexpr int DisplaySettingsActionButtonHeight = 42;
 constexpr std::array<DesktopDisplayResolution, 7>
 	WindowResolutionPresets =
 {
@@ -143,7 +146,6 @@ constexpr std::array<DesktopDisplayResolution, 7>
 };
 constexpr std::uint64_t ResourceDownloadDiskHeadroom =
 	64ULL * 1024ULL * 1024ULL;
-constexpr int ResourceInstallItemsPerPage = 1;
 constexpr const char* UpdateSourceCachePath = "update/source.ini";
 constexpr const char* BackgroundImagePath =
 	"engine/image/ui/resource_select/background.png";
@@ -200,17 +202,16 @@ void cacheUpdateSources(std::string_view sourceText)
 	}
 }
 
-std::string parseInstalledCommonArtifactCrc32(
+OnlineUpdate::CommonPackageInstallation parseInstalledCommon(
 	const char* data,
 	std::size_t length)
 {
 	OnlineUpdate::CommonPackageInstallation installation;
-	return OnlineUpdate::parseCommonPackageInstallation(
-		std::string_view(data, length), installation)
-		? installation.installedArtifactCrc32 : std::string();
+	OnlineUpdate::parseCommonPackageInstallation(std::string_view(data, length), installation);
+	return installation;
 }
 
-std::string installedCommonArtifactCrc32(
+OnlineUpdate::CommonPackageInstallation installedCommon(
 	const std::filesystem::path& writableCollectionRoot)
 {
 	const std::filesystem::path writableCommonRoot =
@@ -249,7 +250,7 @@ std::string installedCommonArtifactCrc32(
 		{
 			return {};
 		}
-		return parseInstalledCommonArtifactCrc32(
+		return parseInstalledCommon(
 			text.data(), text.size());
 	}
 
@@ -267,19 +268,29 @@ std::string installedCommonArtifactCrc32(
 	{
 		return {};
 	}
-	return parseInstalledCommonArtifactCrc32(
+	return parseInstalledCommon(
 		bytes.get(), static_cast<std::size_t>(length));
+}
+
+bool shouldDownloadCommon(const OnlineUpdate::Catalog& catalog, const std::filesystem::path& collectionRoot, bool keepNewerVersion)
+{
+	if (!catalog.commonPackage) return false;
+	const auto local = installedCommon(collectionRoot);
+	return !(keepNewerVersion && ModRelease::isNewerResourceVersion(local.versionText, catalog.commonPackage->versionText)) &&
+		OnlineUpdate::commonPackageNeedsDownload(catalog, local.installedArtifactCrc32);
 }
 
 struct InstalledResourceState
 {
 	OnlineUpdate::InstalledResourceArtifactMap artifacts;
 	OnlineUpdate::InstalledResourceRootMap roots;
+	std::vector<OnlineUpdate::InstalledResourceProfile> profiles;
 };
 
 InstalledResourceState installedResourceState()
 {
 	const auto& packs = ResourceManager::instance().getDiscoveredPacks();
+	InstalledResourceState state;
 	std::map<std::string, std::size_t> ownerCounts;
 	for (const ResourceManager::ResourcePack& pack : packs)
 	{
@@ -287,10 +298,11 @@ InstalledResourceState installedResourceState()
 		if (!gameId.empty())
 		{
 			ownerCounts[gameId]++;
+			state.profiles.push_back({pack.manifest.id, pack.manifest.releaseMetadata.displayVersion,
+				pack.manifest.resourceOnly, pack.manifest.getDependencyIds()});
 		}
 	}
 
-	InstalledResourceState state;
 	for (const ResourceManager::ResourcePack& pack : packs)
 	{
 		const std::string gameId = OnlineUpdate::foldGameId(pack.manifest.id);
@@ -447,36 +459,6 @@ const char* releaseAssetStatusName(ModRelease::AssetReadStatus status)
 	return "unknown";
 }
 
-std::string valueOrUndeclared(const std::string& value)
-{
-	return value.empty() ? u8"未声明" : value;
-}
-
-std::string programTargetDisplayName(const std::string& target)
-{
-	if (target == "windows")
-	{
-		return "Windows";
-	}
-	if (target == "android")
-	{
-		return "Android";
-	}
-	if (target == "macos")
-	{
-		return "macOS";
-	}
-	if (target == "ios")
-	{
-		return "iOS";
-	}
-	if (target == "linux")
-	{
-		return "Linux";
-	}
-	return valueOrUndeclared(target);
-}
-
 std::string resourcePackTitle(
 	const ResourceManager::ResourcePack& pack)
 {
@@ -537,9 +519,9 @@ const char* catalogDownloadFailureText(
 	case OnlineUpdate::HttpsDownloadStatus::Cancelled:
 		return u8"检查已取消";
 	case OnlineUpdate::HttpsDownloadStatus::NetworkError:
-		return u8"网络连接中断或超时。请确认 Wi-Fi 或移动网络可上网，再重试。";
+		return u8"网络连接中断或超时。请确认 Wi-Fi 或移动网络可上网，再重试";
 	case OnlineUpdate::HttpsDownloadStatus::InsufficientDiskSpace:
-		return u8"设备存储空间不足。请到系统设置清理空间，再返回游戏重试。";
+		return u8"设备存储空间不足。请到系统设置清理空间，再返回游戏重试";
 	case OnlineUpdate::HttpsDownloadStatus::DestinationAlreadyExists:
 	case OnlineUpdate::HttpsDownloadStatus::DestinationUnavailable:
 	case OnlineUpdate::HttpsDownloadStatus::SizeMismatch:
@@ -585,17 +567,6 @@ std::string describePackRunStatus(const ModRelease::CompatibilityResult& compati
 int clampInt(int value, int minimum, int maximum)
 {
 	return std::max(minimum, std::min(value, maximum));
-}
-
-FlatTextButtonStyle makeHeaderActionButtonStyle()
-{
-	FlatTextButtonStyle style;
-	style.normal = { { 196, 162, 96, 150 }, { 34, 24, 18, 220 }, 0xFFFFE7B0 };
-	style.hovered = { { 224, 190, 116, 190 }, { 58, 35, 26, 230 }, 0xFFFFFFFF };
-	style.pressed = { { 238, 204, 130, 210 }, { 82, 46, 34, 230 }, 0xFFFFFFFF };
-	style.borderThickness = 2;
-	style.textPadding = 8;
-	return style;
 }
 
 std::string foldAscii(std::string value)
@@ -776,33 +747,6 @@ bool programUpdatePlatformAvailable()
 	return MacProgramUpdate::isConfigured();
 #else
 	return true;
-#endif
-}
-
-bool androidProgramPackageInstallAvailable()
-{
-#if defined(__ANDROID__)
-	return true;
-#else
-	return false;
-#endif
-}
-
-bool iosProgramUpdatePageAvailable()
-{
-#if defined(__APPLE__) && TARGET_OS_IOS
-	return true;
-#else
-	return false;
-#endif
-}
-
-bool macProgramUpdateAvailable()
-{
-#if defined(__APPLE__) && !TARGET_OS_IOS
-	return true;
-#else
-	return false;
 #endif
 }
 
@@ -1132,31 +1076,6 @@ bool isSafeResourceDirectoryName(const std::string& name)
 	return ResourcePathSafety::isSafeInstallDirectoryName(name);
 }
 
-std::string formatByteCount(std::uint64_t bytes)
-{
-	static constexpr std::array<const char*, 4> Units =
-		{ "B", "KiB", "MiB", "GiB" };
-	double value = static_cast<double>(bytes);
-	std::size_t unitIndex = 0;
-	while (value >= 1024.0 && unitIndex + 1 < Units.size())
-	{
-		value /= 1024.0;
-		unitIndex++;
-	}
-	std::ostringstream text;
-	if (unitIndex == 0)
-	{
-		text << bytes;
-	}
-	else
-	{
-		text << std::fixed << std::setprecision(value >= 100.0 ? 0 : 1)
-			<< value;
-	}
-	text << ' ' << Units[unitIndex];
-	return text.str();
-}
-
 std::string resourcePlanFailureText(
 	OnlineUpdate::ResourcePlanStatus status,
 	const std::string& blockingGameId)
@@ -1178,6 +1097,12 @@ std::string resourcePlanFailureText(
 		break;
 	case OnlineUpdate::ResourcePlanStatus::RequiresNewerEngine:
 		text = u8"资源要求先升级主程序";
+		break;
+	case OnlineUpdate::ResourcePlanStatus::MissingInstalledGame:
+		text = u8"缺少已安装的依赖游戏";
+		break;
+	case OnlineUpdate::ResourcePlanStatus::AmbiguousInstallation:
+		text = u8"无法确定本地安装的资源";
 		break;
 	case OnlineUpdate::ResourcePlanStatus::TotalSizeOverflow:
 		text = u8"资源总下载大小无效";
@@ -1246,7 +1171,7 @@ std::string resourcePreparationFailureSummary(
 	case Status::WorkspaceAlreadyExists:
 		return u8"已有待处理资源更新，请先重启游戏";
 	case Status::WorkspaceUnavailable:
-		return u8"无法创建下载目录。请检查设备存储空间，重启游戏后重试。";
+		return u8"无法创建下载目录。请检查设备存储空间，重启游戏后重试";
 	case Status::Cancelled:
 		return u8"资源下载已取消";
 	case Status::DownloadFailed:
@@ -1254,34 +1179,34 @@ std::string resourcePreparationFailureSummary(
 		{
 		case OnlineUpdate::HttpsDownloadStatus::HttpError:
 			return result.downloadResult.httpStatus == 404
-				? std::string(u8"下载源找不到资源包（404）。请关闭提示，点“检查更新”后重试；仍失败请反馈游戏名称。")
+				? std::string(u8"下载源找不到资源包（404）。请关闭提示，点“检查更新”后重试；仍失败请反馈游戏名称")
 				: u8"下载源暂时无法提供文件（HTTP " + std::to_string(result.downloadResult.httpStatus) +
-					u8"）。请稍后重试，或切换 Wi-Fi / 移动网络。";
+					u8"）。请稍后重试，或切换 Wi-Fi / 移动网络";
 		case OnlineUpdate::HttpsDownloadStatus::WriteFailed:
 		case OnlineUpdate::HttpsDownloadStatus::DestinationUnavailable:
-			return u8"资源文件无法写入设备。请检查存储空间和存储卡是否可用，关闭提示后重新下载。";
+			return u8"资源文件无法写入设备。请检查存储空间和存储卡是否可用，关闭提示后重新下载";
 		case OnlineUpdate::HttpsDownloadStatus::DestinationAlreadyExists:
 		case OnlineUpdate::HttpsDownloadStatus::CleanupFailed:
-			return u8"下载暂存文件无法处理。请重启游戏后再次下载；仍失败请反馈此提示。";
+			return u8"下载暂存文件无法处理。请重启游戏后再次下载；仍失败请反馈此提示";
 		case OnlineUpdate::HttpsDownloadStatus::UnexpectedError:
-			return u8"下载意外中止。请重启游戏后再次下载；仍失败请反馈游戏名称和此提示。";
+			return u8"下载意外中止。请重启游戏后再次下载；仍失败请反馈游戏名称和此提示";
 		case OnlineUpdate::HttpsDownloadStatus::SizeMismatch:
 		case OnlineUpdate::HttpsDownloadStatus::SizeLimitExceeded:
-			return u8"资源包下载不完整，或文件大小与下载目录不一致。请点“检查更新”后重新下载。";
+			return u8"资源包下载不完整，或文件大小与下载目录不一致。请点“检查更新”后重新下载";
 		default:
 			return catalogDownloadFailureText(result.downloadResult.status);
 		}
 	case Status::ProgramNotAvailable:
 		return u8"当前平台没有可用的新程序版本";
 	case Status::ArtifactValidationFailed:
-		return u8"下载文件损坏或与线上版本不一致，未安装。请点“检查更新”后重新下载；仍失败请反馈游戏名称。";
+		return u8"下载文件损坏或与线上版本不一致，未安装。请点“检查更新”后重新下载；仍失败请反馈游戏名称";
 	case Status::PackageValidationFailed:
 		if (result.packageResult.status == OnlineUpdate::ResourcePackageArchiveStatus::InsufficientDiskSpace)
 		{
 			return u8"空间不足，无法解压。解压文件需要 " + formatByteCount(result.packageResult.uncompressedBytes) +
 				(result.packageResult.availableDiskBytes.has_value()
 					? u8"，检查时可用 " + formatByteCount(*result.packageResult.availableDiskBytes) : std::string()) +
-				u8"，另需保留 64 MiB。请清理后重试。";
+				u8"，另需保留 64 MiB。请清理后重试";
 		}
 		return resourceArchiveFailureText(result.packageResult.status);
 	case Status::CleanupFailed:
@@ -1642,6 +1567,7 @@ void ResourceSelectScene::freeResource()
 		ExternalResourcePresentationState::Disabled;
 	externalResourceDirectoryPath.clear();
 	textCache.clear();
+	installProgressCache = {};
 	backgroundImage = nullptr;
 	itemFrameImage = nullptr;
 	selectedItemFrameImage = nullptr;
@@ -1675,6 +1601,22 @@ void ResourceSelectScene::loadSceneImages()
 	backgroundImage = loadEngineImage(BackgroundImagePath);
 	itemFrameImage = loadEngineImage(ItemFrameImagePath);
 	selectedItemFrameImage = loadEngineImage(SelectedItemFrameImagePath);
+}
+
+FlatTextButtonStyle ResourceSelectScene::makeHeaderActionButtonStyle(bool enabled)
+{
+	FlatTextButtonStyle style;
+	style.normal = { { 196, 162, 96, 150 }, { 34, 24, 18, 220 }, 0xFFFFE7B0 };
+	style.hovered = { { 224, 190, 116, 190 }, { 58, 35, 26, 230 }, 0xFFFFFFFF };
+	style.pressed = { { 238, 204, 130, 210 }, { 82, 46, 34, 230 }, 0xFFFFFFFF };
+	if (!enabled)
+	{
+		style.normal = { { 122, 115, 102, 132 }, { 31, 27, 23, 218 }, 0xFF948D80 };
+		style.hovered = style.pressed = style.normal;
+	}
+	style.borderThickness = 2;
+	style.textPadding = 8;
+	return style;
 }
 
 void ResourceSelectScene::createControls()
@@ -1904,7 +1846,7 @@ void ResourceSelectScene::createControls()
 	saveImportButton->setUTF8Str(u8"导入存档");
 	for (const auto& button : { saveExportButton, saveImportButton })
 	{
-		button->setFontSize(18);
+		button->setFontSize(19);
 		button->setStyle(makeHeaderActionButtonStyle());
 		button->visible = false;
 		button->activated = false;
@@ -2031,6 +1973,35 @@ void ResourceSelectScene::rebuildResourceEntries()
 			onlineCatalog.resourcePackages.size());
 	std::set<std::string> localGameIds;
 	const InstalledResourceState installedState = installedResourceState();
+	installedUpdateCount = 0;
+	installedUpdateNotice.clear();
+	if (catalogCheckState == CatalogCheckState::Ready)
+	{
+		const auto batch = OnlineUpdate::planInstalledResourceUpdates(onlineCatalog,
+			JxqyBuildVersion::EngineVersion, installedState.profiles, installedState.artifacts);
+		if (batch.resources.succeeded())
+		{
+			installedUpdateCount = batch.resources.downloadOrder.size();
+			const auto root = resourceManager.getWritableResourceCollectionRoot();
+			if (batch.hasInstalledGame && !root.empty() && shouldDownloadCommon(onlineCatalog, std::filesystem::u8path(root), true))
+				++installedUpdateCount;
+		}
+		const auto appendSkipped = [this](const std::vector<std::string>& ids, const std::string& reason)
+		{
+			if (ids.empty()) return;
+			if (!installedUpdateNotice.empty()) installedUpdateNotice += u8"；";
+			installedUpdateNotice += reason;
+			for (std::size_t i = 0; i < ids.size(); ++i)
+			{
+				const auto entry = onlineCatalog.resourcePackages.find(OnlineUpdate::foldGameId(ids[i]));
+				if (i) installedUpdateNotice += u8"、";
+				installedUpdateNotice += entry != onlineCatalog.resourcePackages.end() && !entry->second.displayName.empty()
+					? entry->second.displayName : ids[i];
+			}
+		};
+		appendSkipped(batch.requiresNewerEngine, u8"需新版主程序：");
+		appendSkipped(batch.unavailableDependencies, u8"请检查本地依赖：");
+	}
 	for (int packIndex = 0;
 		packIndex < static_cast<int>(packs.size());
 		packIndex++)
@@ -2090,14 +2061,7 @@ void ResourceSelectScene::rebuildResourceEntries()
 				entry.onlineAvailable = true;
 				entry.onlineVersion = online->second.versionText;
 				entry.releaseNotes = online->second.releaseNotes;
-				const ModRelease::SemanticVersionParseResult localVersion =
-					ModRelease::parseSemanticVersion(entry.localVersion);
-				const ModRelease::SemanticVersionParseResult onlineVersion =
-					ModRelease::parseSemanticVersion(entry.onlineVersion);
-				entry.localVersionNewerThanOnline =
-					localVersion.succeeded() && onlineVersion.succeeded() &&
-					ModRelease::compareSemanticVersionPrecedence(
-						localVersion.version, onlineVersion.version) > 0;
+				entry.localVersionNewerThanOnline = ModRelease::isNewerResourceVersion(entry.localVersion, entry.onlineVersion);
 				const OnlineUpdate::ResourceDownloadPlan plan =
 					OnlineUpdate::planResourceDownload(
 						onlineCatalog,
@@ -2470,7 +2434,7 @@ void ResourceSelectScene::beginOnlineCatalogCheck()
 	}
 
 	catalogCheckState = CatalogCheckState::Checking;
-	catalogStatusText = u8"正在检查游戏资源和主程序更新…";
+	catalogStatusText = u8"正在检查游戏资源和主程序更新";
 	onlineResourceCatalogSources = {};
 	onlineApplicationCatalogSources = {};
 	programUpdateDialogPending = false;
@@ -2626,7 +2590,6 @@ void ResourceSelectScene::finishOnlineCatalogCheck(
 		catalogCheckState = CatalogCheckState::Ready;
 		buildResourceList();
 		configureFocus();
-		int localOnlineCount = 0;
 		int onlineOnlyCount = 0;
 		for (const ResourceSelectionEntry& entry : resourceEntries)
 		{
@@ -2638,18 +2601,13 @@ void ResourceSelectScene::finishOnlineCatalogCheck(
 			{
 				onlineOnlyCount++;
 			}
-			else
-			{
-				localOnlineCount++;
-			}
 		}
 		catalogStatusText = u8"检查完成：";
 		if (resourceSucceeded)
 		{
-			catalogStatusText += std::to_string(localOnlineCount);
-			catalogStatusText += u8" 个本地资源可获取线上版本，";
-			catalogStatusText += std::to_string(onlineOnlyCount);
-			catalogStatusText += u8" 个线上资源尚未安装";
+			catalogStatusText += u8"已安装资源可更新 " + std::to_string(installedUpdateCount) + u8" 项";
+			if (!installedUpdateNotice.empty()) catalogStatusText += u8"；" + installedUpdateNotice;
+			if (onlineOnlyCount) catalogStatusText += u8"；可下载新游戏 " + std::to_string(onlineOnlyCount) + u8" 个";
 		}
 		else if (catalogCheckWorkerResult->resource.configured)
 		{
@@ -2715,11 +2673,11 @@ void ResourceSelectScene::finishOnlineCatalogCheck(
 		GameLog::write(
 			"ResourceSelectScene: online catalogs ready"
 			" (resource-ready=%d, application-ready=%d, resources=%zu,"
-			" local-matches=%d, online-only=%d)\n",
+			" installed-updates=%zu, online-only=%d)\n",
 			resourceSucceeded ? 1 : 0,
 			applicationSucceeded ? 1 : 0,
 			onlineCatalog.resourcePackages.size(),
-			localOnlineCount,
+			installedUpdateCount,
 			onlineOnlyCount);
 	}
 	else
@@ -2838,6 +2796,7 @@ void ResourceSelectScene::refreshCheckUpdatesButton()
 		break;
 	case CatalogCheckState::Ready:
 		checkUpdatesButton->setUTF8Str(
+			installedUpdateCount ? u8"一键更新(" + std::to_string(installedUpdateCount) + ")" :
 			compact ? u8"查更新" : u8"重新检查更新");
 		break;
 	case CatalogCheckState::Failed:
@@ -2946,7 +2905,10 @@ void ResourceSelectScene::activateCheckUpdatesButton()
 	{
 		return;
 	}
-	beginOnlineCatalogCheck();
+	if (catalogCheckState == CatalogCheckState::Ready && installedUpdateCount)
+		beginInstalledUpdateConfirmation();
+	else
+		beginOnlineCatalogCheck();
 }
 
 void ResourceSelectScene::activateProgramActionButton()
@@ -3231,8 +3193,8 @@ void ResourceSelectScene::beginResourcePackageImportPreparation(
 	const ResourcePackageImportKind importKind = resourcePackageImportKind;
 	resourceInstallDialogState = ResourceInstallDialogState::Downloading;
 	resourceInstallDialogMessage = importKind == ResourcePackageImportKind::Full
-		? std::string(u8"正在校验并解压完整资源包…")
-		: std::string(u8"正在校验并解压增量资源包…");
+		? std::string(u8"正在校验并解压完整资源包")
+		: std::string(u8"正在校验并解压增量资源包");
 	refreshResourceInstallDialogControls();
 	semanticFocusVisible = focusManager.focusNode("install-secondary");
 	resourceInstallRunner =
@@ -3339,7 +3301,7 @@ bool ResourceSelectScene::buildResourceImportConfirmation(
 		item.releaseNotes = u8"common 版本：" +
 			valueOrUndeclared(package.displayVersion) +
 			u8"\n将完整替换应用专属 common。内容不兼容时，"
-			u8"可重新导入正确 common 修复。";
+			u8"可重新导入正确 common 修复";
 		confirmation.items.push_back(std::move(item));
 		return true;
 	}
@@ -3516,14 +3478,14 @@ bool ResourceSelectScene::buildResourceImportConfirmation(
 		: OnlineUpdate::ResourceDownloadPlan::ArtifactKind::Full;
 	item.releaseNotes = kind == ResourcePackageImportKind::Incremental
 		? std::string(u8"导入类型：增量包\n增量导入会保留 ZIP 中未覆盖的旧文件。"
-			u8"如果误选了完整包，可能残留旧文件，可重新导入正确完整包修复。")
+			u8"如果误选了完整包，可能残留旧文件，可重新导入正确完整包修复")
 		: std::string(u8"导入类型：完整包\n完整导入会完全替换同 ID 资源。"
-			u8"如果选择的不是完整包，游戏可能无法运行，可重新导入正确完整包修复。");
+			u8"如果选择的不是完整包，游戏可能无法运行，可重新导入正确完整包修复");
 	if (overridingPackagedResource)
 	{
 		item.releaseNotes +=
 			u8"\n内置资源不可修改，本次会在应用专属目录安装覆盖版本；"
-			u8"删除覆盖版本后可恢复使用内置资源。";
+			u8"删除覆盖版本后可恢复使用内置资源";
 	}
 	item.releaseNotes += u8"\n最低引擎版本：" +
 		valueOrUndeclared(package.minimumEngineVersion);
@@ -3629,7 +3591,7 @@ void ResourceSelectScene::startConfirmedResourceImport()
 			pendingResourceInstall.targets;
 		resourceInstallDialogState = ResourceInstallDialogState::Downloading;
 		resourceInstallDialogMessage =
-			u8"正在复制基包并应用增量资源…";
+			u8"正在复制基包并应用增量资源";
 		refreshResourceInstallDialogControls();
 		semanticFocusVisible = focusManager.focusNode("install-secondary");
 		resourceInstallRunner =
@@ -3702,7 +3664,7 @@ void ResourceSelectScene::startConfirmedResourceImport()
 			resourceInstallDialogState = ResourceInstallDialogState::Completed;
 			resourceInstallDialogMessage =
 				u8"资源包已导入应用专属目录并刷新资源列表。"
-				u8"关闭此提示后即可选择进入。";
+				u8"关闭此提示后即可选择进入";
 			catalogStatusText = u8"资源包导入完成";
 		}
 		else
@@ -3802,6 +3764,21 @@ bool ResourceSelectScene::buildResourceInstallConfirmation(
 		return false;
 	}
 
+	confirmation.requestedGameId = selectedEntry.gameId;
+	confirmation.installedResourceRoots = installedState.roots;
+	confirmation.requestedResourceInstalled = requestedResourceInstalled;
+	confirmation.requestedVersionMatches = requestedVersionMatches;
+	confirmation.requestedDownloadMode = requestedDownloadMode;
+	if (buildPlannedResourceConfirmation(plan, true, confirmation, errorText)) return true;
+	if (errorText.empty() && forceReinstallIfCurrent)
+		errorText = u8"所选游戏、依赖和运行文件均已是当前线上制品";
+	return false;
+}
+
+bool ResourceSelectScene::buildPlannedResourceConfirmation(
+	const OnlineUpdate::ResourceDownloadPlan& plan, bool considerCommon,
+	ResourceInstallConfirmation& confirmation, std::string& errorText) const
+{
 	const std::string collectionRootText =
 		ResourceManager::instance().getWritableResourceCollectionRoot();
 	if (collectionRootText.empty())
@@ -3832,8 +3809,7 @@ bool ResourceSelectScene::buildResourceInstallConfirmation(
 		errorText = u8"资源集合目录不可用";
 		return false;
 	}
-	const bool includeCommon = OnlineUpdate::commonPackageNeedsDownload(
-		onlineCatalog, installedCommonArtifactCrc32(collectionRoot));
+	const bool includeCommon = considerCommon && shouldDownloadCommon(onlineCatalog, collectionRoot, confirmation.updateInstalled);
 	std::uint64_t totalDownloadBytes = plan.totalDownloadBytes;
 	if (includeCommon)
 	{
@@ -3889,7 +3865,7 @@ bool ResourceSelectScene::buildResourceInstallConfirmation(
 	{
 		errorText = u8"设备空间不足。剩余下载 " + formatByteCount(remainingDownloadBytes) +
 			u8"，当前可用 " + formatByteCount(space.available) +
-			u8"，还需保留 64 MiB，下载后解压也要占空间。请到系统设置清理空间，再返回游戏下载。";
+			u8"，还需保留 64 MiB，下载后解压也要占空间。请到系统设置清理空间，再返回游戏下载";
 		return false;
 	}
 
@@ -3974,14 +3950,8 @@ bool ResourceSelectScene::buildResourceInstallConfirmation(
 			return true;
 		};
 	std::set<std::string> chosenTargets;
-	confirmation.requestedGameId = selectedEntry.gameId;
 	confirmation.collectionRoot = collectionRoot.generic_u8string();
 	confirmation.totalDownloadBytes = totalDownloadBytes;
-	confirmation.installedArtifacts = installedState.artifacts;
-	confirmation.installedResourceRoots = installedState.roots;
-	confirmation.requestedResourceInstalled = requestedResourceInstalled;
-	confirmation.requestedVersionMatches = requestedVersionMatches;
-	confirmation.requestedDownloadMode = requestedDownloadMode;
 	confirmation.includesCommon = includeCommon;
 	confirmation.targets.reserve(
 		plan.downloadOrder.size() + (includeCommon ? 1U : 0U));
@@ -4002,6 +3972,8 @@ bool ResourceSelectScene::buildResourceInstallConfirmation(
 		item.version = package->versionText;
 		item.releaseNotes = package->releaseNotes;
 		item.artifactKind = download.artifactKind;
+		item.downloadSize = download.downloadSize;
+		item.incrementalChainStartIndex = download.incrementalChainStartIndex;
 		OnlineUpdate::ResourceInstallTarget target;
 		target.gameId = package->gameId;
 		if (!findWritableTargetName(
@@ -4069,17 +4041,49 @@ bool ResourceSelectScene::buildResourceInstallConfirmation(
 		item.releaseNotes = onlineCatalog.commonPackage->releaseNotes;
 		item.targetDirectoryName = "common";
 		item.replacing = replacing;
+		item.downloadSize = onlineCatalog.commonPackage->artifactSize;
 		confirmation.items.push_back(std::move(item));
-	}
-	if (confirmation.targets.empty())
-	{
-		if (forceReinstallIfCurrent)
+		if (confirmation.updateInstalled)
 		{
-			errorText = u8"所选游戏、依赖和运行文件均已是当前线上制品";
+			std::rotate(confirmation.targets.begin(), confirmation.targets.end() - 1, confirmation.targets.end());
+			std::rotate(confirmation.items.begin(), confirmation.items.end() - 1, confirmation.items.end());
 		}
-		return false;
 	}
-	return true;
+	return !confirmation.targets.empty();
+}
+
+void ResourceSelectScene::beginInstalledUpdateConfirmation()
+{
+	const auto installed = installedResourceState();
+	const auto plan = OnlineUpdate::planInstalledResourceUpdates(onlineCatalog,
+		JxqyBuildVersion::EngineVersion, installed.profiles, installed.artifacts);
+	ResourceInstallConfirmation confirmation;
+	confirmation.updateInstalled = true;
+	confirmation.installedResourceRoots = installed.roots;
+	std::string error;
+	if (!plan.resources.succeeded())
+	{
+		error = resourcePlanFailureText(plan.resources.status, plan.resources.blockingGameId);
+	}
+	else if (buildPlannedResourceConfirmation(plan.resources, plan.hasInstalledGame, confirmation, error))
+	{
+		showResourceDownloadConfirmation(std::move(confirmation), false);
+		return;
+	}
+	buildResourceList();
+	refreshCheckUpdatesButton();
+	catalogStatusText = error.empty() ? u8"已安装资源没有可用更新" : error;
+	if (!error.empty())
+	{
+		confirmation.items.clear();
+		confirmation.targets.clear();
+		showResourceDownloadConfirmation(std::move(confirmation), false);
+		resourceInstallDialogState = ResourceInstallDialogState::Failed;
+		resourceInstallDialogMessage = error;
+		refreshResourceInstallDialogControls();
+		semanticFocusVisible = focusManager.focusNode("install-primary");
+		updateFocusPresentation();
+	}
 }
 
 bool ResourceSelectScene::beginResourceDownloadConfirmation(
@@ -4109,6 +4113,12 @@ bool ResourceSelectScene::beginResourceDownloadConfirmation(
 		}
 		return false;
 	}
+	showResourceDownloadConfirmation(std::move(confirmation), promptedByEntry);
+	return true;
+}
+
+void ResourceSelectScene::showResourceDownloadConfirmation(ResourceInstallConfirmation confirmation, bool promptedByEntry)
+{
 	cancelPointerInteraction();
 	resourceInstallOperation = ResourceInstallOperation::OnlineDownload;
 	resourceUpdatePromptedByEntry = promptedByEntry;
@@ -4125,7 +4135,6 @@ bool ResourceSelectScene::beginResourceDownloadConfirmation(
 	refreshResourceInstallDialogControls();
 	semanticFocusVisible = focusManager.focusNode("install-secondary");
 	updateFocusPresentation();
-	return true;
 }
 
 void ResourceSelectScene::beginResourceRemovalConfirmation()
@@ -4233,12 +4242,12 @@ void ResourceSelectScene::executeResourceRemoval()
 		{
 			resourceInstallDialogMessage += u8"，并删除 " +
 				std::to_string(result.removedSaveNamespaces.size()) +
-				u8" 个相关存档目录。";
+				u8" 个相关存档目录";
 		}
 		else
 		{
 			resourceInstallDialogMessage +=
-				u8"；相关存档已保留，可稍后从存档管理清理。";
+				u8"；相关存档已保留，可稍后从存档管理清理";
 		}
 	}
 	else
@@ -4249,7 +4258,7 @@ void ResourceSelectScene::executeResourceRemoval()
 		{
 			resourceInstallDialogMessage += u8"：" + result.failedPath;
 		}
-		resourceInstallDialogMessage += u8"。已停止后续删除并重新扫描资源。";
+		resourceInstallDialogMessage += u8"。已停止后续删除并重新扫描资源";
 	}
 	buildResourceList();
 	configureFocus();
@@ -4389,6 +4398,12 @@ void ResourceSelectScene::activateResourceDialogPrimary()
 
 void ResourceSelectScene::activateResourceDialogSecondary()
 {
+	if (pendingResourceInstall.updateInstalled && resourceInstallDialogState == ResourceInstallDialogState::Failed)
+	{
+		dismissResourceInstallDialog();
+		beginInstalledUpdateConfirmation();
+		return;
+	}
 	if (resourceInstallDialogState == ResourceInstallDialogState::ChoosingDownloadRetention)
 	{
 		finishDownloadCancellation(true);
@@ -4451,13 +4466,13 @@ void ResourceSelectScene::beginProgramDownloadConfirmation()
 		if (catalogCheckRunner != nullptr ||
 			catalogCheckState == CatalogCheckState::Checking)
 		{
-			catalogStatusText = u8"正在检查主程序版本…";
+			catalogStatusText = u8"正在检查主程序版本";
 			return;
 		}
 		beginOnlineCatalogCheck();
 		if (catalogCheckState == CatalogCheckState::Checking)
 		{
-			catalogStatusText = u8"正在检查主程序版本…";
+			catalogStatusText = u8"正在检查主程序版本";
 		}
 		return;
 	}
@@ -4583,7 +4598,7 @@ void ResourceSelectScene::beginProgramDownloadConfirmation()
 			ResourceInstallDialogState::ReadyToRestart;
 		resourceInstallDialogMessage =
 			u8"Android 安装包已下载并校验完成。选择“打开安装确认”"
-			u8"后由系统确认安装；当前资源和存档不会改变。";
+			u8"后由系统确认安装；当前资源和存档不会改变";
 	}
 	else
 	{
@@ -4664,10 +4679,10 @@ void ResourceSelectScene::beginProgramDownloadConfirmation()
 	pendingDownloadUsesMeteredNetwork = false;
 	resourceInstallDialogMessage =
 #if TARGET_OS_IOS
-		u8"确认版本和更新内容后，可选择“打开下载页面”交给系统浏览器继续处理。";
+		u8"确认版本和更新内容后，可选择“打开下载页面”交给系统浏览器继续处理";
 #else
 		u8"选择“检查并安装”后由 Sparkle 显示标准更新界面，"
-		u8"当前资源和存档不会改变，也可以继续当前游戏。";
+		u8"当前资源和存档不会改变，也可以继续当前游戏";
 #endif
 	resourceInstallConfirmationPage = 0;
 	resourceInstallDialogState =
@@ -4714,7 +4729,7 @@ void ResourceSelectScene::beginProgramDownloadConfirmation()
 		resourceInstallDialogMessage =
 			u8"主程序已下载并校验完成。选择“安装并退出”后，"
 			u8"独立更新助手会更新程序、引擎资源和公共资源；"
-			u8"游戏资源与存档不会改变。";
+			u8"游戏资源与存档不会改变";
 	}
 	else
 	{
@@ -4824,96 +4839,8 @@ void ResourceSelectScene::startConfirmedResourceDownload()
 			return;
 		}
 
-		resourceInstallWorkerResult =
-			std::make_shared<ResourceInstallWorkerResult>();
-		resourceInstallWorkerResult->operation = resourceInstallOperation;
-		resourceInstallWorkerResult->packageCount = 1;
-		resourceInstallWorkerResult->totalBytes =
-			pendingResourceInstall.totalDownloadBytes;
-		const std::shared_ptr<ResourceInstallWorkerResult> workerResult =
-			resourceInstallWorkerResult;
-		const OnlineUpdate::Catalog catalog = onlineApplicationCatalog;
-		const OnlineUpdate::CatalogMirrorSources catalogSources =
-			onlineApplicationCatalogSources;
-		resourceInstallDialogState = ResourceInstallDialogState::Downloading;
-		resourceInstallDialogMessage = u8"正在下载并校验 Android 安装包…";
-		refreshResourceInstallDialogControls();
-		semanticFocusVisible = focusManager.focusNode("install-secondary");
-		resourceInstallRunner =
-			std::make_unique<GameLoading::ExclusiveLoadingRunner>(
-				[catalog,
-					catalogSources,
-					downloadWorkspace,
-					apkPath,
-					workerResult](
-						const GameLoading::LoadingCancellationToken&
-							cancellationToken)
-				{
-					workerResult->programPreparation =
-						OnlineUpdate::prepareProgramDownload(
-							catalog,
-							JxqyBuildVersion::ProgramUpdateTarget,
-							JxqyBuildVersion::EngineVersion,
-							catalogSources,
-							downloadWorkspace,
-							[workerResult, cancellationToken](
-								std::uint64_t transferredBytes,
-								std::uint64_t)
-							{
-								workerResult->completedBytes.store(
-									transferredBytes,
-									std::memory_order_release);
-								return !cancellationToken.
-									isCancellationRequested();
-							});
-					if (workerResult->programPreparation.status ==
-							OnlineUpdate::ResourceDownloadPreparationStatus::
-								Cancelled ||
-						cancellationToken.isCancellationRequested())
-					{
-						std::error_code cleanupError;
-						std::filesystem::remove_all(
-							downloadWorkspace, cleanupError);
-						return GameLoading::LoadingTaskResult::cancellation();
-					}
-					if (!workerResult->programPreparation.succeeded())
-					{
-						return GameLoading::LoadingTaskResult::failure(
-							"Android program download preparation failed.");
-					}
-					std::error_code finalizeError;
-					std::filesystem::rename(
-						workerResult->programPreparation.artifactPath,
-						apkPath,
-						finalizeError);
-					if (finalizeError)
-					{
-						workerResult->programFailureMessage =
-							u8"无法保存 Android 安装包";
-						std::error_code cleanupError;
-						std::filesystem::remove_all(
-							downloadWorkspace, cleanupError);
-						return GameLoading::LoadingTaskResult::failure(
-							"Android program package finalization failed.");
-					}
-					const bool workspaceRemoved = std::filesystem::remove(
-						downloadWorkspace, finalizeError);
-					if (finalizeError || !workspaceRemoved)
-					{
-						workerResult->programFailureMessage =
-							u8"无法清理 Android 下载暂存目录";
-						return GameLoading::LoadingTaskResult::failure(
-							"Android program workspace cleanup failed.");
-					}
-					workerResult->preparedProgramPath =
-						apkPath.generic_u8string();
-					workerResult->programReady = true;
-					workerResult->completedBytes.store(
-						workerResult->totalBytes,
-						std::memory_order_release);
-					return GameLoading::LoadingTaskResult::success();
-				});
-		return;
+		const auto outputPath = apkPath;
+		const auto downloadMessage = u8"正在下载并校验 Android 安装包";
 #else
 		DesktopProgramUpdatePaths paths;
 		if (!resolveDesktopProgramUpdatePaths(paths) ||
@@ -4974,6 +4901,9 @@ void ResourceSelectScene::startConfirmedResourceDownload()
 			return;
 		}
 
+		const auto outputPath = paths.stagingPath;
+		const auto downloadMessage = u8"正在下载并校验主程序";
+#endif
 		resourceInstallWorkerResult =
 			std::make_shared<ResourceInstallWorkerResult>();
 		resourceInstallWorkerResult->operation = resourceInstallOperation;
@@ -4986,7 +4916,7 @@ void ResourceSelectScene::startConfirmedResourceDownload()
 		const OnlineUpdate::CatalogMirrorSources catalogSources =
 			onlineApplicationCatalogSources;
 		resourceInstallDialogState = ResourceInstallDialogState::Downloading;
-		resourceInstallDialogMessage = u8"正在下载并校验主程序…";
+		resourceInstallDialogMessage = downloadMessage;
 		refreshResourceInstallDialogControls();
 		semanticFocusVisible = focusManager.focusNode("install-secondary");
 		resourceInstallRunner =
@@ -4994,7 +4924,7 @@ void ResourceSelectScene::startConfirmedResourceDownload()
 				[catalog,
 					catalogSources,
 					downloadWorkspace,
-					stagingPath = paths.stagingPath,
+					outputPath,
 					workerResult](
 						const GameLoading::LoadingCancellationToken&
 							cancellationToken)
@@ -5028,9 +4958,41 @@ void ResourceSelectScene::startConfirmedResourceDownload()
 					}
 					if (!workerResult->programPreparation.succeeded())
 					{
-						return GameLoading::LoadingTaskResult::failure(
-							"Program download preparation failed.");
+#if defined(__ANDROID__)
+						return GameLoading::LoadingTaskResult::failure("Android program download preparation failed.");
+#else
+						return GameLoading::LoadingTaskResult::failure("Program download preparation failed.");
+#endif
 					}
+#if defined(__ANDROID__)
+					std::error_code finalizeError;
+					std::filesystem::rename(
+						workerResult->programPreparation.artifactPath,
+						outputPath,
+						finalizeError);
+					if (finalizeError)
+					{
+						workerResult->programFailureMessage =
+							u8"无法保存 Android 安装包";
+						std::error_code cleanupError;
+						std::filesystem::remove_all(
+							downloadWorkspace, cleanupError);
+						return GameLoading::LoadingTaskResult::failure(
+							"Android program package finalization failed.");
+					}
+					const bool workspaceRemoved = std::filesystem::remove(
+						downloadWorkspace, finalizeError);
+					if (finalizeError || !workspaceRemoved)
+					{
+						workerResult->programFailureMessage =
+							u8"无法清理 Android 下载暂存目录";
+						return GameLoading::LoadingTaskResult::failure(
+							"Android program workspace cleanup failed.");
+					}
+					workerResult->preparedProgramPath =
+						outputPath.generic_u8string();
+					workerResult->programReady = true;
+#else
 					workerResult->progressStage.store(
 						ResourceInstallProgressStage::ValidatingAndExtracting,
 						std::memory_order_release);
@@ -5038,7 +5000,7 @@ void ResourceSelectScene::startConfirmedResourceDownload()
 						OnlineUpdate::prepareDesktopProgramPackageArchive(
 							workerResult->programPreparation.package,
 							workerResult->programPreparation.artifactPath,
-							stagingPath);
+							outputPath);
 					std::error_code cleanupError;
 					std::filesystem::remove_all(
 						downloadWorkspace, cleanupError);
@@ -5046,7 +5008,7 @@ void ResourceSelectScene::startConfirmedResourceDownload()
 					{
 						std::error_code stagingCleanupError;
 						std::filesystem::remove_all(
-							stagingPath, stagingCleanupError);
+							outputPath, stagingCleanupError);
 						if (cleanupError || stagingCleanupError)
 						{
 							workerResult->programPackageResult.status =
@@ -5068,13 +5030,13 @@ void ResourceSelectScene::startConfirmedResourceDownload()
 						return GameLoading::LoadingTaskResult::failure(
 							"Program package extraction failed.");
 					}
+#endif
 					workerResult->completedBytes.store(
 						workerResult->totalBytes,
 						std::memory_order_release);
 					return GameLoading::LoadingTaskResult::success();
 				});
 		return;
-#endif
 	}
 	if (resourceInstallDialogState != ResourceInstallDialogState::Confirming ||
 		resourceInstallOperation != ResourceInstallOperation::OnlineDownload ||
@@ -5137,28 +5099,29 @@ void ResourceSelectScene::startConfirmedResourceDownload()
 	resourceInstallWorkerResult =
 		std::make_shared<ResourceInstallWorkerResult>();
 	resourceInstallWorkerResult->operation = resourceInstallOperation;
-	resourceInstallWorkerResult->packageCount =
-		pendingResourceInstall.targets.size();
-	resourceInstallWorkerResult->totalBytes =
-		pendingResourceInstall.totalDownloadBytes;
+	const bool batch = pendingResourceInstall.updateInstalled;
+	const auto step = pendingResourceInstall.completedItems;
+	const auto targets = batch
+		? std::vector<OnlineUpdate::ResourceInstallTarget>{pendingResourceInstall.targets.at(step)}
+		: pendingResourceInstall.targets;
+	const auto items = batch
+		? std::vector<ResourceInstallConfirmationItem>{pendingResourceInstall.items.at(step)}
+		: pendingResourceInstall.items;
+	const bool includesCommon = pendingResourceInstall.includesCommon &&
+		(!batch || targets.front().gameId == "common");
+	resourceInstallWorkerResult->includesCommon = includesCommon;
+	resourceInstallWorkerResult->packageCount = targets.size();
+	resourceInstallWorkerResult->totalBytes = batch ? items.front().downloadSize : pendingResourceInstall.totalDownloadBytes;
 	const std::shared_ptr<ResourceInstallWorkerResult> workerResult =
 		resourceInstallWorkerResult;
 	const OnlineUpdate::Catalog catalog = onlineCatalog;
-	const std::string requestedGameId =
-		pendingResourceInstall.requestedGameId;
+	const std::string requestedGameId = batch ? targets.front().gameId : pendingResourceInstall.requestedGameId;
 	const OnlineUpdate::CatalogMirrorSources catalogSources =
 		onlineResourceCatalogSources;
-	const std::vector<OnlineUpdate::ResourceInstallTarget> targets =
-		pendingResourceInstall.targets;
-	const OnlineUpdate::InstalledResourceArtifactMap installedArtifacts =
-		pendingResourceInstall.installedArtifacts;
 	const OnlineUpdate::InstalledResourceRootMap installedResourceRoots =
 		pendingResourceInstall.installedResourceRoots;
-	const OnlineUpdate::RequestedResourceDownloadMode requestedDownloadMode =
-		pendingResourceInstall.requestedDownloadMode;
-	const bool includesCommon = pendingResourceInstall.includesCommon;
 	resourceInstallDialogState = ResourceInstallDialogState::Downloading;
-	resourceInstallDialogMessage = u8"正在下载游戏资源…";
+	resourceInstallDialogMessage = u8"正在下载游戏资源";
 	refreshResourceInstallDialogControls();
 	semanticFocusVisible = focusManager.focusNode("install-secondary");
 
@@ -5171,23 +5134,36 @@ void ResourceSelectScene::startConfirmedResourceDownload()
 			workspacePath,
 			partialDownloadDirectory,
 			targets,
-			installedArtifacts,
+			items,
 			installedResourceRoots,
-			requestedDownloadMode,
 			includesCommon,
 			workerResult](
 				const GameLoading::LoadingCancellationToken& cancellationToken)
 		{
+			OnlineUpdate::ResourceDownloadPlan plan;
+			for (std::size_t i = 0; i < targets.size(); ++i)
+			{
+				if (includesCommon && targets[i].gameId == "common") continue;
+				const auto package = catalog.resourcePackages.find(OnlineUpdate::foldGameId(targets[i].gameId));
+				if (package == catalog.resourcePackages.end())
+				{
+					plan.status = OnlineUpdate::ResourcePlanStatus::TargetNotFound;
+					plan.blockingGameId = targets[i].gameId;
+					break;
+				}
+				const auto& item = items[i];
+				plan.downloadOrder.push_back({&package->second, item.artifactKind,
+					item.incrementalChainStartIndex, item.downloadSize});
+				plan.totalDownloadBytes += item.downloadSize;
+			}
 			workerResult->preparation =
-				OnlineUpdate::prepareResourceDownload(
+				OnlineUpdate::preparePlannedResourceDownload(
 					catalog,
-					requestedGameId,
+					plan,
 					JxqyBuildVersion::EngineVersion,
 					catalogSources,
 					workspacePath,
-					installedArtifacts,
 					installedResourceRoots,
-					requestedDownloadMode,
 					[workerResult, cancellationToken](
 						const OnlineUpdate::ResourceDownloadPreparationProgress&
 							progress)
@@ -5383,6 +5359,12 @@ void ResourceSelectScene::pollResourceInstall()
 	{
 		resourceInstallRunner.reset();
 		resourceInstallWorkerResult.reset();
+		if (pendingResourceInstall.updateInstalled &&
+			resourceInstallDialogState == ResourceInstallDialogState::Downloading)
+		{
+			resourceInstallDialogState = ResourceInstallDialogState::Confirming;
+			startConfirmedResourceDownload();
+		}
 		refreshCheckUpdatesButton();
 		refreshOnlineActionButton();
 	}
@@ -5436,7 +5418,7 @@ void ResourceSelectScene::finishResourceInstall(
 					resourceInstallDialogState =
 						ResourceInstallDialogState::Completed;
 					resourceInstallDialogMessage =
-						u8"增量包已覆盖到同 ID 基包并刷新资源列表。";
+						u8"增量包已覆盖到同 ID 基包并刷新资源列表";
 					catalogStatusText = u8"增量资源包导入完成";
 				}
 				else
@@ -5535,14 +5517,14 @@ void ResourceSelectScene::finishResourceInstall(
 				resourceInstallWorkerResult->preparedProgramPath;
 			resourceInstallDialogMessage =
 				u8"Android 安装包已下载并校验完成。选择“打开安装确认”"
-				u8"后由系统确认安装；当前资源和存档不会改变。";
+				u8"后由系统确认安装；当前资源和存档不会改变";
 			catalogStatusText =
 				u8"Android 安装包已准备完成，可安装或继续当前游戏";
 #else
 			resourceInstallDialogMessage =
 				u8"主程序已下载并校验完成。选择“安装并退出”后，"
 				u8"独立更新助手会更新程序、引擎资源和公共资源；"
-				u8"游戏资源与存档不会改变。";
+				u8"游戏资源与存档不会改变";
 			catalogStatusText = u8"主程序已准备完成，可安装或继续当前游戏";
 #endif
 		}
@@ -5578,7 +5560,7 @@ void ResourceSelectScene::finishResourceInstall(
 		GameLoading::LoadingTaskStatus::Cancelled ||
 		resourceInstallWorkerResult->preparation.status ==
 			OnlineUpdate::ResourceDownloadPreparationStatus::Cancelled ||
-		(pendingResourceInstall.includesCommon &&
+		(resourceInstallWorkerResult->includesCommon &&
 			resourceInstallWorkerResult->commonPreparation.status ==
 				OnlineUpdate::ResourceDownloadPreparationStatus::Cancelled))
 	{
@@ -5592,6 +5574,8 @@ void ResourceSelectScene::finishResourceInstall(
 #if defined(__ANDROID__)
 		catalogStatusText = u8"下载已取消，已下载部分保留；再次下载同一游戏可尝试继续";
 #endif
+		if (pendingResourceInstall.updateInstalled)
+			catalogStatusText = u8"更新已停止，已完成 " + std::to_string(pendingResourceInstall.completedItems) + u8" 项";
 		resourceInstallDialogState = ResourceInstallDialogState::Hidden;
 		pendingResourceInstall = {};
 		resourceInstallDialogMessage.clear();
@@ -5604,7 +5588,7 @@ void ResourceSelectScene::finishResourceInstall(
 	}
 	else if (completion.taskResult.succeeded() &&
 		resourceInstallWorkerResult->preparation.succeeded() &&
-		(!pendingResourceInstall.includesCommon ||
+		(!resourceInstallWorkerResult->includesCommon ||
 			resourceInstallWorkerResult->commonPreparation.succeeded()) &&
 		resourceInstallWorkerResult->transaction.status ==
 			OnlineUpdate::ResourceInstallTransactionStatus::Success)
@@ -5614,12 +5598,28 @@ void ResourceSelectScene::finishResourceInstall(
 			activationError))
 		{
 			buildResourceList();
+			const bool stopping = resourceInstallDialogState == ResourceInstallDialogState::Cancelling;
 			resourceInstallDialogState =
 				ResourceInstallDialogState::Completed;
 			resourceInstallDialogMessage =
 				u8"游戏资源及运行所需文件已下载、解压并启用。"
-				u8"资源列表已刷新，请关闭此提示后选择要进入的游戏。";
+				u8"资源列表已刷新，请关闭此提示后选择要进入的游戏";
 			catalogStatusText = u8"资源已更新，请选择要进入的游戏";
+			if (pendingResourceInstall.updateInstalled)
+			{
+				pendingResourceInstall.completedBytes += pendingResourceInstall.items[pendingResourceInstall.completedItems].downloadSize;
+				++pendingResourceInstall.completedItems;
+				const bool hasMore = pendingResourceInstall.completedItems < pendingResourceInstall.items.size();
+				if (hasMore && !stopping)
+					resourceInstallDialogState = ResourceInstallDialogState::Downloading;
+				else
+				{
+					resourceInstallDialogMessage = (hasMore ? std::string(u8"更新已停止，已完成 ") : std::string(u8"已更新 "))
+						+ std::to_string(pendingResourceInstall.completedItems) + u8" 项资源";
+					if (!installedUpdateNotice.empty()) resourceInstallDialogMessage += "\n" + installedUpdateNotice;
+					catalogStatusText = resourceInstallDialogMessage;
+				}
+			}
 		}
 		else
 		{
@@ -5639,7 +5639,7 @@ void ResourceSelectScene::finishResourceInstall(
 			resourceInstallDialogMessage = resourcePreparationFailureText(
 				resourceInstallWorkerResult->preparation);
 		}
-		else if (pendingResourceInstall.includesCommon &&
+		else if (resourceInstallWorkerResult->includesCommon &&
 			!resourceInstallWorkerResult->commonPreparation.succeeded())
 		{
 			resourceInstallDialogMessage = commonPreparationFailureText(
@@ -5657,7 +5657,9 @@ void ResourceSelectScene::finishResourceInstall(
 		(resourceInstallWorkerResult->preparation.status == OnlineUpdate::ResourceDownloadPreparationStatus::DownloadFailed ||
 		 resourceInstallWorkerResult->commonPreparation.status == OnlineUpdate::ResourceDownloadPreparationStatus::DownloadFailed))
 	{
-		resourceInstallDialogMessage += u8"\n已下载部分保留。关闭提示，再次下载同一游戏可尝试继续。";
+		resourceInstallDialogMessage += pendingResourceInstall.updateInstalled
+			? u8"\n已下载部分保留，可重试剩余项目"
+			: u8"\n已下载部分保留。关闭提示，再次下载同一游戏可尝试继续";
 	}
 #endif
 
@@ -5857,8 +5859,8 @@ void ResourceSelectScene::cancelResourceInstall()
 				ResourceInstallDialogState::Cancelling;
 			resourceInstallDialogMessage = resourceInstallOperation ==
 					ResourceInstallOperation::ResourceImport
-				? std::string(u8"正在取消导入…")
-				: std::string(u8"正在取消下载…");
+				? std::string(u8"正在取消导入")
+				: std::string(u8"正在取消下载");
 			refreshResourceInstallDialogControls();
 			updateFocusPresentation();
 		}
@@ -5887,9 +5889,12 @@ void ResourceSelectScene::showDownloadRetentionChoice()
 	}
 	resourceInstallDialogState = ResourceInstallDialogState::ChoosingDownloadRetention;
 	resourceInstallDialogMessage = spaceKnown
-		? u8"已下载文件占用 " + formatByteCount(bytes) + u8"。"
-		: std::string(u8"暂时无法统计已下载文件占用空间。");
-	resourceInstallDialogMessage += u8"\n保留进度：下次下载同一游戏可继续。\n取消并清理：删除这些文件，下次重新下载。";
+		? u8"已下载文件占用 " + formatByteCount(bytes)
+		: std::string(u8"暂时无法统计已下载文件占用空间");
+	resourceInstallDialogMessage += pendingResourceInstall.updateInstalled ?
+		u8"\n已完成 " + std::to_string(pendingResourceInstall.completedItems) + u8" 项。保留进度可在下次更新时继续下载" :
+		std::string(u8"\n保留进度：下次下载同一游戏可继续。");
+	resourceInstallDialogMessage += u8"\n取消并清理：删除这些文件，下次重新下载";
 	refreshResourceInstallDialogControls();
 	semanticFocusVisible = focusManager.focusNode("install-primary");
 	updateFocusPresentation();
@@ -5920,7 +5925,7 @@ void ResourceSelectScene::finishDownloadCancellation(bool clearFiles)
 		if (!cleaned)
 		{
 			showDownloadRetentionChoice();
-			resourceInstallDialogMessage = u8"部分临时文件未能清理。请检查存储空间或存储卡后再点“取消并清理”，也可选择“保留进度”稍后处理。";
+			resourceInstallDialogMessage = u8"部分临时文件未能清理。请检查存储空间或存储卡后再点“取消并清理”，也可选择“保留进度”稍后处理";
 			return;
 		}
 		catalogStatusText = u8"下载已取消，已清理 " + formatByteCount(removedBytes) + u8"；下次重新下载";
@@ -5929,6 +5934,9 @@ void ResourceSelectScene::finishDownloadCancellation(bool clearFiles)
 	{
 		catalogStatusText = u8"下载已暂停，断点文件已保留；再次下载同一游戏可继续";
 	}
+	if (pendingResourceInstall.updateInstalled)
+		catalogStatusText = u8"已完成 " + std::to_string(pendingResourceInstall.completedItems) +
+			(clearFiles ? u8" 项，已清理临时下载" : u8" 项，已保留下载进度");
 	dismissResourceInstallDialog();
 }
 
@@ -5951,6 +5959,7 @@ void ResourceSelectScene::dismissResourceInstallDialog()
 	}
 	const bool returningFromSaves = resourceInstallOperation == ResourceInstallOperation::SaveManagement ||
 		resourceInstallOperation == ResourceInstallOperation::SaveTransfer;
+	const bool returningFromBatch = pendingResourceInstall.updateInstalled;
 	resourceInstallDialogState = ResourceInstallDialogState::Hidden;
 	resourceInstallOperation = ResourceInstallOperation::OnlineDownload;
 	pendingResourceInstall = {};
@@ -5967,379 +5976,17 @@ void ResourceSelectScene::dismissResourceInstallDialog()
 	resourceInstallWorkerResult.reset();
 	refreshResourceInstallDialogControls();
 	setMainControlsAvailable(true);
-	semanticFocusVisible = focusManager.focusNode(returningFromSaves ? "save-management" : "resource-list");
+	semanticFocusVisible = focusManager.focusNode(returningFromSaves ? "save-management" :
+		returningFromBatch ? "check-updates" : "resource-list");
 	updateFocusPresentation();
 }
 
-void ResourceSelectScene::refreshResourceInstallDialogControls()
+void ResourceSelectScene::activateResourceDialogBack()
 {
-	if (resourceInstallPrimaryButton == nullptr ||
-		resourceInstallSecondaryButton == nullptr ||
-		resourceInstallBackButton == nullptr ||
-		resourceInstallPreviousPageButton == nullptr ||
-		resourceInstallNextPageButton == nullptr)
-	{
-		return;
-	}
-	const auto setButtonAvailability = [](
-		const std::shared_ptr<FlatTextButton>& button,
-		bool visible,
-		bool activated)
-	{
-		if ((!visible || !activated) &&
-			(button->visible || button->activated))
-		{
-			button->cancelPointerInteraction();
-		}
-		button->visible = visible;
-		button->activated = activated;
-	};
-	const bool entryBackAvailable =
-		resourceInstallDialogState == ResourceInstallDialogState::Confirming &&
-		resourceInstallOperation == ResourceInstallOperation::OnlineDownload &&
-		resourceUpdatePromptedByEntry &&
-		!(pendingDownloadUsesMeteredNetwork && pendingMeteredDownloadConfirmed);
-	setButtonAvailability(resourceInstallBackButton, entryBackAvailable, entryBackAvailable);
-	if (saveExportButton && saveImportButton)
-	{
-		bool browsing = resourceInstallDialogState == ResourceInstallDialogState::BrowsingSaves;
-#if defined(__APPLE__) && TARGET_OS_IPHONE
-		// SDL's current document dialogs support macOS, but not iOS.
-		browsing = false;
-#endif
-		const bool hasSavedSlot = selectedSaveNamespaceIndex >= 0 &&
-			selectedSaveNamespaceIndex < static_cast<int>(saveNamespaceEntries.size()) &&
-			saveNamespaceEntries[selectedSaveNamespaceIndex].saveSlotCount > 0;
-		setButtonAvailability(saveExportButton, browsing, browsing && hasSavedSlot);
-		setButtonAvailability(saveImportButton, browsing, browsing);
-		Rect area = getResourceInstallPrimaryButtonRect();
-		area.y = getResourceInstallPreviousPageButtonRect().y - 48;
-		area.h = 36;
-		const Rect dialog = getResourceInstallDialogRect();
-		area.x = dialog.x + dialog.w / 2 - 6 - area.w;
-		saveExportButton->rect = area;
-		area.x = dialog.x + dialog.w / 2 + 6;
-		saveImportButton->rect = area;
-	}
-	bool primaryVisible = false;
-	bool primaryActivated = false;
-	bool secondaryVisible = false;
-	bool secondaryActivated = false;
-	bool previousVisible = false;
-	bool previousActivated = false;
-	bool nextVisible = false;
-	bool nextActivated = false;
-	resourceInstallPreviousPageButton->setFontSize(
-		resourceInstallDialogState == ResourceInstallDialogState::ChoosingImportType
-			? 19 : 16);
-	if (resourceInstallDialogState == ResourceInstallDialogState::Hidden)
-	{
-		setButtonAvailability(
-			resourceInstallPrimaryButton, false, false);
-		setButtonAvailability(
-			resourceInstallSecondaryButton, false, false);
-		setButtonAvailability(
-			resourceInstallPreviousPageButton, false, false);
-		setButtonAvailability(
-			resourceInstallNextPageButton, false, false);
-		return;
-	}
-	if (resourceInstallDialogState ==
-		ResourceInstallDialogState::ChoosingImportType)
-	{
-		resourceInstallPrimaryButton->setUTF8Str(u8"导入完整包");
-		resourceInstallSecondaryButton->setUTF8Str(u8"导入增量包");
-		resourceInstallPreviousPageButton->setUTF8Str(u8"返回");
-		primaryVisible = true;
-		primaryActivated = true;
-		secondaryVisible = true;
-		secondaryActivated = true;
-		previousVisible = true;
-		previousActivated = true;
-	}
-	else if (resourceInstallDialogState == ResourceInstallDialogState::Confirming)
-	{
-		if (resourceInstallOperation ==
-			ResourceInstallOperation::ResourceRemoval)
-		{
-			resourceInstallPrimaryButton->setUTF8Str(u8"确认删除");
-			resourceInstallPreviousPageButton->setUTF8Str(
-				pendingResourceRemovalSavePolicy ==
-						ResourceManager::ResourceRemovalSavePolicy::Delete
-					? u8"● 删除存档" : u8"○ 删除存档");
-			resourceInstallNextPageButton->setUTF8Str(
-				pendingResourceRemovalSavePolicy ==
-						ResourceManager::ResourceRemovalSavePolicy::Preserve
-					? u8"● 保留存档" : u8"○ 保留存档");
-			primaryActivated = pendingResourceRemovalSavePolicy !=
-				ResourceManager::ResourceRemovalSavePolicy::Unselected;
-			previousVisible = true;
-			previousActivated = true;
-			nextVisible = true;
-			nextActivated = true;
-		}
-		else
-		{
-			if (pendingDownloadUsesMeteredNetwork &&
-				pendingMeteredDownloadConfirmed)
-			{
-				resourceInstallPrimaryButton->setUTF8Str(u8"继续下载");
-			}
-			else if (resourceInstallOperation ==
-				ResourceInstallOperation::ProgramDownload)
-			{
-#if defined(__APPLE__) && TARGET_OS_IOS
-				resourceInstallPrimaryButton->setUTF8Str(u8"打开下载页面");
-#else
-				const OnlineUpdate::ProgramUpdateCheck update =
-					OnlineUpdate::checkProgramUpdate(
-						onlineApplicationCatalog,
-						JxqyBuildVersion::ProgramUpdateTarget,
-						JxqyBuildVersion::EngineVersion);
-				resourceInstallPrimaryButton->setUTF8Str(
-					update.hasUpdate() ? u8"下载并更新" : u8"确认重装");
-#endif
-			}
-			else if (resourceInstallOperation ==
-				ResourceInstallOperation::ResourceImport)
-			{
-				const bool replacing =
-					!pendingResourceInstall.items.empty() &&
-					pendingResourceInstall.items.front().replacing;
-				resourceInstallPrimaryButton->setUTF8Str(
-					replacing ? u8"确认替换" : u8"确认导入");
-			}
-			else
-			{
-				resourceInstallPrimaryButton->setUTF8Str(
-					resourceUpdatePromptedByEntry
-						? u8"更新此游戏" : u8"开始下载");
-			}
-			resourceInstallPreviousPageButton->setUTF8Str(u8"上一页");
-			resourceInstallNextPageButton->setUTF8Str(u8"下一页");
-			primaryActivated = true;
-			const int pageCount = std::max(1,
-				(static_cast<int>(pendingResourceInstall.items.size()) +
-					ResourceInstallItemsPerPage - 1) /
-					ResourceInstallItemsPerPage);
-			previousVisible = pageCount > 1;
-			previousActivated =
-				resourceInstallConfirmationPage > 0;
-			nextVisible = pageCount > 1;
-			nextActivated =
-				resourceInstallConfirmationPage + 1 < pageCount;
-		}
-		resourceInstallSecondaryButton->setUTF8Str(
-			pendingDownloadUsesMeteredNetwork &&
-					pendingMeteredDownloadConfirmed
-				? u8"返回"
-				: resourceInstallOperation ==
-						ResourceInstallOperation::ProgramDownload &&
-					iosProgramUpdatePageAvailable()
-					? u8"继续游戏"
-				: resourceUpdatePromptedByEntry
-					? u8"仍然进入" : u8"取消");
-		primaryVisible = true;
-		secondaryVisible = true;
-		secondaryActivated = true;
-	}
-	else if (resourceInstallDialogState ==
-		ResourceInstallDialogState::BrowsingSaves)
-	{
-		resourceInstallPrimaryButton->setUTF8Str(u8"删除全部存档");
-		resourceInstallSecondaryButton->setUTF8Str(u8"关闭");
-		resourceInstallPreviousPageButton->setUTF8Str(u8"上一游戏");
-		resourceInstallNextPageButton->setUTF8Str(u8"下一游戏");
-		primaryVisible = true;
-		primaryActivated = !saveNamespaceEntries.empty();
-		secondaryVisible = true;
-		secondaryActivated = true;
-		previousVisible = saveNamespaceEntries.size() > 1;
-		previousActivated = selectedSaveNamespaceIndex > 0;
-		nextVisible = saveNamespaceEntries.size() > 1;
-		nextActivated = selectedSaveNamespaceIndex + 1 <
-			static_cast<int>(saveNamespaceEntries.size());
-	}
-	else if (resourceInstallDialogState ==
-		ResourceInstallDialogState::ConfirmingSaveRemoval)
-	{
-		resourceInstallPrimaryButton->setUTF8Str(u8"确认删除");
-		resourceInstallSecondaryButton->setUTF8Str(u8"返回");
-		primaryVisible = true;
-		primaryActivated = true;
-		secondaryVisible = true;
-		secondaryActivated = true;
-	}
-	else if (resourceInstallDialogState == ResourceInstallDialogState::ChoosingSaveExport ||
-		resourceInstallDialogState == ResourceInstallDialogState::ConfirmingSaveImport)
-	{
-		const bool exporting = resourceInstallDialogState == ResourceInstallDialogState::ChoosingSaveExport;
-		resourceInstallPrimaryButton->setUTF8Str(exporting ? u8"导出存档"
-			: saveImportWillOverwrite ? u8"确认覆盖并导入" : u8"确认导入");
-		resourceInstallSecondaryButton->setUTF8Str(u8"返回");
-		resourceInstallPreviousPageButton->setUTF8Str(u8"上一档位");
-		resourceInstallNextPageButton->setUTF8Str(u8"下一档位");
-		primaryVisible = secondaryVisible = secondaryActivated = true;
-		primaryActivated = !exporting || !saveExportSlots.empty();
-		previousVisible = nextVisible = exporting ? saveExportSlots.size() > 1
-			: pendingSavePackage && pendingSavePackage->slots().size() == 1;
-		previousActivated = nextActivated = previousVisible;
-	}
-	else if (resourceInstallDialogState == ResourceInstallDialogState::SelectingSaveFile ||
-		resourceInstallDialogState == ResourceInstallDialogState::TransferringSaves)
-	{
-		// The system picker owns cancellation. An import already applying to a
-		// slot finishes before this dialog can be closed.
-	}
-	else if (resourceInstallDialogState ==
-		ResourceInstallDialogState::Downloading)
-	{
-		resourceInstallSecondaryButton->setUTF8Str(
-			resourceInstallOperation == ResourceInstallOperation::ResourceImport
-				? u8"取消导入" : u8"取消下载");
-		secondaryVisible = true;
-		secondaryActivated = true;
-	}
-	else if (resourceInstallDialogState ==
-		ResourceInstallDialogState::Cancelling)
-	{
-		resourceInstallSecondaryButton->setUTF8Str(u8"正在取消…");
-		secondaryVisible = true;
-	}
-	else if (resourceInstallDialogState == ResourceInstallDialogState::ChoosingDownloadRetention)
-	{
-		resourceInstallPrimaryButton->setUTF8Str(u8"保留进度");
-		resourceInstallSecondaryButton->setUTF8Str(u8"取消并清理");
-		primaryVisible = primaryActivated = secondaryVisible = secondaryActivated = true;
-	}
-	else if (resourceInstallDialogState ==
-		ResourceInstallDialogState::ReadyToRestart)
-	{
-		if (resourceInstallOperation ==
-			ResourceInstallOperation::ProgramDownload)
-		{
-			if (androidProgramPackageInstallAvailable())
-			{
-				resourceInstallPrimaryButton->setUTF8Str(u8"打开安装确认");
-			}
-			else if (iosProgramUpdatePageAvailable())
-			{
-				resourceInstallPrimaryButton->setUTF8Str(u8"打开下载页面");
-			}
-			else if (macProgramUpdateAvailable())
-			{
-				resourceInstallPrimaryButton->setUTF8Str(u8"检查并安装");
-			}
-			else
-			{
-				resourceInstallPrimaryButton->setUTF8Str(u8"安装并退出");
-			}
-		}
-		else
-		{
-			resourceInstallPrimaryButton->setUTF8Str(u8"退出游戏");
-		}
-		resourceInstallSecondaryButton->setUTF8Str(
-			resourceInstallOperation ==
-					ResourceInstallOperation::ProgramDownload
-				? u8"继续游戏" : u8"稍后重启");
-		primaryVisible = true;
-		primaryActivated = true;
-		secondaryVisible = true;
-		secondaryActivated = true;
-	}
-	else
-	{
-		resourceInstallPrimaryButton->setUTF8Str(resourceInstallOperation == ResourceInstallOperation::SaveTransfer
-			? u8"返回存档管理" : u8"关闭");
-		primaryVisible = true;
-		primaryActivated = true;
-	}
-	setButtonAvailability(resourceInstallPrimaryButton,
-		primaryVisible, primaryActivated);
-	setButtonAvailability(resourceInstallSecondaryButton,
-		secondaryVisible, secondaryActivated);
-	setButtonAvailability(resourceInstallPreviousPageButton,
-		previousVisible, previousActivated);
-	setButtonAvailability(resourceInstallNextPageButton,
-		nextVisible, nextActivated);
-	resourceInstallPrimaryButton->rect =
-		getResourceInstallPrimaryButtonRect();
-	resourceInstallSecondaryButton->rect =
-		getResourceInstallSecondaryButtonRect();
-	resourceInstallBackButton->rect =
-		getResourceInstallBackButtonRect();
-	resourceInstallPreviousPageButton->rect =
-		getResourceInstallPreviousPageButtonRect();
-	resourceInstallNextPageButton->rect =
-		getResourceInstallNextPageButtonRect();
-}
-
-void ResourceSelectScene::moveResourceInstallConfirmationPage(int offset)
-{
-	if (resourceInstallDialogState == ResourceInstallDialogState::ChoosingSaveExport && !saveExportSlots.empty())
-	{
-		selectedTransferSlot = (selectedTransferSlot + offset + static_cast<int>(saveExportSlots.size())) % static_cast<int>(saveExportSlots.size());
-		refreshResourceInstallDialogControls();
-		return;
-	}
-	if (resourceInstallDialogState == ResourceInstallDialogState::ConfirmingSaveImport &&
-		pendingSavePackage && pendingSavePackage->slots().size() == 1)
-	{
-		selectedTransferSlot = (selectedTransferSlot - 1 + offset + SavePackage::AutomaticSlot) % SavePackage::AutomaticSlot + 1;
-		saveImportWillOverwrite = saveImportOverwrites();
-		refreshResourceInstallDialogControls();
-		return;
-	}
-	if (offset == 0)
-	{
-		return;
-	}
-	if (resourceInstallDialogState ==
-		ResourceInstallDialogState::ChoosingImportType)
-	{
-		dismissResourceInstallDialog();
-		return;
-	}
-	if (resourceInstallDialogState == ResourceInstallDialogState::Confirming &&
-		resourceInstallOperation == ResourceInstallOperation::ResourceRemoval)
-	{
-		pendingResourceRemovalSavePolicy = offset < 0
-			? ResourceManager::ResourceRemovalSavePolicy::Delete
-			: ResourceManager::ResourceRemovalSavePolicy::Preserve;
-		refreshResourceInstallDialogControls();
-		return;
-	}
-	if (resourceInstallDialogState ==
-		ResourceInstallDialogState::BrowsingSaves)
-	{
-		if (!saveNamespaceEntries.empty())
-		{
-			const auto focused = focusManager.getFocusedElement();
-			selectedSaveNamespaceIndex = std::clamp(
-				selectedSaveNamespaceIndex + offset,
-				0,
-				static_cast<int>(saveNamespaceEntries.size()) - 1);
-			refreshResourceInstallDialogControls();
-			if (focused == resourceInstallPreviousPageButton && !focused->activated)
-				focusManager.focusNode("install-next");
-			else if (focused == resourceInstallNextPageButton && !focused->activated)
-				focusManager.focusNode("install-previous");
-			updateFocusPresentation();
-		}
-		return;
-	}
-	if (resourceInstallDialogState != ResourceInstallDialogState::Confirming)
-	{
-		return;
-	}
-	const int pageCount = std::max(1,
-		(static_cast<int>(pendingResourceInstall.items.size()) +
-			ResourceInstallItemsPerPage - 1) /
-			ResourceInstallItemsPerPage);
-	resourceInstallConfirmationPage = std::clamp(
-		resourceInstallConfirmationPage + offset, 0, pageCount - 1);
-	refreshResourceInstallDialogControls();
+	const bool recheck = pendingResourceInstall.updateInstalled;
+	dismissResourceInstallDialog();
+	if (recheck && resourceInstallDialogState == ResourceInstallDialogState::Hidden)
+		beginOnlineCatalogCheck();
 }
 
 bool ResourceSelectScene::onInitial()
@@ -6357,7 +6004,10 @@ bool ResourceSelectScene::onInitial()
 	createControls();
 	buildResourceList();
 	configureFocus();
-	beginOnlineCatalogCheck();
+	if (Config::automaticUpdateCheckEnabled)
+	{
+		beginOnlineCatalogCheck();
+	}
 
 	initTime();
 	return true;
@@ -6384,14 +6034,16 @@ void ResourceSelectScene::configureFocus()
 			{ "save-export", saveExportButton, [this]() { chooseSaveExport(); }, {}, {},
 				[this](UIFocusDirection direction)
 				{
-					return direction == UIFocusDirection::Down &&
-						(focusManager.focusNode("install-previous") || focusManager.focusNode("install-primary"));
+					if (direction == UIFocusDirection::Up)
+						return focusManager.focusNode("install-previous") || focusManager.focusNode("install-next");
+					return direction == UIFocusDirection::Down && focusManager.focusNode("install-primary");
 				} },
 			{ "save-import", saveImportButton, [this]() { selectSaveFile(false); }, {}, {},
 				[this](UIFocusDirection direction)
 				{
-					return direction == UIFocusDirection::Down &&
-						(focusManager.focusNode("install-next") || focusManager.focusNode("install-secondary"));
+					if (direction == UIFocusDirection::Up)
+						return focusManager.focusNode("install-next") || focusManager.focusNode("install-previous");
+					return direction == UIFocusDirection::Down && focusManager.focusNode("install-secondary");
 				} }
 		}, false);
 	focusManager.addNode(
@@ -6672,111 +6324,7 @@ void ResourceSelectScene::configureFocus()
 			return direction == UIFocusDirection::Left
 				? focusManager.focusNode("external-resource-confirm") : true;
 		});
-	focusManager.addNode(
-		"install-primary",
-		resourceInstallPrimaryButton,
-		{ "resource-install-actions", 0, 0 },
-		[this]()
-		{
-			activateResourceDialogPrimary();
-		},
-		UIFocusManager::ActionHandler(),
-		[this](UIFocusDirection direction)
-		{
-			if (direction == UIFocusDirection::Right)
-			{
-				return focusManager.focusNode("install-secondary");
-			}
-			if (direction == UIFocusDirection::Up)
-			{
-				if (resourceInstallDialogState == ResourceInstallDialogState::BrowsingSaves)
-					return focusManager.focusNode("install-previous") || focusManager.focusNode("save-export");
-				return focusManager.focusNode("install-previous");
-			}
-			return false;
-		});
-	focusManager.addNode(
-		"install-secondary",
-		resourceInstallSecondaryButton,
-		{ "resource-install-actions", 1, 0 },
-		[this]() { activateResourceDialogSecondary(); },
-		[this]() { activateResourceDialogSecondary(); },
-		[this](UIFocusDirection direction)
-		{
-			if (direction == UIFocusDirection::Left)
-			{
-				return focusManager.focusNode("install-primary");
-			}
-			if (direction == UIFocusDirection::Right)
-			{
-				return focusManager.focusNode("install-back");
-			}
-			if (direction == UIFocusDirection::Up)
-			{
-				if (resourceInstallDialogState == ResourceInstallDialogState::BrowsingSaves)
-					return focusManager.focusNode("install-next") || focusManager.focusNode("save-import");
-				return focusManager.focusNode("install-next");
-			}
-			return false;
-		});
-	focusManager.addNode(
-		"install-back",
-		resourceInstallBackButton,
-		{ "resource-install-actions", 2, 0 },
-		[this]() { dismissResourceInstallDialog(); },
-		[this]() { dismissResourceInstallDialog(); },
-		[this](UIFocusDirection direction)
-		{
-			if (direction == UIFocusDirection::Left)
-			{
-				return focusManager.focusNode("install-secondary");
-			}
-			if (direction == UIFocusDirection::Up)
-			{
-				return focusManager.focusNode("install-next") || focusManager.focusNode("install-previous");
-			}
-			return false;
-		});
-	focusManager.addNode(
-		"install-previous",
-		resourceInstallPreviousPageButton,
-		{ "resource-install-pages", 0, 0 },
-		[this]() { moveResourceInstallConfirmationPage(-1); },
-		UIFocusManager::ActionHandler(),
-		[this](UIFocusDirection direction)
-		{
-			if (direction == UIFocusDirection::Up && resourceInstallDialogState == ResourceInstallDialogState::BrowsingSaves)
-				return focusManager.focusNode("save-export");
-			if (direction == UIFocusDirection::Right)
-			{
-				return focusManager.focusNode("install-next");
-			}
-			if (direction == UIFocusDirection::Down)
-			{
-				return focusManager.focusNode("install-primary");
-			}
-			return false;
-		});
-	focusManager.addNode(
-		"install-next",
-		resourceInstallNextPageButton,
-		{ "resource-install-pages", 1, 0 },
-		[this]() { moveResourceInstallConfirmationPage(1); },
-		UIFocusManager::ActionHandler(),
-		[this](UIFocusDirection direction)
-		{
-			if (direction == UIFocusDirection::Up && resourceInstallDialogState == ResourceInstallDialogState::BrowsingSaves)
-				return focusManager.focusNode("save-import");
-			if (direction == UIFocusDirection::Left)
-			{
-				return focusManager.focusNode("install-previous");
-			}
-			if (direction == UIFocusDirection::Down)
-			{
-				return focusManager.focusNode("install-secondary");
-			}
-			return false;
-		});
+	configureInstallDialogFocus();
 	if (enableExternalButton != nullptr)
 	{
 		focusManager.addNode(
@@ -7285,6 +6833,7 @@ void ResourceSelectScene::showDisplaySettings(bool keepSemanticFocus)
 #endif
 	fontChoices = ResourceFonts::loadChoices();
 	pendingFontId = Config::fontId;
+	pendingAutomaticUpdateCheckEnabled = Config::automaticUpdateCheckEnabled;
 #if defined(__ANDROID__)
 	pendingCloseAndroidProcessOnExit = Config::closeAndroidProcessOnExit;
 #endif
@@ -7308,18 +6857,15 @@ void ResourceSelectScene::showDisplaySettings(bool keepSemanticFocus)
 	setMainControlsAvailable(false);
 	refreshDisplaySettingsOptions();
 	setDisplaySettingsControlsVisible(true);
-	updateDisplaySettingsControlLayout();
 	semanticFocusVisible = focusManager.focusNode(
 		firstDisplaySettingsRow() == FontSettingsRow ? "display-settings-next-4" : desktopDisplays.size() > 1
 			? "display-settings-next-0"
 			: "display-settings-next-1");
-#if defined(__ANDROID__)
 	if (!semanticFocusVisible)
 	{
 		semanticFocusVisible = focusManager.focusNode(
-			"display-settings-next-" + std::to_string(AndroidExitSettingsRow));
+			"display-settings-next-" + std::to_string(AutomaticUpdateCheckSettingsRow));
 	}
-#endif
 	keyboardSemanticFocus = keepSemanticFocus && wasKeyboardSemanticFocus;
 	if (!keepSemanticFocus)
 	{
@@ -7329,6 +6875,7 @@ void ResourceSelectScene::showDisplaySettings(bool keepSemanticFocus)
 	{
 		updateFocusPresentation();
 	}
+	updateLayout(rect.w, rect.h);
 }
 
 void ResourceSelectScene::hideDisplaySettings(bool keepSemanticFocus)
@@ -7351,6 +6898,7 @@ void ResourceSelectScene::hideDisplaySettings(bool keepSemanticFocus)
 	{
 		updateFocusPresentation();
 	}
+	updateLayout(rect.w, rect.h);
 }
 
 void ResourceSelectScene::refreshDisplaySettingsOptions()
@@ -7479,6 +7027,12 @@ void ResourceSelectScene::cycleDisplaySetting(int row, int offset)
 {
 	if (!displaySettingsVisible || offset == 0)
 	{
+		return;
+	}
+	if (row == AutomaticUpdateCheckSettingsRow)
+	{
+		pendingAutomaticUpdateCheckEnabled = !pendingAutomaticUpdateCheckEnabled;
+		displaySettingsStatusText.clear();
 		return;
 	}
 #if defined(__ANDROID__)
@@ -7630,6 +7184,7 @@ void ResourceSelectScene::applyPendingDisplaySettings()
 #endif
 	const bool fontChanged = Config::fontId != pendingFontId;
 	Config::fontId = pendingFontId;
+	Config::automaticUpdateCheckEnabled = pendingAutomaticUpdateCheckEnabled;
 #if defined(__ANDROID__)
 	Config::closeAndroidProcessOnExit = pendingCloseAndroidProcessOnExit;
 #endif
@@ -7643,13 +7198,8 @@ void ResourceSelectScene::applyPendingDisplaySettings()
 		displaySettingsStatusText = u8"设置保存失败，请重试";
 		return;
 	}
-#if defined(__ANDROID__)
 	displaySettingsStatusText = fontChanged
 		? u8"已保存，字体在进入游戏后生效" : u8"设置已应用并保存";
-#else
-	displaySettingsStatusText = fontChanged || firstDisplaySettingsRow() == FontSettingsRow
-		? u8"已保存，字体在进入游戏后生效" : u8"显示设置已应用并保存";
-#endif
 }
 
 void ResourceSelectScene::resetPendingDisplaySettings()
@@ -7659,6 +7209,7 @@ void ResourceSelectScene::resetPendingDisplaySettings()
 		return;
 	}
 	pendingFontId = ResourceFonts::DefaultFontId;
+	pendingAutomaticUpdateCheckEnabled = true;
 #if defined(__ANDROID__)
 	pendingCloseAndroidProcessOnExit = false;
 #endif
@@ -7831,6 +7382,19 @@ void ResourceSelectScene::updateLayout(int width, int height)
 	{
 		contentWidth = 280;
 	}
+	panelX = (width - panelWidth) / 2;
+	if (displaySettingsVisible)
+	{
+		const int availableHeight = getDialogAvailableHeight();
+		const int rowCount = DisplaySettingsRowCount - firstDisplaySettingsRow();
+		const int desiredHeight = DisplaySettingsFirstRowTopOffset +
+			rowCount * DisplaySettingsRowHeight + DisplaySettingsFooterSpacing +
+			DisplaySettingsActionButtonHeight + DisplaySettingsBottomPadding;
+		panelHeight = std::min(desiredHeight, std::max(1, availableHeight - DisplaySettingsFrameWidth * 2));
+		panelY = std::max(DisplaySettingsFrameWidth, (availableHeight - panelHeight) / 2);
+		updateDisplaySettingsControlLayout();
+		return;
+	}
 
 	const std::size_t visibleResourceCount = resourceEntries.empty()
 		? ResourceManager::instance().getDiscoveredPacks().size()
@@ -7880,12 +7444,9 @@ void ResourceSelectScene::updateLayout(int width, int height)
 				: 0);
 	const int desiredPanelHeight =
 		desiredContentHeight + reservedFooterHeight;
-	// Landscape mobile windows commonly provide only 480 px. Keep the 3 px
-	// panel frame visible while giving the list the remaining height; compact
-	// mobile cards then expose several games without reducing their text size.
+	// Keep the panel frame visible in short landscape windows.
 	const int verticalMargin = height < 520 ? 3 : 48;
-	const int availableHeight = displaySettingsVisible ? getDialogAvailableHeight() : height;
-	const int maximumPanelHeight = std::max(1, availableHeight - verticalMargin * 2);
+	const int maximumPanelHeight = std::max(1, height - verticalMargin * 2);
 	const int minimumPanelHeight = std::min(
 		minimumContentHeight + reservedFooterHeight,
 		maximumPanelHeight);
@@ -7897,8 +7458,7 @@ void ResourceSelectScene::updateLayout(int width, int height)
 		: std::max(1,
 			availableContentHeight - narrowDetailHeight - detailGap);
 
-	panelX = (width - panelWidth) / 2;
-	panelY = std::max(verticalMargin, (availableHeight - panelHeight) / 2);
+	panelY = std::max(verticalMargin, (height - panelHeight) / 2);
 	startX = panelX + panelPadding;
 	startY = panelY + (compactMobileLayout
 		? CompactMobilePanelListTopOffset : PanelListTopOffset);
@@ -8174,24 +7734,24 @@ int ResourceSelectScene::firstDisplaySettingsRow() const
 
 Rect ResourceSelectScene::getDisplaySettingsPreviousButtonRect(int row) const
 {
-	const int labelWidth = std::min(170, contentWidth * 28 / 100);
-	const int firstRow = panelHeight < 400 ? 86 : DisplaySettingsFirstRowTopOffset;
+	const int labelWidth = std::clamp(contentWidth * 28 / 100, 100, 170);
+	const int firstRow = DisplaySettingsFirstRowTopOffset;
 	const int rowHeight = std::min(DisplaySettingsRowHeight,
-		std::max(24, (getDisplaySettingsApplyButtonRect().y - panelY - firstRow - 28) /
+		std::max(24, (getDisplaySettingsApplyButtonRect().y - panelY - firstRow - DisplaySettingsFooterSpacing) /
 			(DisplaySettingsRowCount - firstDisplaySettingsRow())));
 	return
 	{
 		panelX + panelPadding + labelWidth,
 		panelY + firstRow + (row - firstDisplaySettingsRow()) * rowHeight,
-		DisplaySettingsArrowButtonSize,
-		std::min(DisplaySettingsArrowButtonSize, rowHeight - 6)
+		DisplaySettingsArrowButtonWidth,
+		rowHeight - 6
 	};
 }
 
 Rect ResourceSelectScene::getDisplaySettingsNextButtonRect(int row) const
 {
 	Rect result = getDisplaySettingsPreviousButtonRect(row);
-	result.x = panelX + panelWidth - panelPadding - DisplaySettingsArrowButtonSize;
+	result.x = panelX + panelWidth - panelPadding - DisplaySettingsArrowButtonWidth;
 	return result;
 }
 
@@ -8203,7 +7763,7 @@ Rect ResourceSelectScene::getDisplaySettingsApplyButtonRect() const
 	return
 	{
 		panelX + panelPadding,
-		panelY + panelHeight - DisplaySettingsActionButtonHeight - 18,
+		panelY + panelHeight - DisplaySettingsActionButtonHeight - DisplaySettingsBottomPadding,
 		buttonWidth,
 		DisplaySettingsActionButtonHeight
 	};
@@ -8380,96 +7940,6 @@ Rect ResourceSelectScene::getExternalResourceCancelButtonRect() const
 	button.x = getExternalResourceDialogRect().x +
 		getExternalResourceDialogRect().w / 2 + 6;
 	return button;
-}
-
-Rect ResourceSelectScene::getResourceInstallDialogRect() const
-{
-	const int dialogWidth = std::max(1, std::min(660, rect.w - 24));
-	const int availableHeight = getDialogAvailableHeight();
-	const int dialogHeight = std::max(1, std::min(440, availableHeight - 24));
-	return
-	{
-		(rect.w - dialogWidth) / 2,
-		(availableHeight - dialogHeight) / 2,
-		dialogWidth,
-		dialogHeight
-	};
-}
-
-Rect ResourceSelectScene::getResourceInstallPrimaryButtonRect() const
-{
-	const Rect dialog = getResourceInstallDialogRect();
-	const int gap = 12;
-	const int actionCount = resourceInstallBackButton != nullptr && resourceInstallBackButton->visible ? 3 : 2;
-	const int buttonWidth = std::max(1, std::min(
-		160, (dialog.w - 48 - gap * (actionCount - 1)) / actionCount));
-	const int buttonHeight = std::max(1, std::min(42, dialog.h - 16));
-	const bool centered = resourceInstallSecondaryButton == nullptr ||
-		!resourceInstallSecondaryButton->visible;
-	return
-	{
-		centered
-			? dialog.x + (dialog.w - buttonWidth) / 2
-			: dialog.x + (dialog.w - buttonWidth * actionCount - gap * (actionCount - 1)) / 2,
-		dialog.y + dialog.h - buttonHeight - 14,
-		buttonWidth,
-		buttonHeight
-	};
-}
-
-Rect ResourceSelectScene::getResourceInstallSecondaryButtonRect() const
-{
-	if (resourceInstallBackButton != nullptr && resourceInstallBackButton->visible)
-	{
-		Rect area = getResourceInstallPrimaryButtonRect();
-		area.x += area.w + 12;
-		return area;
-	}
-	const Rect dialog = getResourceInstallDialogRect();
-	const int gap = 12;
-	const int buttonWidth = std::max(1, std::min(
-		160, (dialog.w - 48 - gap) / 2));
-	const int buttonHeight = std::max(1, std::min(42, dialog.h - 16));
-	return
-	{
-		dialog.x + dialog.w / 2 + gap / 2,
-		dialog.y + dialog.h - buttonHeight - 14,
-		buttonWidth,
-		buttonHeight
-	};
-}
-
-Rect ResourceSelectScene::getResourceInstallBackButtonRect() const
-{
-	Rect area = getResourceInstallSecondaryButtonRect();
-	area.x += area.w + 12;
-	return area;
-}
-
-Rect ResourceSelectScene::getResourceInstallPreviousPageButtonRect() const
-{
-	const Rect dialog = getResourceInstallDialogRect();
-	const int width = std::max(1, std::min(96, (dialog.w - 48) / 2));
-	return
-	{
-		dialog.x + dialog.w / 2 - width - 6,
-		getResourceInstallPrimaryButtonRect().y - 38,
-		width,
-		30
-	};
-}
-
-Rect ResourceSelectScene::getResourceInstallNextPageButtonRect() const
-{
-	const Rect dialog = getResourceInstallDialogRect();
-	const int width = std::max(1, std::min(96, (dialog.w - 48) / 2));
-	return
-	{
-		dialog.x + dialog.w / 2 + 6,
-		getResourceInstallSecondaryButtonRect().y - 38,
-		width,
-		30
-	};
 }
 
 Rect ResourceSelectScene::getEnableExternalButtonRect() const
@@ -9109,8 +8579,9 @@ void ResourceSelectScene::drawPanel()
 
 void ResourceSelectScene::drawDisplaySettingsPage()
 {
-	engine->fillRect(panelX - 3, panelY - 3,
-		panelWidth + 6, panelHeight + 6, 216, 184, 112, 120);
+	engine->fillRect(panelX - DisplaySettingsFrameWidth, panelY - DisplaySettingsFrameWidth,
+		panelWidth + DisplaySettingsFrameWidth * 2, panelHeight + DisplaySettingsFrameWidth * 2,
+		216, 184, 112, 120);
 	engine->fillRect(panelX, panelY,
 		panelWidth, panelHeight, 18, 14, 12, 226);
 	engine->fillRect(panelX + 1, panelY + 1,
@@ -9122,17 +8593,20 @@ void ResourceSelectScene::drawDisplaySettingsPage()
 		u8"字体进入游戏后生效，MOD 自带字体优先",
 		panelX + panelWidth / 2, panelY + 58,
 		16, 0xFFD8C59A, contentWidth, 14);
-	engine->fillRect(panelX + panelPadding, panelY + (panelHeight < 400 ? 78 : 91),
+	engine->fillRect(panelX + panelPadding, panelY + DisplaySettingsFirstRowTopOffset - 8,
 		contentWidth, 1, 216, 184, 112, 120);
 
 	std::array<std::string, DisplaySettingsRowCount> labels =
 	{
 		u8"显示器", u8"显示模式", u8"分辨率", u8"画面适配", u8"游戏字体",
+		u8"自动检查更新",
 #if defined(__ANDROID__)
 		u8"退出行为"
 #endif
 	};
 	std::array<std::string, DisplaySettingsRowCount> values;
+	values[AutomaticUpdateCheckSettingsRow] = pendingAutomaticUpdateCheckEnabled
+		? u8"开启" : u8"关闭";
 #if defined(__ANDROID__)
 	values[AndroidExitSettingsRow] = pendingCloseAndroidProcessOnExit
 		? u8"清除最近任务" : u8"正常退出";
@@ -9300,13 +8774,13 @@ void ResourceSelectScene::drawExternalResourceOverlay()
 		ExternalResourcePresentationState::Enabled)
 	{
 		explanation +=
-			u8"当前已开启。关闭后只停止扫描外部目录，不会删除目录中的文件。";
+			u8"当前已开启。关闭后只停止扫描外部目录，不会删除目录中的文件";
 	}
 	else
 	{
 		explanation +=
 			u8"开启后会申请 Android 所有文件访问权限，并重新扫描该目录；"
-			u8"拒绝授权不会影响内置或在线下载的游戏资源。";
+			u8"拒绝授权不会影响内置或在线下载的游戏资源";
 	}
 	drawWrappedDescription(
 		explanation,
@@ -9319,729 +8793,6 @@ void ResourceSelectScene::drawExternalResourceOverlay()
 		},
 		17,
 		0xFFFFFFFF);
-}
-
-void ResourceSelectScene::drawResourceInstallOverlay()
-{
-	const Rect dialog = getResourceInstallDialogRect();
-	engine->fillRect(0, 0, rect.w, rect.h, 0, 0, 0, 196);
-	engine->fillRect(dialog.x - 3, dialog.y - 3,
-		dialog.w + 6, dialog.h + 6, 216, 184, 112, 220);
-	engine->fillRect(dialog.x, dialog.y,
-		dialog.w, dialog.h, 24, 18, 14, 250);
-
-	std::string title;
-	switch (resourceInstallDialogState)
-	{
-	case ResourceInstallDialogState::ChoosingImportType:
-		title = u8"导入资源包";
-		break;
-	case ResourceInstallDialogState::Confirming:
-		if (pendingDownloadUsesMeteredNetwork &&
-			pendingMeteredDownloadConfirmed &&
-			resourceInstallOperation !=
-				ResourceInstallOperation::ResourceRemoval)
-		{
-			title = u8"再次确认移动网络下载";
-			break;
-		}
-		if (resourceInstallOperation ==
-			ResourceInstallOperation::ResourceRemoval)
-		{
-			title = u8"确认删除游戏资源";
-		}
-		else if (resourceInstallOperation ==
-			ResourceInstallOperation::ResourceImport)
-		{
-			title = u8"确认导入资源包";
-		}
-		else if (resourceInstallOperation ==
-			ResourceInstallOperation::ProgramDownload)
-		{
-			const OnlineUpdate::ProgramUpdateCheck update =
-				OnlineUpdate::checkProgramUpdate(
-					onlineApplicationCatalog,
-					JxqyBuildVersion::ProgramUpdateTarget,
-					JxqyBuildVersion::EngineVersion);
-			title = update.hasUpdate()
-				? u8"确认更新主程序" : u8"确认可选重装";
-		}
-		else if (!pendingResourceInstall.requestedResourceInstalled)
-		{
-			title = u8"确认下载此游戏";
-		}
-		else if (pendingResourceInstall.requestedVersionMatches &&
-			pendingResourceInstall.requestedDownloadMode ==
-				OnlineUpdate::RequestedResourceDownloadMode::ForceFullPackage)
-		{
-			title = u8"确认重新下载此游戏";
-		}
-		else if (pendingResourceInstall.requestedResourceInstalled &&
-			pendingResourceInstall.requestedDownloadMode ==
-				OnlineUpdate::RequestedResourceDownloadMode::ForceFullPackage)
-		{
-			title = u8"确认使用线上版本";
-		}
-		else
-		{
-			title = resourceUpdatePromptedByEntry
-				? u8"发现游戏资源更新" : u8"确认更新此游戏";
-		}
-		break;
-	case ResourceInstallDialogState::BrowsingSaves:
-		title = u8"存档管理";
-		break;
-	case ResourceInstallDialogState::ChoosingSaveExport:
-		title = u8"导出存档";
-		break;
-	case ResourceInstallDialogState::ConfirmingSaveImport:
-		title = u8"导入存档";
-		break;
-	case ResourceInstallDialogState::SelectingSaveFile:
-	case ResourceInstallDialogState::TransferringSaves:
-		title = u8"存档传输";
-		break;
-	case ResourceInstallDialogState::ConfirmingSaveRemoval:
-		title = u8"确认删除存档";
-		break;
-	case ResourceInstallDialogState::Downloading:
-		title = resourceInstallOperation ==
-				ResourceInstallOperation::ProgramDownload
-			? u8"正在准备主程序"
-			: resourceInstallOperation ==
-					ResourceInstallOperation::ResourceImport
-				? u8"正在校验资源包"
-				: u8"正在准备游戏资源";
-		break;
-	case ResourceInstallDialogState::Cancelling:
-		title = resourceInstallOperation ==
-				ResourceInstallOperation::ResourceImport
-			? u8"正在取消导入" : u8"正在取消下载";
-		break;
-	case ResourceInstallDialogState::ChoosingDownloadRetention:
-		title = u8"下载已停止";
-		break;
-	case ResourceInstallDialogState::ReadyToRestart:
-		title = resourceInstallOperation ==
-				ResourceInstallOperation::ProgramDownload
-			? u8"主程序准备完成" : u8"资源准备完成";
-		break;
-	case ResourceInstallDialogState::Completed:
-		if (resourceInstallOperation == ResourceInstallOperation::SaveTransfer)
-		{
-			title = u8"存档操作完成";
-		}
-		else if (resourceInstallOperation ==
-			ResourceInstallOperation::SaveManagement)
-		{
-			title = u8"存档删除完成";
-		}
-		else if (resourceInstallOperation ==
-			ResourceInstallOperation::ResourceRemoval)
-		{
-			title = u8"资源删除完成";
-		}
-		else if (resourceInstallOperation ==
-			ResourceInstallOperation::ResourceImport)
-		{
-			title = u8"资源包导入完成";
-		}
-		else
-		{
-			title = u8"资源更新完成";
-		}
-		break;
-	case ResourceInstallDialogState::Failed:
-		if (resourceInstallOperation == ResourceInstallOperation::SaveTransfer)
-		{
-			title = u8"存档操作未完成";
-		}
-		else if (resourceInstallOperation ==
-			ResourceInstallOperation::ProgramDownload)
-		{
-			title = u8"主程序处理失败";
-		}
-		else if (resourceInstallOperation ==
-			ResourceInstallOperation::ResourceRemoval)
-		{
-			title = u8"资源删除失败";
-		}
-		else if (resourceInstallOperation ==
-			ResourceInstallOperation::SaveManagement)
-		{
-			title = u8"存档删除失败";
-		}
-		else if (resourceInstallOperation ==
-			ResourceInstallOperation::ResourceImport)
-		{
-			title = u8"资源包导入失败";
-		}
-		else
-		{
-			title = u8"资源准备失败";
-		}
-		break;
-	case ResourceInstallDialogState::Hidden:
-	default:
-		return;
-	}
-	drawCenteredText(title,
-		dialog.x + dialog.w / 2,
-		dialog.y + 14,
-		25, 0xFFFFE7B0, std::max(1, dialog.w - 32), 17);
-	engine->fillRect(dialog.x + 16, dialog.y + 50,
-		std::max(1, dialog.w - 32), 1, 216, 184, 112, 120);
-	if (resourceInstallDialogState ==
-		ResourceInstallDialogState::ChoosingImportType)
-	{
-		drawCenteredText(
-			u8"请选择要导入的资源包类型",
-			dialog.x + dialog.w / 2,
-			dialog.y + 82,
-			21, 0xFFFFE7B0, dialog.w - 48, 16);
-		drawWrappedDescription(
-			u8"请先下载完整游戏包或增量补丁包，再选择对应类型导入。\n\n"
-			u8"导入会覆盖现有资源。",
-			{ dialog.x + 36, dialog.y + 122,
-				std::max(1, dialog.w - 72),
-				std::max(1,
-					getResourceInstallPreviousPageButtonRect().y -
-						dialog.y - 142) },
-			16, 0xFFFFFFFF);
-		return;
-	}
-
-	if (resourceInstallDialogState == ResourceInstallDialogState::Confirming)
-	{
-		if (pendingDownloadUsesMeteredNetwork &&
-			pendingMeteredDownloadConfirmed &&
-			resourceInstallOperation !=
-				ResourceInstallOperation::ResourceRemoval)
-		{
-			drawCenteredText(
-				u8"当前正在使用移动网络",
-				dialog.x + dialog.w / 2,
-				dialog.y + 86,
-				20, 0xFFFFB080, dialog.w - 44, 16);
-			drawCenteredText(
-				u8"继续后将使用 " + formatByteCount(
-					pendingResourceInstall.totalDownloadBytes) +
-					u8" 移动数据。",
-				dialog.x + dialog.w / 2,
-				dialog.y + 126,
-				17, 0xFFFFFFFF, dialog.w - 44, 14);
-			drawCenteredText(
-				u8"请再次确认是否继续下载。",
-				dialog.x + dialog.w / 2,
-				dialog.y + 166,
-				17, 0xFFBFE2B4, dialog.w - 44, 14);
-			return;
-		}
-		if (resourceInstallOperation ==
-			ResourceInstallOperation::ResourceRemoval)
-		{
-			drawTextLine(
-				u8"以下游戏及公共资源会按依赖顺序删除。请选择是否删除相关存档。",
-				dialog.x + 22, dialog.y + 62, 16, 0xFFFFFFFF,
-				std::max(1, dialog.w - 44), 14);
-			int lineY = dialog.y + 92;
-			const int choiceHintY = getResourceInstallPreviousPageButtonRect().y - 26;
-			const int lineCount = std::max(1, (choiceHintY - lineY - 4) / 24);
-			const int maximumVisibleEntries = static_cast<int>(pendingResourceRemoval.entries.size()) > lineCount
-				? lineCount - 1 : lineCount;
-			const int visibleCount = std::min(
-				static_cast<int>(pendingResourceRemoval.entries.size()),
-				maximumVisibleEntries);
-			for (int index = 0; index < visibleCount; index++)
-			{
-				const ResourceManager::ResourceRemovalEntry& entry =
-					pendingResourceRemoval.entries[index];
-				std::string line = u8"删除：" + entry.name;
-				if (entry.resourceOnly)
-				{
-					line += u8"（公共资源）";
-				}
-				if (!entry.version.empty())
-				{
-					line += u8"    版本：" + entry.version;
-				}
-				if (entry.saveExists)
-				{
-					line += u8"    存档：" + entry.saveNamespace;
-				}
-				drawTextLine(line,
-					dialog.x + 26, lineY, 15, 0xFFFFD39A,
-					std::max(1, dialog.w - 52), 13);
-				lineY += 24;
-			}
-			if (visibleCount <
-				static_cast<int>(pendingResourceRemoval.entries.size()))
-			{
-				drawTextLine(
-					u8"其余 " + std::to_string(
-						pendingResourceRemoval.entries.size() - visibleCount) +
-						u8" 个资源包也会删除",
-					dialog.x + 26, lineY, 14, 0xFFB9AA87,
-					std::max(1, dialog.w - 52), 13);
-			}
-			drawCenteredText(
-				u8"必须手动选择一项，程序不会替你决定是否保留存档。",
-				dialog.x + dialog.w / 2,
-				choiceHintY,
-				14, 0xFFBFE2B4, dialog.w - 40, 13);
-			return;
-		}
-		if (resourceInstallOperation ==
-			ResourceInstallOperation::ProgramDownload)
-		{
-			const bool compactDialog = dialog.h < 340;
-			const ResourceInstallConfirmationItem* item =
-				pendingResourceInstall.items.empty()
-					? nullptr : &pendingResourceInstall.items.front();
-			const OnlineUpdate::ProgramUpdateCheck update =
-				OnlineUpdate::checkProgramUpdate(
-					onlineApplicationCatalog,
-					JxqyBuildVersion::ProgramUpdateTarget,
-					JxqyBuildVersion::EngineVersion);
-			drawTextLine(
-				update.hasUpdate()
-					? std::string(u8"线上版本高于当前版本；确认后下载并更新主程序。")
-					: std::string(
-						u8"当前版本不低于线上版本，无需更新；仅在你主动确认时重装线上版本。"),
-				dialog.x + 22, dialog.y + 62, 15, 0xFFFFFFFF,
-				std::max(1, dialog.w - 44), 14);
-			int lineY = dialog.y + (compactDialog ? 84 : 96);
-			drawTextLine(
-				u8"当前：" + std::string(JxqyBuildVersion::EngineVersion) +
-					(compactDialog && item != nullptr ? u8" → 线上：" + valueOrUndeclared(item->version) : std::string()),
-				dialog.x + 26, lineY, 14, 0xFFD8C59A,
-				std::max(1, dialog.w - 52), 14);
-			lineY += 22;
-			if (item != nullptr)
-			{
-				if (!compactDialog)
-				{
-					drawTextLine(
-						u8"线上：" + valueOrUndeclared(item->version),
-						dialog.x + 26, lineY, 14, 0xFFFFD39A,
-						std::max(1, dialog.w - 52), 14);
-					lineY += 22;
-				}
-				drawTextLine(
-					u8"平台：" + programTargetDisplayName(
-						pendingResourceInstall.requestedGameId),
-					dialog.x + 26, lineY, 14, 0xFFB9AA87,
-					std::max(1, dialog.w - 52), 14);
-				lineY += 22;
-			}
-			drawTextLine(
-				std::string(compactDialog && pendingDownloadUsesMeteredNetwork ? u8"移动数据：" : u8"下载：") + formatByteCount(
-					pendingResourceInstall.totalDownloadBytes),
-				dialog.x + 26, lineY, 14, 0xFFB9AA87,
-				std::max(1, dialog.w - 52), 14);
-			lineY += 24;
-			if (pendingDownloadUsesMeteredNetwork && !compactDialog)
-			{
-				drawTextLine(
-					u8"当前为移动网络，本次下载会使用 " +
-						formatByteCount(
-							pendingResourceInstall.totalDownloadBytes) +
-						u8" 移动数据。",
-					dialog.x + 26, lineY, 14, 0xFFFFB080,
-					std::max(1, dialog.w - 52), 14);
-				lineY += 22;
-			}
-			if (!compactDialog)
-			{
-				drawTextLine(u8"主要更新：",
-					dialog.x + 26, lineY, 14, 0xFFFFD39A,
-					std::max(1, dialog.w - 52), 14);
-				lineY += 20;
-			}
-			const int footerY = getResourceInstallPrimaryButtonRect().y - 28;
-			drawWrappedDescription(
-				item == nullptr || item->releaseNotes.empty()
-					? std::string(u8"未提供当前平台的更新说明。")
-					: item->releaseNotes,
-				{ dialog.x + 38, lineY,
-					std::max(1, dialog.w - 64),
-					std::max(1, footerY - lineY - 8) },
-				14, 0xFFFFFFFF);
-			drawTextLine(
-				iosProgramUpdatePageAvailable()
-					? std::string(
-						u8"确认后打开系统浏览器下载页面；游戏不会自行下载或替换主程序。")
-					: androidProgramPackageInstallAvailable()
-					? std::string(
-						u8"下载完成后由 Android 系统确认是否允许安装；当前游戏仍可继续。")
-					: std::string(
-						u8"下载完成后仍由你决定是否安装；assets 和 save 不会改变。"),
-				dialog.x + 26, footerY, 13, 0xFFBFE2B4,
-				std::max(1, dialog.w - 52), 12);
-			return;
-		}
-		if (resourceInstallOperation ==
-			ResourceInstallOperation::ResourceImport)
-		{
-			const ResourceInstallConfirmationItem* item =
-				pendingResourceInstall.items.empty()
-					? nullptr : &pendingResourceInstall.items.front();
-			if (item == nullptr)
-			{
-				drawCenteredText(
-					u8"资源包信息不可用。",
-					dialog.x + dialog.w / 2,
-					dialog.y + 112,
-					18, 0xFFFFB0A0, dialog.w - 48, 14);
-				return;
-			}
-			drawTextLine(
-				item->replacing
-					? std::string(
-						u8"已存在相同 Game.Id；确认后才会原子替换，失败会恢复原资源。")
-					: std::string(
-						u8"确认后安装到应用专属目录；失败不会改变现有资源。"),
-				dialog.x + 22, dialog.y + 62, 16,
-				item->replacing ? 0xFFFFD39A : 0xFFBFE2B4,
-				std::max(1, dialog.w - 44), 14);
-			int lineY = dialog.y + 98;
-			drawTextLine(
-				(resourcePackageImportKind ==
-						ResourcePackageImportKind::Incremental
-					? std::string(u8"增量：")
-					: item->replacing ? std::string(u8"替换：")
-						: std::string(u8"新增：")) +
-					item->title + u8"    版本：" +
-					valueOrUndeclared(item->version),
-				dialog.x + 26, lineY, 16, 0xFFFFE7B0,
-				std::max(1, dialog.w - 52), 14);
-			lineY += 24;
-			drawTextLine(
-				u8"Game.Id：" + pendingResourceInstall.requestedGameId,
-				dialog.x + 38, lineY, 14, 0xFFB9AA87,
-				std::max(1, dialog.w - 64), 13);
-			lineY += 22;
-			drawTextLine(
-				u8"目录：assets/" + item->targetDirectoryName + "/",
-				dialog.x + 38, lineY, 14, 0xFFB9AA87,
-				std::max(1, dialog.w - 64), 13);
-			lineY += 22;
-			drawTextLine(
-				u8"压缩包：" + formatByteCount(
-					pendingResourceInstall.totalDownloadBytes),
-				dialog.x + 38, lineY, 14, 0xFFB9AA87,
-				std::max(1, dialog.w - 64), 13);
-			lineY += 28;
-			drawWrappedDescription(
-				item->releaseNotes,
-				{ dialog.x + 38, lineY,
-					std::max(1, dialog.w - 64),
-					std::max(1,
-						getResourceInstallPrimaryButtonRect().y - lineY - 12) },
-				14, 0xFFFFFFFF);
-			return;
-		}
-		std::string actionDescription;
-		if (!pendingResourceInstall.requestedResourceInstalled)
-		{
-			actionDescription = u8"将下载此游戏及缺失依赖";
-		}
-		else if (pendingResourceInstall.requestedDownloadMode ==
-			OnlineUpdate::RequestedResourceDownloadMode::ForceFullPackage)
-		{
-			actionDescription = u8"将重新下载此游戏的当前线上版本";
-		}
-		else if (pendingResourceInstall.requestedVersionMatches)
-		{
-			actionDescription = u8"将补齐此游戏及依赖所需的线上制品";
-		}
-		else
-		{
-			actionDescription = u8"将更新此游戏及版本不足的依赖";
-		}
-		if (pendingResourceInstall.includesCommon)
-		{
-			actionDescription += u8"，并自动更新运行所需文件";
-		}
-		const std::string summary = actionDescription + u8"；共 " +
-			std::to_string(pendingResourceInstall.items.size()) +
-			u8" 项、" +
-			formatByteCount(pendingResourceInstall.totalDownloadBytes) +
-			u8"。下载完成后立即启用并刷新资源列表。";
-		drawTextLine(summary,
-			dialog.x + 22, dialog.y + 62, 16, 0xFFFFFFFF,
-			std::max(1, dialog.w - 44), 14);
-
-		const int pageCount = std::max(1,
-			(static_cast<int>(pendingResourceInstall.items.size()) +
-				ResourceInstallItemsPerPage - 1) /
-				ResourceInstallItemsPerPage);
-		const int firstItem = resourceInstallConfirmationPage *
-			ResourceInstallItemsPerPage;
-		const int endItem = std::min(
-			static_cast<int>(pendingResourceInstall.items.size()),
-			firstItem + ResourceInstallItemsPerPage);
-		int lineY = dialog.y + 90;
-		if (pendingDownloadUsesMeteredNetwork)
-		{
-			drawTextLine(
-				u8"当前为移动网络，确认后将使用 " +
-					formatByteCount(
-						pendingResourceInstall.totalDownloadBytes) +
-					u8" 移动数据。",
-				dialog.x + 26, lineY, 14, 0xFFFFB080,
-				std::max(1, dialog.w - 52), 14);
-			lineY += 22;
-		}
-		for (int itemIndex = firstItem; itemIndex < endItem; itemIndex++)
-		{
-			const ResourceInstallConfirmationItem& item =
-				pendingResourceInstall.items[itemIndex];
-			std::string operationPrefix;
-			if (item.artifactKind == OnlineUpdate::ResourceDownloadPlan::
-				ArtifactKind::Incremental)
-			{
-				operationPrefix = u8"增量：";
-			}
-			else if (item.artifactKind == OnlineUpdate::ResourceDownloadPlan::
-				ArtifactKind::FullAndIncremental)
-			{
-				operationPrefix = u8"完整+增量：";
-			}
-			else
-			{
-				operationPrefix = item.replacing ? u8"替换：" : u8"新增：";
-			}
-			const std::string firstLine = operationPrefix +
-				item.title + u8"    版本：" + valueOrUndeclared(item.version);
-			drawTextLine(firstLine,
-				dialog.x + 26, lineY, 15,
-				item.replacing ? 0xFFFFD39A : 0xFFBFE2B4,
-				std::max(1, dialog.w - 52), 14);
-			lineY += 20;
-			drawTextLine(
-				u8"目录：assets/" + item.targetDirectoryName + "/",
-				dialog.x + 38, lineY, 14, 0xFFB9AA87,
-				std::max(1, dialog.w - 64), 14);
-			lineY += 24;
-			drawTextLine(u8"本项主要更新：",
-				dialog.x + 38, lineY, 14, 0xFFFFD39A,
-				std::max(1, dialog.w - 64), 14);
-			lineY += 20;
-			const int notesBottom = pageCount > 1
-				? getResourceInstallPreviousPageButtonRect().y - 30
-				: getResourceInstallPrimaryButtonRect().y - 16;
-			drawWrappedDescription(
-				item.releaseNotes.empty()
-					? std::string(u8"未提供本项更新说明。")
-					: item.releaseNotes,
-				{ dialog.x + 38, lineY,
-					std::max(1, dialog.w - 64),
-					std::max(1, notesBottom - lineY) },
-				14, 0xFFFFFFFF);
-		}
-		if (pageCount > 1)
-		{
-			drawCenteredText(
-				u8"第 " + std::to_string(resourceInstallConfirmationPage + 1) +
-				u8" / " + std::to_string(pageCount) + u8" 页",
-				dialog.x + dialog.w / 2,
-				getResourceInstallPreviousPageButtonRect().y - 18,
-				14, 0xFFB9AA87, dialog.w - 40, 14);
-		}
-		return;
-	}
-
-	if (resourceInstallDialogState == ResourceInstallDialogState::ChoosingSaveExport ||
-		resourceInstallDialogState == ResourceInstallDialogState::ConfirmingSaveImport)
-	{
-		const bool exporting = resourceInstallDialogState == ResourceInstallDialogState::ChoosingSaveExport;
-		drawCenteredText(saveTransferGame.name, dialog.x + dialog.w / 2,
-			dialog.y + 60, 18, 0xFFFFE7B0, dialog.w - 56, 14);
-		const auto drawLine = [&](const std::string& text, int row, unsigned int color = 0xFFFFFFFF)
-		{
-			drawTextLine(text, dialog.x + 28, dialog.y + 84 + row * 22,
-				15, color, dialog.w - 56, 13);
-		};
-		if (exporting)
-		{
-			drawLine(saveExportSlots.empty() ? u8"未找到可导出的存档档位。"
-				: SavePackage::slotLabel(saveExportSlots[selectedTransferSlot]), 0);
-			if (!saveExportSlots.empty()) drawLine(u8"包含档位文件及对应截图。", 1);
-		}
-		else if (pendingSavePackage)
-		{
-			const auto& slots = pendingSavePackage->slots();
-			std::string source = u8"来源：";
-			for (std::size_t index = 0; index < slots.size(); ++index)
-			{
-				if (index != 0) source += u8"、";
-				source += slots[index].index == SavePackage::AutomaticSlot ? u8"自动" : std::to_string(slots[index].index);
-			}
-			drawLine(source, 0);
-			const bool sameVersions = std::all_of(slots.begin(), slots.end(), [&](const SavePackage::Slot& slot)
-			{
-				return slot.engineVersion == slots.front().engineVersion && slot.resourceVersion == slots.front().resourceVersion;
-			});
-			drawLine(sameVersions ? u8"引擎 " + slots.front().engineVersion + u8" / 资源 " + slots.front().resourceVersion
-				: std::string(u8"各档位保存版本不同，均可兼容。"), 1);
-			drawLine(u8"目标：" + (selectedTransferSlot == SavePackage::AllSlots
-				? std::string(u8"按原档位编号导入") : SavePackage::slotLabel(selectedTransferSlot)), 2);
-			drawLine(saveImportWillOverwrite ? u8"目标已有存档，确认后覆盖。" : u8"目标为空，可直接导入。",
-				3, saveImportWillOverwrite ? 0xFFFFB0A0 : 0xFFD8C59A);
-		}
-		return;
-	}
-	if (resourceInstallDialogState == ResourceInstallDialogState::SelectingSaveFile ||
-		resourceInstallDialogState == ResourceInstallDialogState::TransferringSaves)
-	{
-		drawWrappedDescription(resourceInstallDialogMessage,
-			{ dialog.x + 28, dialog.y + 80, dialog.w - 56, dialog.h - 110 }, 18, 0xFFFFFFFF);
-		return;
-	}
-	if (resourceInstallDialogState == ResourceInstallDialogState::BrowsingSaves)
-	{
-		if (saveNamespaceEntries.empty())
-		{
-			drawCenteredText(
-				saveImportButton->visible ? u8"暂无游戏存档，可从其他设备导入。" : u8"暂无游戏存档。",
-				dialog.x + dialog.w / 2,
-				dialog.y + 112,
-				18, 0xFFFFFFFF, dialog.w - 48, 14);
-			return;
-		}
-		const ResourceManager::SaveNamespaceInfo& info =
-			saveNamespaceEntries[selectedSaveNamespaceIndex];
-		const std::string displayName = info.resourceName.empty()
-			? std::string(u8"已删除或未识别的游戏") : info.resourceName;
-		drawCenteredText(displayName,
-			dialog.x + dialog.w / 2, dialog.y + 60,
-			20, 0xFFFFE7B0, dialog.w - 48, 14);
-		drawCenteredText(
-			u8"存档目录：" + info.saveNamespace,
-			dialog.x + dialog.w / 2, dialog.y + 86,
-			14, 0xFFD8C59A, dialog.w - 48, 14);
-		drawCenteredText(
-			std::to_string(selectedSaveNamespaceIndex + 1) + "/" + std::to_string(saveNamespaceEntries.size()) +
-				u8"  ·  存档槽：" + std::to_string(info.saveSlotCount) +
-				u8"    占用：" +
-				(info.bytes == std::numeric_limits<std::uint64_t>::max()
-					? std::string(u8"大小未知")
-					: formatByteCount(info.bytes)),
-			dialog.x + dialog.w / 2, dialog.y + 108,
-			14, 0xFFB9AA87, dialog.w - 48, 14);
-		return;
-	}
-
-	if (resourceInstallDialogState ==
-		ResourceInstallDialogState::ConfirmingSaveRemoval)
-	{
-		if (selectedSaveNamespaceIndex >= 0 &&
-			selectedSaveNamespaceIndex <
-				static_cast<int>(saveNamespaceEntries.size()))
-		{
-			const ResourceManager::SaveNamespaceInfo& info =
-				saveNamespaceEntries[selectedSaveNamespaceIndex];
-			drawWrappedDescription(
-				u8"将永久删除“" + (info.resourceName.empty() ? info.saveNamespace : info.resourceName) +
-					u8"”的全部手动、自动存档及运行记录。\n资源文件和其他游戏存档保留。",
-				{ dialog.x + 32, dialog.y + 88,
-					std::max(1, dialog.w - 64), 120 },
-				18, 0xFFFFB0A0);
-		}
-		return;
-	}
-
-	if (resourceInstallDialogState == ResourceInstallDialogState::Downloading ||
-		resourceInstallDialogState == ResourceInstallDialogState::Cancelling)
-	{
-		std::uint64_t completedBytes = 0;
-		std::uint64_t totalBytes = pendingResourceInstall.totalDownloadBytes;
-		std::size_t packageIndex = 0;
-		std::size_t packageCount = pendingResourceInstall.items.size();
-		ResourceInstallProgressStage progressStage =
-			ResourceInstallProgressStage::Downloading;
-		if (resourceInstallWorkerResult != nullptr)
-		{
-			completedBytes = resourceInstallWorkerResult->completedBytes.load(
-				std::memory_order_acquire);
-			totalBytes = resourceInstallWorkerResult->totalBytes;
-			packageIndex = resourceInstallWorkerResult->packageIndex.load(
-				std::memory_order_acquire);
-			packageCount = resourceInstallWorkerResult->packageCount;
-			progressStage = resourceInstallWorkerResult->progressStage.load(
-				std::memory_order_acquire);
-		}
-		completedBytes = std::min(completedBytes, totalBytes);
-		std::string progressMessage = resourceInstallDialogMessage;
-		if (resourceInstallDialogState ==
-				ResourceInstallDialogState::Downloading)
-		{
-			if (progressStage ==
-				ResourceInstallProgressStage::ValidatingAndExtracting)
-			{
-				progressMessage = resourceInstallOperation ==
-						ResourceInstallOperation::ProgramDownload
-					? std::string(u8"下载完成，正在校验并解压主程序…")
-					: resourceInstallOperation ==
-							ResourceInstallOperation::ResourceImport
-						? std::string(u8"正在校验并解压所选资源包…")
-						: std::string(u8"下载完成，正在校验并解压当前资源…");
-			}
-			else if (progressStage == ResourceInstallProgressStage::Staging)
-			{
-				progressMessage = resourceInstallOperation ==
-						ResourceInstallOperation::ResourceImport
-					? std::string(u8"正在复制基包、应用增量并准备原子替换…")
-					: std::string(u8"解压完成，正在启用并刷新资源列表…");
-			}
-		}
-		drawCenteredText(progressMessage,
-			dialog.x + dialog.w / 2, dialog.y + 88,
-			18, 0xFFFFFFFF, dialog.w - 48, 14);
-		const std::string progressText =
-			formatByteCount(completedBytes) + " / " + formatByteCount(totalBytes) +
-			(resourceInstallOperation ==
-					ResourceInstallOperation::ProgramDownload
-				? std::string(u8"    程序包 ") : std::string(u8"    资源 ")) +
-			std::to_string(std::min(packageIndex + 1, packageCount)) +
-			" / " + std::to_string(packageCount);
-		drawCenteredText(progressText,
-			dialog.x + dialog.w / 2, dialog.y + 126,
-			16, 0xFFD8C59A, dialog.w - 48, 14);
-		const Rect bar =
-		{
-			dialog.x + 32,
-			dialog.y + 164,
-			std::max(1, dialog.w - 64),
-			18
-		};
-		engine->fillRect(bar.x, bar.y, bar.w, bar.h, 66, 52, 40, 255);
-		const int filledWidth = totalBytes == 0 ? 0 : static_cast<int>(
-			static_cast<long double>(completedBytes) * bar.w / totalBytes);
-		if (filledWidth > 0)
-		{
-			engine->fillRect(bar.x, bar.y,
-				std::min(bar.w, filledWidth), bar.h,
-				210, 170, 88, 255);
-		}
-		return;
-	}
-
-	const Rect messageArea =
-	{
-		dialog.x + 32,
-		dialog.y + 84,
-		std::max(1, dialog.w - 64),
-		std::max(1,
-			getResourceInstallPrimaryButtonRect().y - dialog.y - 104)
-	};
-	drawWrappedDescription(
-		resourceInstallDialogMessage,
-		messageArea,
-		17,
-		resourceInstallDialogState == ResourceInstallDialogState::Failed
-			? 0xFFFFB0A0 : 0xFFFFFFFF);
 }
 
 int ResourceSelectScene::layoutDetailTitle(int width)
@@ -10358,7 +9109,7 @@ void ResourceSelectScene::drawWrappedDescription(
 }
 
 const ResourceSelectScene::CachedTextImage* ResourceSelectScene::getCachedTextImage(
-	const std::string& text, int fontSize, unsigned int color, int maxWidth, int minimumFontSize)
+	const std::string& text, int fontSize, unsigned int color, int maxWidth, int minimumFontSize, SingleTextCache* single)
 {
 	if (text.empty())
 	{
@@ -10373,10 +9124,13 @@ const ResourceSelectScene::CachedTextImage* ResourceSelectScene::getCachedTextIm
 	const std::string cacheKey = text + "\n" + std::to_string(fontSize) + "\n" +
 		std::to_string(color) + "\n" + std::to_string(maxWidth) + "\n" +
 		std::to_string(minimumFontSize);
-	const auto cacheIterator = textCache.find(cacheKey);
-	if (cacheIterator != textCache.end())
+	if (single)
 	{
-		return cacheIterator->second.image != nullptr ? &cacheIterator->second : nullptr;
+		if (single->key == cacheKey) return &single->value;
+	}
+	else if (const auto entry = textCache.find(cacheKey); entry != textCache.end())
+	{
+		return &entry->second;
 	}
 
 	while (true)
@@ -10450,15 +9204,20 @@ const ResourceSelectScene::CachedTextImage* ResourceSelectScene::getCachedTextIm
 	cached.image = image;
 	cached.width = textWidth;
 	cached.height = textHeight;
+	if (single)
+	{
+		*single = { cacheKey, cached };
+		return &single->value;
+	}
 	const auto inserted = textCache.emplace(cacheKey, cached);
 	return &inserted.first->second;
 }
 
 void ResourceSelectScene::drawCenteredText(const std::string& text, int centerX, int y,
-	int fontSize, unsigned int color, int maxWidth, int minimumFontSize)
+	int fontSize, unsigned int color, int maxWidth, int minimumFontSize, SingleTextCache* single)
 {
 	const CachedTextImage* cached = getCachedTextImage(
-		text, fontSize, color, maxWidth, minimumFontSize);
+		text, fontSize, color, maxWidth, minimumFontSize, single);
 	if (cached != nullptr)
 	{
 		engine->drawImage(cached->image, centerX - cached->width / 2, y);
@@ -10596,7 +9355,7 @@ void ResourceSelectScene::onChildCallBack(PElement child)
 	}
 	if (child == resourceInstallBackButton)
 	{
-		dismissResourceInstallDialog();
+		activateResourceDialogBack();
 		return;
 	}
 	if (child == resourceInstallPreviousPageButton)
@@ -10913,6 +9672,7 @@ void ResourceSelectScene::onWindowResize(int width, int height)
 	rect.w = width;
 	rect.h = height;
 	textCache.clear();
+	installProgressCache = {};
 	selectedDetails.titleWidth = 0;
 	selectedDetails.descriptionWidth = 0;
 	inlineDescriptionArea = {};

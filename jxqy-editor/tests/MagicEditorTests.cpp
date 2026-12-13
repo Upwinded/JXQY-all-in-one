@@ -112,10 +112,25 @@ bool testLinkedMagicEditing()
     auto* name = window.findChild<QLineEdit*>("magicNameEdit");
     name->setText("Pending name");
     QMetaObject::invokeMethod(name, "editingFinished", Qt::DirectConnection);
+    auto* table = window.findChild<QTableWidget*>("magicLevelTable");
+    auto* previewLevel = window.findChild<QSpinBox*>("magicPreviewLevelSpin");
+    auto* speed = window.findChild<QSpinBox*>("magicSpeedSpin");
+    if (!check(table && previewLevel && speed, "numeric editors are available")) return false;
+    table->item(1, 1)->setText("41");
+    speed->setValue(55);
+    previewLevel->setValue(2);
+    previewLevel->setValue(1);
     ok = check(probability->text() == "101" && name->text() == "Pending name" && window.hasUnsavedChanges(),
         "editing another field cannot refresh away an invalid linked input") && ok;
+    ok = check(speed->value() == 55 && table->item(1, 1)->text() == "41",
+        "changing levels keeps the pending effect and speed while other input is invalid") && ok;
     probability->setText("20");
     QMetaObject::invokeMethod(probability, "editingFinished", Qt::DirectConnection);
+    MagicDocument corrected;
+    ok = check(corrected.load(window.desktopRunDocumentSnapshot().bytes) &&
+        corrected.effectiveInteger(MagicIntegerField::Effect, 2) == 41 &&
+        corrected.effectiveInteger(MagicIntegerField::Speed, 1) == 55,
+        "correcting the linked input includes both numeric edits in the document") && ok;
     window.findChild<QUndoStack*>()->undo();
     ok = check(name->text() == "Linked" && !window.hasUnsavedChanges(),
         "fixing validation commits pending fields together and one undo restores them") && ok;

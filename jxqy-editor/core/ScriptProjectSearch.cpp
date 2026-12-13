@@ -1,5 +1,7 @@
 #include "ScriptProjectSearch.h"
 
+#include "ContentAuthoring.h"
+#include "MenuPageContext.h"
 #include "DurableFileTransaction.h"
 #include "EditorAssetPath.h"
 #include "LuaScriptSyntaxValidator.h"
@@ -30,14 +32,6 @@ struct MatchRange
 QString translated(const char* source)
 {
     return QCoreApplication::translate("ScriptProjectSearch", source);
-}
-
-QString normalizedRelativePath(const QString& rootPath,
-                               const QString& filePath)
-{
-    QString relativePath = QDir(rootPath).relativeFilePath(filePath);
-    relativePath.replace('\\', '/');
-    return relativePath;
 }
 
 bool hasScriptTextExtension(const QFileInfo& fileInfo)
@@ -208,7 +202,7 @@ ScriptProjectSearchReport ScriptProjectSearch::scan(
     if (!QFileInfo(report.rootPath).isDir())
     {
         report.validationError = translated(QT_TRANSLATE_NOOP(
-            "ScriptProjectSearch", "活动内容根不可用"));
+            "ScriptProjectSearch", "当前游戏目录不可用"));
         report.elapsedMilliseconds = timer.elapsed();
         return report;
     }
@@ -244,43 +238,52 @@ ScriptProjectSearchReport ScriptProjectSearch::scan(
         }
     }
 
-    const QString scriptRoot = QDir(report.rootPath).filePath(
-        QStringLiteral("script"));
-    if (!QFileInfo(scriptRoot).isDir())
+    QList<ContentFileEntry> files;
+    if (options.includeDependencies)
     {
-        report.validationError = translated(QT_TRANSLATE_NOOP(
-            "ScriptProjectSearch", "活动内容根没有 script 目录"));
-        report.elapsedMilliseconds = timer.elapsed();
-        return report;
-    }
-
-    QStringList files;
-    QDirIterator iterator(
-        scriptRoot,
-        QDir::Files,
-        QDirIterator::Subdirectories |
-            QDirIterator::FollowSymlinks);
-    while (iterator.hasNext())
-    {
-        if (cancelCallback && cancelCallback())
+        // Resolve precedence before matching text. Even a non-matching local
+        // script hides the same relative path in a dependency.
+        const auto context = MenuPageContext::resolve(report.rootPath);
+        files = ContentAuthoring::files(context, {"script"}, {"*.txt", "*.lua"},
+            &report.validationError, cancelCallback);
+        if (cancelCallback && cancelCallback()) report.cancelled = true;
+        if (report.cancelled || !report.validationError.isEmpty())
         {
-            report.cancelled = true;
             report.elapsedMilliseconds = timer.elapsed();
             return report;
         }
-        const QString filePath = iterator.next();
-        if (hasScriptTextExtension(iterator.fileInfo()))
-            files.append(filePath);
     }
-    std::sort(files.begin(), files.end(),
-        [](const QString& left, const QString& right)
+    else
+    {
+        const QDir root(report.rootPath);
+        const QString scriptRoot = root.filePath(QStringLiteral("script"));
+        if (!QFileInfo(scriptRoot).isDir())
         {
-            const int insensitive = QString::compare(
-                left, right, Qt::CaseInsensitive);
-            return insensitive == 0
-                ? QString::compare(left, right, Qt::CaseSensitive) < 0
-                : insensitive < 0;
+            report.validationError = translated(QT_TRANSLATE_NOOP(
+                "ScriptProjectSearch", "当前目录没有 script 文件夹，可勾选“包含依赖资源”再搜索。"));
+            report.elapsedMilliseconds = timer.elapsed();
+            return report;
+        }
+        QDirIterator iterator(scriptRoot, QDir::Files,
+            QDirIterator::Subdirectories | QDirIterator::FollowSymlinks);
+        while (iterator.hasNext())
+        {
+            if (cancelCallback && cancelCallback())
+            {
+                report.cancelled = true;
+                report.elapsedMilliseconds = timer.elapsed();
+                return report;
+            }
+            const QString path = iterator.next();
+            if (hasScriptTextExtension(iterator.fileInfo()))
+                files.append({root.relativeFilePath(path), path, report.rootPath});
+        }
+        std::sort(files.begin(), files.end(), [](const auto& left, const auto& right)
+        {
+            const int order = left.resourcePath.compare(right.resourcePath, Qt::CaseInsensitive);
+            return order == 0 ? left.resourcePath < right.resourcePath : order < 0;
         });
+    }
     report.totalFiles = files.size();
 
     for (int fileIndex = 0; fileIndex < files.size(); ++fileIndex)
@@ -291,9 +294,9 @@ ScriptProjectSearchReport ScriptProjectSearch::scan(
             break;
         }
 
-        const QString filePath = files[fileIndex];
-        const QString relativePath = normalizedRelativePath(
-            report.rootPath, filePath);
+        const auto& entry = files[fileIndex];
+        const QString& filePath = entry.sourcePath;
+        const QString& relativePath = entry.resourcePath;
         if (progressCallback &&
             (fileIndex == 0 || fileIndex + 1 == files.size() ||
              fileIndex % 64 == 0))
@@ -315,7 +318,7 @@ ScriptProjectSearchReport ScriptProjectSearch::scan(
         const std::string rawContent(
             payload.constData(), static_cast<size_t>(payload.size()));
         if (!LuaScriptSyntaxValidator::shouldValidateScriptFile(
-                report.rootPath, filePath, rawContent))
+                entry.rootPath, filePath, rawContent))
         {
             report.skippedFiles++;
             continue;
@@ -363,9 +366,11 @@ ScriptProjectSearchReport ScriptProjectSearch::scan(
         fileResult.filePath =
             EditorAssetPath::normalizedAbsolutePath(filePath);
         fileResult.relativePath = relativePath;
+        fileResult.inherited = EditorAssetPath::logicalComparisonKey(entry.rootPath) !=
+            EditorAssetPath::logicalComparisonKey(report.rootPath);
         fileResult.beforeText = beforeText;
-        fileResult.afterText = replacedText(
-            beforeText, matches, options.replacement);
+        fileResult.afterText = fileResult.inherited ? beforeText :
+            replacedText(beforeText, matches, options.replacement);
         fileResult.originalSha256 = sha256(payload);
         fileResult.replacementBytes = encodedReplacement(
             fileResult.afterText, hadBom);
@@ -393,7 +398,7 @@ ScriptProjectReplaceResult ScriptProjectSearch::publish(
             EditorAssetPath::comparisonKey(report.rootPath))
     {
         result.errorMessage = translated(QT_TRANSLATE_NOOP(
-            "ScriptProjectSearch", "活动内容根已变化，请重新搜索"));
+            "ScriptProjectSearch", "当前游戏目录已变化，请重新搜索"));
         return result;
     }
     if (selectedFilePaths.isEmpty())
@@ -427,11 +432,11 @@ ScriptProjectReplaceResult ScriptProjectSearch::publish(
         }
         selectedKeys.insert(key);
         const ScriptProjectSearchFileResult* file = filesByKey.value(key);
-        if (!file || !file->hasChanges() ||
+        if (!file || file->inherited || !file->hasChanges() ||
             !EditorAssetPath::isInside(rootPath, file->filePath))
         {
             result.errorMessage = translated(QT_TRANSLATE_NOOP(
-                "ScriptProjectSearch", "选择包含不可发布的文件：%1"))
+                "ScriptProjectSearch", "所选文件不能替换：%1"))
                 .arg(selectedPath);
             return result;
         }
@@ -439,7 +444,7 @@ ScriptProjectReplaceResult ScriptProjectSearch::publish(
         {
             result.errorMessage = translated(QT_TRANSLATE_NOOP(
                 "ScriptProjectSearch",
-                "文件已在编辑器中打开，请关闭后重新搜索：%1"))
+                "文件有未保存的修改，请保存后重新搜索：%1"))
                 .arg(file->relativePath);
             return result;
         }
@@ -454,7 +459,7 @@ ScriptProjectReplaceResult ScriptProjectSearch::publish(
         if (!readBytes(file->filePath, currentBytes))
         {
             result.errorMessage = translated(QT_TRANSLATE_NOOP(
-                "ScriptProjectSearch", "发布前无法读取文件：%1"))
+                "ScriptProjectSearch", "替换前无法读取文件：%1"))
                 .arg(file->relativePath);
             return result;
         }
@@ -482,7 +487,7 @@ ScriptProjectReplaceResult ScriptProjectSearch::publish(
                 transactionMessage))
         {
             result.errorMessage = translated(QT_TRANSLATE_NOOP(
-                "ScriptProjectSearch", "无法准备脚本替换事务：%1"))
+                "ScriptProjectSearch", "无法准备替换脚本：%1"))
                 .arg(transactionMessage);
             return result;
         }
@@ -490,7 +495,7 @@ ScriptProjectReplaceResult ScriptProjectSearch::publish(
     if (!transaction.commit(transactionMessage))
     {
         result.errorMessage = translated(QT_TRANSLATE_NOOP(
-            "ScriptProjectSearch", "脚本替换事务失败：%1"))
+            "ScriptProjectSearch", "脚本替换失败：%1"))
             .arg(transactionMessage);
         return result;
     }

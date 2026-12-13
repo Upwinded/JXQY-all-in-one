@@ -1,4 +1,5 @@
 #include "SpatialRuntimeFixture.h"
+#include "../Game/Config/Config.h"
 #include "../Game/Data/CollisionDetector.h"
 #include <array>
 #include <cstdlib>

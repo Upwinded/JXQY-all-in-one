@@ -7,7 +7,6 @@
 
 class QComboBox;
 class QEvent;
-class QFormLayout;
 class QLabel;
 class QPlainTextEdit;
 class QPushButton;
@@ -27,7 +26,9 @@ public:
 
     void setProjectRuntimeConfiguration(
         const ProjectRuntimeConfiguration& configuration,
-        bool projectAvailable);
+        bool projectAvailable,
+        const QString& gameRoot = {});
+    void setRunButtonsVisible(bool visible);
     void setActiveResourcePackId(
         const QString& resourcePackId);
     void setDesktopExecutable(
@@ -37,6 +38,9 @@ public:
     void setAuthoringOperationInProgress(bool inProgress);
     void setSessionCleanupInProgress(bool inProgress);
     QString selectedSceneId() const;
+    QString selectedSceneName() const;
+    bool selectedSceneIsDefault() const;
+    QList<QPair<QString, QString>> sceneChoices() const;
 
     void setCoordinatorState(
         DesktopRunSessionCoordinatorState state);
@@ -53,6 +57,7 @@ public:
     DesktopRunDiagnosticsModel* diagnosticsModel() const;
 
 signals:
+    void selectedSceneChanged();
     void playtestRequested();
     void stopRequested();
     void desktopExecutableSelectionRequested();
@@ -80,7 +85,14 @@ private:
         const QString& text);
     void flushPendingOutput();
 
-    QFormLayout* detailsFormLayout = nullptr;
+    QLabel* sceneCaptionLabel = nullptr;
+    QLabel* executableCaptionLabel = nullptr;
+    QLabel* activePackCaptionLabel = nullptr;
+    QLabel* sessionTargetCaptionLabel = nullptr;
+    QLabel* sessionPackCaptionLabel = nullptr;
+    QLabel* sessionCaptionLabel = nullptr;
+    QLabel* overlayCaptionLabel = nullptr;
+    QLabel* progressCaptionLabel = nullptr;
     QToolButton* detailsToggleButton = nullptr;
     QWidget* detailsWidget = nullptr;
     QLabel* targetCaptionLabel = nullptr;
@@ -108,7 +120,8 @@ private:
     DesktopRunDiagnosticsModel* diagnostics = nullptr;
     QTimer* diagnosticsRefreshTimer = nullptr;
 
-    ProjectRuntimeConfiguration currentConfiguration;
+    QString currentGameRoot;
+    QString defaultSceneId;
     bool currentProjectAvailable = false;
     bool currentExecutableValid = false;
     bool currentAuthoringOperationInProgress = false;

@@ -12,6 +12,8 @@
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
 
+#include <algorithm>
+
 namespace
 {
 constexpr int StatusRole = Qt::UserRole;
@@ -38,10 +40,11 @@ AssetReferenceDialog::AssetReferenceDialog(
     m_searchEdit->setClearButtonEnabled(true);
     layout->addWidget(m_searchEdit);
 
-    m_missingOnlyCheckBox = new QCheckBox(this);
-    m_missingOnlyCheckBox->setObjectName(
-        QStringLiteral("assetReferenceMissingOnlyCheckBox"));
-    layout->addWidget(m_missingOnlyCheckBox);
+    m_issuesOnlyCheckBox = new QCheckBox(this);
+    m_issuesOnlyCheckBox->setObjectName(
+        QStringLiteral("assetReferenceIssuesOnlyCheckBox"));
+    m_issuesOnlyCheckBox->setChecked(true);
+    layout->addWidget(m_issuesOnlyCheckBox);
 
     m_table = new QTableWidget(this);
     m_table->setObjectName(QStringLiteral("assetReferenceTable"));
@@ -66,7 +69,7 @@ AssetReferenceDialog::AssetReferenceDialog(
 
     connect(m_searchEdit, &QLineEdit::textChanged,
         this, &AssetReferenceDialog::applyFilter);
-    connect(m_missingOnlyCheckBox, &QCheckBox::toggled,
+    connect(m_issuesOnlyCheckBox, &QCheckBox::toggled,
         this, &AssetReferenceDialog::applyFilter);
     connect(m_table, &QTableWidget::cellDoubleClicked, this,
         [this](int row, int)
@@ -83,6 +86,7 @@ AssetReferenceDialog::AssetReferenceDialog(
 
     populate(report);
     retranslateUi();
+    applyFilter();
     resize(1180, 720);
 }
 
@@ -154,12 +158,13 @@ void AssetReferenceDialog::populate(const AssetReferenceScanReport& report)
 void AssetReferenceDialog::applyFilter()
 {
     const QString query = m_searchEdit->text().trimmed();
-    const bool missingOnly = m_missingOnlyCheckBox->isChecked();
+    const bool issuesOnly = m_issuesOnlyCheckBox->isChecked();
     for (int row = 0; row < m_table->rowCount(); ++row)
     {
         const int status = m_table->item(row, 0)->data(StatusRole).toInt();
-        bool visible = !missingOnly ||
-            status == static_cast<int>(AssetReferenceStatus::Missing);
+        bool visible = !issuesOnly || status == IssueStatusValue ||
+            status == static_cast<int>(AssetReferenceStatus::Missing) ||
+            status == static_cast<int>(AssetReferenceStatus::Invalid);
         if (visible && !query.isEmpty())
         {
             visible = false;
@@ -179,24 +184,23 @@ void AssetReferenceDialog::applyFilter()
 
 void AssetReferenceDialog::retranslateUi()
 {
-    setWindowTitle(tr("资源引用搜索"));
+    setWindowTitle(tr("错误资源引用检查"));
+    const auto invalidReferences = std::count_if(
+        m_report.occurrences.cbegin(), m_report.occurrences.cend(),
+        [](const AssetReferenceOccurrence& occurrence)
+        {
+            return occurrence.status == AssetReferenceStatus::Invalid;
+        });
     m_summaryLabel->setText(tr(
-        "已扫描 %1/%2 个文件（INI %3，Lua %4），静态引用 %5，"
-        "缺失 %6，Lua 字面量候选 %7，动态拼接 %8，问题 %9；耗时 %10 ms。"
-        "缺失只表示本工具固定字段在当前内容根顺序中没有命中，不代表项目完整性或可启动性。")
+        "已检查 %1 个文件。缺失引用 %2，路径无效 %3，其他问题 %4。\n"
+        "检查范围为当前游戏中可识别的资源字段。Lua 字符串作为候选显示。")
         .arg(m_report.scannedFiles)
-        .arg(m_report.totalFiles)
-        .arg(m_report.iniFiles)
-        .arg(m_report.scriptFiles)
-        .arg(m_report.staticReferences)
         .arg(m_report.missingReferences)
-        .arg(m_report.luaCandidates)
-        .arg(m_report.dynamicExpressions)
-        .arg(m_report.issues.size())
-        .arg(m_report.elapsedMilliseconds));
+        .arg(invalidReferences)
+        .arg(m_report.issues.size()));
     m_searchEdit->setPlaceholderText(
         tr("筛选来源、字段、引用或解析路径"));
-    m_missingOnlyCheckBox->setText(tr("只显示缺失的静态引用"));
+    m_issuesOnlyCheckBox->setText(tr("只显示问题"));
     m_table->setHorizontalHeaderLabels(
         {tr("状态"), tr("来源文件"), tr("行"), tr("段/字段"),
          tr("引用"), tr("解析路径")});
@@ -223,7 +227,7 @@ QString AssetReferenceDialog::statusText(AssetReferenceStatus status) const
     case AssetReferenceStatus::Dynamic:
         return tr("动态拼接");
     case AssetReferenceStatus::Invalid:
-        return tr("非法引用");
+        return tr("路径无效");
     }
     return QString();
 }

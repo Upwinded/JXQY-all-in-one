@@ -7,6 +7,9 @@
 #include <QList>
 #include <QString>
 #include <QStringList>
+#include <functional>
+
+struct MenuPageContext;
 
 enum class ContentKind
 {
@@ -29,6 +32,7 @@ struct ContentFileEntry
     QString resourcePath;
     QString sourcePath;
     QString rootPath;
+    QString fallbackPath;
 };
 
 struct ContentReferenceOccurrence
@@ -63,7 +67,12 @@ QString createBindingScript(const QString& assetsRoot, const QString& mapName, c
 QList<ContentResourceEntry> resources(ContentKind kind, const QString& assetsRoot);
 QList<ContentFileEntry> files(const QString& assetsRoot,
     const QStringList& folders = {}, const QStringList& nameFilters = {}, QString* error = nullptr);
+QList<ContentFileEntry> files(const MenuPageContext& context,
+    const QStringList& folders, const QStringList& nameFilters, QString* error,
+    const std::function<bool()>& cancelled = {});
 QString resolve(const QString& assetsRoot, const QString& resourcePath);
+QString owningGameRoot(const QString& filePath);
+QString dependencyTarget(const QString& assetsRoot, const QString& sourcePath);
 QString projectPath(const QString& assetsRoot, const QString& sourcePath);
 QString fallback(const QString& assetsRoot, const QString& resourcePath);
 QString referenceName(ContentKind kind, const QString& assetsRoot, const QString& filePath);

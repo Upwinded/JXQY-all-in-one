@@ -4,6 +4,7 @@
 #include "../core/AuthoringMutationGate.h"
 #include "../core/DurableFileTransaction.h"
 #include "../core/EditorAssetPath.h"
+#include "../core/TranslationManager.h"
 
 #include <QApplication>
 #include <QScopeGuard>
@@ -38,6 +39,7 @@ bool validScriptName(const QString& name)
 void ScriptEditorWindow::setAssetsBasePath(const QString& path)
 {
     assetsBasePath = path.isEmpty() ? QString() : EditorAssetPath::normalizedAbsolutePath(path);
+    inheritedSaveTarget = ContentAuthoring::dependencyTarget(assetsBasePath, currentFileName);
     if (suggestedSavePath.isEmpty() && !assetsBasePath.isEmpty())
         suggestedSavePath = QDir(assetsBasePath).filePath("script/common/new-script.lua");
 }
@@ -59,7 +61,7 @@ QString ScriptEditorWindow::createContentFile(const QString& input, bool copyCur
     QString name = input.normalized(QString::NormalizationForm_C).trimmed();
     if (!validScriptName(name)) return fail(tr("请输入单行名称，不包含目录或特殊字符。"));
     if (!name.endsWith(".lua", Qt::CaseInsensitive) && !name.endsWith(".txt", Qt::CaseInsensitive)) name += ".lua";
-    if (assetsBasePath.isEmpty() || !QFileInfo(assetsBasePath).isDir()) return fail(tr("请先打开项目并选择资源。"));
+    if (assetsBasePath.isEmpty() || !QFileInfo(assetsBasePath).isDir()) return fail(tr("请先选择游戏或 MOD。"));
     QString directory = QDir(assetsBasePath).filePath("script/common");
     if (copyCurrent && !ContentAuthoring::referenceName(ContentKind::Script, assetsBasePath, currentFileName).isEmpty())
         directory = QFileInfo(ContentAuthoring::projectPath(assetsBasePath, currentFileName)).path();
@@ -78,7 +80,7 @@ QString ScriptEditorWindow::createContentFile(const QString& input, bool copyCur
         name = stem + '_' + QString::number(suffix) + '.' + extension;
     const QString target = QDir(directory).filePath(name);
     if (!EditorAssetPath::isInside(assetsBasePath, target) || !QDir().mkpath(directory))
-        return fail(tr("无法创建项目脚本目录。"));
+        return fail(tr("无法在当前游戏中创建脚本目录。"));
     QString error;
     DurableFileTransaction transaction(assetsBasePath);
     const QByteArray bytes = copyCurrent ? desktopRunDocumentSnapshot().bytes : QByteArray();
@@ -108,7 +110,7 @@ bool ScriptEditorWindow::renameContentFile(const QString& input, QString* errorM
     if (ContentAuthoring::referenceName(ContentKind::Script, assetsBasePath, currentFileName).isEmpty() ||
         !EditorAssetPath::isInside(assetsBasePath, currentFileName) ||
         loadedSourcePath != currentFileName || readScriptBytes(currentFileName) != loadedSourceBytes)
-        return fail(tr("只能改名当前项目中未被外部修改的脚本；基础脚本请先复制。"));
+        return fail(tr("只能重命名当前游戏中未被外部修改的脚本。要为依赖脚本改名，请先使用“复制脚本”。"));
     const QString oldReference = ContentAuthoring::referenceName(ContentKind::Script, assetsBasePath, currentFileName);
     const QStringList scope = oldReference.split('/');
     const bool mapLocal = scope.size() >= 3 && scope[0].compare("map", Qt::CaseInsensitive) == 0;
@@ -164,7 +166,7 @@ bool ScriptEditorWindow::deleteContentFile(QString* errorMessage)
     if (ContentAuthoring::referenceName(ContentKind::Script, assetsBasePath, currentFileName).isEmpty() ||
         !EditorAssetPath::isInside(assetsBasePath, currentFileName) || loadedSourcePath != currentFileName ||
         !QFileInfo(currentFileName).isFile() || readScriptBytes(currentFileName) != loadedSourceBytes)
-        return fail(tr("只能删除当前项目中未被外部修改的脚本。"));
+        return fail(tr("只能删除当前游戏中未被外部修改的脚本。"));
     const auto report = currentReferences();
     if (!report.errors.isEmpty()) return fail(tr("部分文件无法读取，请先查看引用。"));
     const bool restoresBase = !ContentAuthoring::fallback(assetsBasePath,
@@ -202,33 +204,35 @@ void ScriptEditorWindow::showReferences()
 void ScriptEditorWindow::setupAuthoringActions()
 {
     if (!isRunnableScript()) return;
-    auto* create = new QPushButton(tr("新建"), this);
+    auto* create = new QPushButton(tr("新建脚本…"), this);
     create->setObjectName("newScriptButton");
     ui->toolbarLayout->insertWidget(0, create);
-    auto* copy = new QPushButton(tr("复制"), this);
-    copy->setObjectName("copyScriptButton");
-    ui->toolbarLayout->insertWidget(2, copy);
-    for (auto* button : {create, copy})
-        connect(button, &QPushButton::clicked, this, [this, button, copy]()
-        {
-            bool accepted = false;
-            const QString name = QInputDialog::getText(this, button->text(), tr("脚本名称"), QLineEdit::Normal,
-                button == copy ? QFileInfo(currentFileName).completeBaseName() + tr("副本") : QString(), &accepted);
-            if (!accepted) return;
-            QString error;
-            const QString path = createContentFile(name, button == copy, &error);
-            if (path.isEmpty()) QMessageBox::warning(this, tr("无法创建脚本"), error);
-            else emit openScriptFileRequested(path);
-        });
+    const auto createScript = [this](bool copy)
+    {
+        bool accepted = false;
+        const QString name = QInputDialog::getText(this, copy ? tr("复制脚本") : tr("新建脚本"),
+            tr("脚本名称"), QLineEdit::Normal,
+            copy ? QFileInfo(currentFileName).completeBaseName() + tr("副本") : QString(), &accepted);
+        if (!accepted) return;
+        QString error;
+        const QString path = createContentFile(name, copy, &error);
+        if (path.isEmpty()) QMessageBox::warning(this, tr("无法创建脚本"), error);
+        else emit openScriptFileRequested(path);
+    };
+    connect(create, &QPushButton::clicked, this, [createScript]() { createScript(false); });
     auto* more = new QToolButton(this);
     more->setObjectName("scriptMoreButton");
-    more->setText(tr("更多操作…"));
     more->setPopupMode(QToolButton::InstantPopup);
     auto* menu = new QMenu(more);
     more->setMenu(menu);
     ui->toolbarLayout->insertWidget(ui->toolbarLayout->count() - 1, more);
-    menu->addAction(tr("查看引用…"), this, &ScriptEditorWindow::showReferences);
-    menu->addAction(tr("重命名文件…"), this, [this]()
+    auto* newScript = menu->addAction(QString(), create, &QPushButton::click);
+    auto* open = menu->addAction(QString(), this, &ScriptEditorWindow::onOpenFile);
+    auto* copy = menu->addAction(QString(), this, [createScript]() { createScript(true); });
+    copy->setObjectName("copyScriptAction");
+    menu->addSeparator();
+    auto* references = menu->addAction(QString(), this, &ScriptEditorWindow::showReferences);
+    auto* rename = menu->addAction(QString(), this, [this]()
     {
         bool accepted = false;
         const QString name = QInputDialog::getText(this, tr("重命名脚本"), tr("新文件名"), QLineEdit::Normal,
@@ -240,7 +244,8 @@ void ScriptEditorWindow::setupAuthoringActions()
         QString error;
         if (!renameContentFile(name, &error) && !error.isEmpty()) QMessageBox::warning(this, tr("无法重命名"), error);
     });
-    menu->addAction(tr("删除脚本文件…"), this, [this]()
+    rename->setObjectName("contentRenameAction");
+    auto* remove = menu->addAction(QString(), this, [this]()
     {
         const auto report = currentReferences();
         const bool restoresBase = !ContentAuthoring::fallback(assetsBasePath,
@@ -255,8 +260,28 @@ void ScriptEditorWindow::setupAuthoringActions()
         QString error;
         if (!deleteContentFile(&error)) QMessageBox::warning(this, tr("无法删除"), error);
     });
-    connect(menu, &QMenu::aboutToShow, this, [this, menu]()
+    remove->setObjectName("contentDeleteAction");
+    const auto translateMenu = [more, newScript, open, copy, references, rename, remove]()
     {
-        for (auto* action : menu->actions()) action->setEnabled(!currentFileName.isEmpty());
+        more->setText(tr("更多操作…"));
+        newScript->setText(tr("新建脚本…"));
+        open->setText(tr("打开脚本…"));
+        copy->setText(tr("复制脚本…"));
+        references->setText(tr("查看引用…"));
+        rename->setText(tr("重命名文件…"));
+        remove->setText(tr("删除脚本文件…"));
+    };
+    translateMenu();
+    connect(&TranslationManager::instance(), &TranslationManager::languageChanged, menu, translateMenu);
+    connect(menu, &QMenu::aboutToShow, this, [this, newScript, open, copy, references, rename, remove]()
+    {
+        newScript->setVisible(workspacePage);
+        open->setVisible(workspacePage);
+        copy->setEnabled(!isEmptyEditor() && !assetsBasePath.isEmpty());
+        references->setEnabled(!currentFileName.isEmpty());
+        const bool local = !currentFileName.isEmpty() && !assetsBasePath.isEmpty() &&
+            EditorAssetPath::isInside(assetsBasePath, currentFileName);
+        rename->setEnabled(local);
+        remove->setEnabled(local);
     });
 }

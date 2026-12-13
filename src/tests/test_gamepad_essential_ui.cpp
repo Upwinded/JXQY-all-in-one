@@ -11,6 +11,7 @@ bool checkMoreSettingsController(class Option& option);
 #include "../Game/Config/Config.h"
 #include "../Game/Game.h"
 #include "../Game/GameManager/GameManager.h"
+#include "../Game/Menu/Menu.h"
 #include "../Game/GameManager/SaveFileManager.h"
 #include "../Game/Menu/ColumnMenu.h"
 #include "../Game/Menu/BottomMenu.h"
@@ -602,10 +603,16 @@ public:
         {
             const auto box=std::static_pointer_cast<MsgBox>(owner);
             verify(label->autoNextLine&&label->autoShrink,"MsgBox forces wrapping/shrink regardless of saved flags");
+            const auto showSample = [&](const std::string& text)
+            {
+                box->setTime(box->beginTime + box->showinUTime + 1);
+                update(*box);
+                box->showMessage(text, 60000);
+            };
             for(int state=0;state<3;++state)
             {
                 game.timerStarted=state>0;game.timerHidden=state==2;game.timerSeconds=61;update(*game.menu->timerMenu);
-                box->showMessage(u8"获得物品，已放入包裹。",60000);update(*box);
+                showSample(u8"获得物品，已放入包裹。");update(*box);
                 const auto timer=game.menu->timerMenu;const auto bottom=game.menu->bottomMenu;
                 const bool intersects=base.x<timer->rect.x+timer->rect.w&&timer->rect.x<base.x+base.w
                     &&base.y<timer->rect.y+timer->rect.h&&timer->rect.y<base.y+base.h;
@@ -615,8 +622,8 @@ public:
                 if(state==1) capture("-visible-timer",false);
             }
             std::string longText;for(int i=0;i<48;++i) longText+=u8"江";
-            box->showMessage(longText,60000);verify(label->getRenderedTextHeight()<=label->rect.h,"long message wraps and shrinks into its real text area");capture("-long",false);
-            box->showMessage(u8"普通消息<color=Red>红色文字<color=Default>",60000);capture("-color",true);
+            showSample(longText);verify(label->getRenderedTextHeight()<=label->rect.h,"long message wraps and shrinks into its real text area");capture("-long",false);
+            showSample(u8"普通消息<color=Red>红色文字<color=Default>");capture("-color",true);
             const auto before=box->beginTime;resizeElementTree(*box,width,height);
             label=box->getComponentByName<Label>("label");verify(box->beginTime==before&&box->currentMessage==u8"普通消息<color=Red>红色文字<color=Default>"&&label->getStr()==box->currentMessage,"same-instance reload restores tagged message");
             update(*box);
@@ -797,6 +804,33 @@ public:
 			&& !option.logicRunning && option.result == erOK;
 	}
 
+	static bool resourceProgressReplacesPreviousText()
+	{
+		using State = ResourceSelectScene::ResourceInstallDialogState;
+		ResourceSelectScene scene;
+		scene.rect = { 0, 0, 800, 480 };
+		scene.resourceInstallDialogState = State::Downloading;
+		auto worker = std::make_shared<ResourceSelectScene::ResourceInstallWorkerResult>();
+		scene.resourceInstallWorkerResult = worker;
+		worker->packageCount = 1;
+		worker->totalBytes = 128 * 1024 * 1024;
+		scene.drawResourceInstallOverlay();
+		const auto first = scene.installProgressCache.value.image;
+		const auto staticCount = scene.textCache.size();
+		scene.drawResourceInstallOverlay();
+		if (!first || scene.installProgressCache.value.image != first) return false;
+		for (int i = 1; i <= 16; ++i)
+		{
+			worker->completedBytes = i * 1024 * 1024;
+			scene.drawResourceInstallOverlay();
+		}
+		const auto latest = scene.installProgressCache.value.image;
+		if (!latest || latest == first || scene.textCache.size() != staticCount) return false;
+		scene.resourceInstallDialogState = State::Hidden;
+		scene.refreshResourceInstallDialogControls();
+		return !scene.installProgressCache.value.image && scene.textCache.size() == staticCount;
+	}
+
 	static void drawResourceSelection(ResourceSelectScene& scene)
 	{
 		scene.drawSelf();
@@ -860,9 +894,12 @@ public:
 				inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h;
 		};
 		const Rect dialog = scene.getResourceInstallDialogRect();
-		ok = ok && inside(scene.saveExportButton->rect, dialog) && inside(scene.saveImportButton->rect, dialog) &&
-			scene.saveExportButton->rect.y >= dialog.y + 130 &&
-			scene.saveExportButton->rect.y + scene.saveExportButton->rect.h < scene.resourceInstallPreviousPageButton->rect.y;
+		const Rect exportArea = scene.saveExportButton->rect;
+		const Rect deleteArea = scene.resourceInstallPrimaryButton->rect;
+		ok = ok && inside(exportArea, dialog) && inside(scene.saveImportButton->rect, dialog) &&
+			!scene.resourceInstallPreviousPageButton->visible && !scene.resourceInstallNextPageButton->visible &&
+			exportArea.y >= dialog.y + 130 && exportArea.y + exportArea.h + 8 == deleteArea.y &&
+			exportArea.x == deleteArea.x && exportArea.w == deleteArea.w && exportArea.h == deleteArea.h;
 		scene.semanticFocusVisible = scene.focusManager.focusNode("install-secondary");
 		scene.onHandleUIAction(UIAction::NavigateUp);
 		ok = ok && scene.focusManager.getFocusedElement() == scene.saveImportButton;
@@ -961,6 +998,15 @@ public:
 	static bool auditResourceSurfaces(CapturedResourceScene& scene)
 	{
 		bool ok = true;
+		const auto centeredInDialog = [&](const Rect& button)
+		{
+			const Rect dialog = scene.getResourceInstallDialogRect();
+			return button.x == dialog.x + (dialog.w - button.w) / 2;
+		};
+		const auto alignedAbove = [](const Rect& upper, const Rect& lower)
+		{
+			return upper.x == lower.x && upper.w == lower.w && upper.h == lower.h && upper.y + upper.h < lower.y;
+		};
 		const auto verify = [&](bool condition, const std::string& message)
 		{
 			if (!condition) std::cerr << "Resource audit " << scene.rect.w << 'x' << scene.rect.h << ": " << message << '\n';
@@ -1173,6 +1219,11 @@ public:
 		scene.refreshResourceInstallDialogControls();
 		scene.semanticFocusVisible = scene.focusManager.focusNode("install-secondary");
 		scene.drawSelf();
+		verify(alignedAbove(scene.resourceInstallPreviousPageButton->rect, scene.resourceInstallPrimaryButton->rect) &&
+			alignedAbove(scene.resourceInstallNextPageButton->rect, scene.resourceInstallSecondaryButton->rect) &&
+			!scene.resourceInstallPrimaryButton->activated &&
+			scene.resourceInstallPrimaryButton->getStyle().normal.textColor != scene.resourceInstallSecondaryButton->getStyle().normal.textColor,
+			"save policy choices align with the actions and deletion stays visibly disabled until a choice");
 		capture("resource-removal", { scene.resourceInstallPrimaryButton->rect,
 			scene.resourceInstallSecondaryButton->rect, scene.resourceInstallPreviousPageButton->rect,
 			scene.resourceInstallNextPageButton->rect });
@@ -1261,7 +1312,28 @@ public:
 				TextLayout::charactersPerLineForWidth(dialog.w - 64, 17));
 			verify(static_cast<int>(lines.size()) * 19 <= scene.getResourceInstallPrimaryButtonRect().y - dialog.y - 104,
 				"download failure and recovery steps fit without truncation: " + std::to_string(failure));
+			verify(centeredInDialog(scene.resourceInstallPrimaryButton->rect), "single Close action is centered");
 			capture("download-failure-" + std::to_string(failure), { scene.resourceInstallPrimaryButton->rect });
+			scene.dismissResourceInstallDialog();
+		}
+		using Operation = ResourceSelectScene::ResourceInstallOperation;
+		using State = ResourceSelectScene::ResourceInstallDialogState;
+		for (auto operation : { Operation::OnlineDownload, Operation::ProgramDownload })
+		{
+			scene.resourceInstallOperation = operation;
+			scene.setMainControlsAvailable(false);
+			scene.resourceInstallWorkerResult = std::make_shared<ResourceSelectScene::ResourceInstallWorkerResult>();
+			scene.resourceInstallWorkerResult->packageCount = 1;
+			for (auto state : { State::Downloading, State::Cancelling })
+			{
+				scene.resourceInstallDialogState = state;
+				scene.refreshResourceInstallDialogControls();
+				const auto& cancel = scene.resourceInstallSecondaryButton;
+				verify(!scene.resourceInstallPrimaryButton->visible && cancel->visible && centeredInDialog(cancel->rect) &&
+					cancel->activated == (state == State::Downloading), "single download action stays centered during cancellation");
+				const std::string label = operation == Operation::OnlineDownload ? "game" : "program";
+				capture(label + (state == State::Downloading ? "-download" : "-cancelling"), { cancel->rect });
+			}
 			scene.dismissResourceInstallDialog();
 		}
 #if defined(__ANDROID__) || defined(JXQY_TEST_ANDROID_EXTERNAL_RESOURCE_UI)
@@ -1291,6 +1363,52 @@ public:
 			scene.updateLayout(scene.rect.w, scene.rect.h);
 			return dispatchResourceControlClickAcrossLayout(scene, control, true);
 		};
+		// Enter the Android import states without invoking the system file picker.
+		scene.resourceInstallOperation = ResourceSelectScene::ResourceInstallOperation::ResourceImport;
+		scene.resourceInstallDialogState = ResourceSelectScene::ResourceInstallDialogState::ChoosingImportType;
+		scene.setMainControlsAvailable(false);
+		scene.refreshResourceInstallDialogControls();
+		scene.semanticFocusVisible = scene.focusManager.focusNode("install-primary");
+		scene.drawSelf();
+		const Rect full = scene.resourceInstallPrimaryButton->rect;
+		const Rect patch = scene.resourceInstallSecondaryButton->rect;
+		const Rect back = scene.resourceInstallPreviousPageButton->rect;
+		verify(centeredInDialog(back) && back.w == full.w && back.h == full.h &&
+			back.w == patch.w && back.h == patch.h && back.y + back.h < full.y &&
+			full.y == patch.y && full.x + full.w < patch.x,
+			"import Back matches both actions and is centered above them");
+		capture("import-kind", { back, full, patch });
+		verify(touchDownloadControl(scene.resourceInstallPreviousPageButton) &&
+			scene.resourceInstallDialogState == ResourceSelectScene::ResourceInstallDialogState::Hidden,
+			"touching import Back returns to the resource list");
+
+		scene.resourceInstallOperation = ResourceSelectScene::ResourceInstallOperation::ResourceImport;
+		scene.resourceInstallDialogState = ResourceSelectScene::ResourceInstallDialogState::Downloading;
+		scene.resourceInstallWorkerResult = std::make_shared<ResourceSelectScene::ResourceInstallWorkerResult>();
+		scene.resourceInstallWorkerResult->progressStage =
+			ResourceSelectScene::ResourceInstallProgressStage::ValidatingAndExtracting;
+		scene.resourceInstallWorkerResult->packageCount = 1;
+		scene.resourceInstallWorkerResult->totalBytes = 1ULL << 30;
+		scene.setMainControlsAvailable(false);
+		scene.refreshResourceInstallDialogControls();
+		scene.semanticFocusVisible = scene.focusManager.focusNode("install-secondary");
+		scene.drawSelf();
+		const Rect cancel = scene.resourceInstallSecondaryButton->rect;
+		verify(!scene.resourceInstallPrimaryButton->visible && centeredInDialog(cancel) &&
+			cancel.w == full.w && cancel.h == full.h, "cancel import is centered at action size");
+		capture("import-progress", { cancel });
+		scene.resourceInstallRunner = std::make_unique<GameLoading::ExclusiveLoadingRunner>(
+			[](const GameLoading::LoadingCancellationToken&)
+			{
+				return GameLoading::LoadingTaskResult::cancellation();
+			});
+		verify(touchDownloadControl(scene.resourceInstallSecondaryButton) &&
+			scene.resourceInstallDialogState == ResourceSelectScene::ResourceInstallDialogState::Cancelling &&
+			!scene.resourceInstallSecondaryButton->activated && centeredInDialog(scene.resourceInstallSecondaryButton->rect),
+			"cancel import stays centered and disables on touch");
+		scene.resourceInstallRunner.reset();
+		scene.dismissResourceInstallDialog();
+
 		scene.pendingResourceInstall.partialDownloadFiles = partialFiles;
 		scene.resourceInstallOperation = ResourceSelectScene::ResourceInstallOperation::OnlineDownload;
 		scene.resourceInstallDialogState = ResourceSelectScene::ResourceInstallDialogState::Downloading;
@@ -1380,12 +1498,26 @@ public:
 		scene.saveNamespaceEntries = { { "first", u8"第一游戏", 1024, 2 }, { "second", u8"第二游戏", 2048, 3 } };
 		scene.selectedSaveNamespaceIndex = 0;
 		scene.refreshResourceInstallDialogControls();
-		scene.semanticFocusVisible = scene.focusManager.focusNode("install-next");
+		verify(alignedAbove(scene.resourceInstallPreviousPageButton->rect, scene.saveExportButton->rect) &&
+			alignedAbove(scene.resourceInstallNextPageButton->rect, scene.saveImportButton->rect) &&
+			alignedAbove(scene.saveExportButton->rect, scene.resourceInstallPrimaryButton->rect) &&
+			alignedAbove(scene.saveImportButton->rect, scene.resourceInstallSecondaryButton->rect) &&
+			scene.resourceInstallPreviousPageButton->rect.y >= scene.getResourceInstallDialogRect().y + 130,
+			"save pages sit below the summary and above two aligned action rows");
+		scene.semanticFocusVisible = scene.focusManager.focusNode("install-secondary");
+		scene.onHandleUIAction(UIAction::NavigateUp);
+		verify(scene.focusManager.getFocusedElement() == scene.saveImportButton, "up from Close focuses Import");
+		scene.onHandleUIAction(UIAction::NavigateUp);
+		verify(scene.focusManager.getFocusedElement() == scene.resourceInstallNextPageButton, "up from Import changes game");
 		scene.onHandleUIAction(UIAction::Confirm);
 		const auto focused = scene.focusManager.getFocusedElement();
 		verify(scene.selectedSaveNamespaceIndex == 1 && focused && focused->visible && focused->activated,
 			"last save page keeps an available focus");
-		capture("save-pages", { scene.resourceInstallPrimaryButton->rect, scene.saveImportButton->rect });
+		capture("save-pages", { scene.resourceInstallPrimaryButton->rect, scene.resourceInstallSecondaryButton->rect,
+			scene.saveExportButton->rect, scene.saveImportButton->rect,
+			scene.resourceInstallPreviousPageButton->rect, scene.resourceInstallNextPageButton->rect });
+		scene.onHandleUIAction(UIAction::NavigateDown);
+		verify(scene.focusManager.getFocusedElement() == scene.saveExportButton, "down from Previous focuses Export");
 		scene.resourceInstallOperation = ResourceSelectScene::ResourceInstallOperation::SaveTransfer;
 		scene.resourceInstallDialogState = ResourceSelectScene::ResourceInstallDialogState::Completed;
 		scene.refreshResourceInstallDialogControls();
@@ -3014,6 +3146,29 @@ public:
 		scene.beginResourceDownloadConfirmation();
 		return scene.resourceInstallDialogState ==
 			ResourceSelectScene::ResourceInstallDialogState::Confirming;
+	}
+
+	static bool confirmInstalledUpdateScope(ResourceSelectScene& scene, const std::string& gameId)
+	{
+		if (scene.installedUpdateCount != 1) return false;
+		scene.activateCheckUpdatesButton();
+		const auto& batch = scene.pendingResourceInstall;
+		const bool confirmed = scene.resourceInstallDialogState == ResourceSelectScene::ResourceInstallDialogState::Confirming &&
+			batch.updateInstalled && batch.targets.size() == 1 &&
+			batch.items.size() == 1 && batch.targets.front().gameId == gameId && batch.items.front().downloadSize == 256 &&
+			batch.totalDownloadBytes == 256 && batch.items.front().incrementalChainStartIndex == 1 &&
+			scene.resourceInstallRunner == nullptr && scene.resourceInstallBackButton->visible;
+		if (!confirmed) return false;
+		const auto first = batch.items.front();
+		scene.pendingResourceInstall.items.resize(20, first);
+		scene.refreshResourceInstallDialogControls();
+		const int visibleCount = scene.resourceInstallItemsPerPage();
+		scene.moveResourceInstallConfirmationPage(1);
+		const bool paged = visibleCount > 1 && visibleCount < 20 && scene.resourceInstallConfirmationPage == 1 &&
+			scene.resourceInstallPreviousPageButton->activated;
+		scene.activateResourceDialogSecondary();
+		return paged && scene.resourceInstallDialogState == ResourceSelectScene::ResourceInstallDialogState::Hidden &&
+			scene.focusManager.getFocusedNodeId() == "check-updates";
 	}
 
 	static bool importedPackageUsesStableDirectory(const ResourceSelectScene& scene)
@@ -4846,6 +5001,12 @@ bool testControllerPromptContracts()
 		}),
 		"world prompts expose the primary interaction, attack, skill, support target, and"
 		" system actions through catalog-derived Xbox fallback labels") && ok;
+	auto originalWorldPrompts = worldPrompts;
+	originalWorldPrompts.erase(std::remove(originalWorldPrompts.begin(), originalWorldPrompts.end(),
+		"[RB+LT] 支援目标"), originalWorldPrompts.end());
+	ok = check(ControllerPromptPresenter::formatItems(ControllerPromptPresenter::worldPromptItems(false),
+		ControllerPromptLabelTheme{}) == originalWorldPrompts,
+		"the original game's controller prompt omits only the support target shortcut") && ok;
 	engine->setWindowSize(800, 600);
 	return ok;
 }
@@ -5871,6 +6032,8 @@ bool testResourceSelectionController(
 			sameVersionScene),
 		"an incomplete chain receipt is labelled as resource content that still"
 		" needs the continue-update action") && ok;
+	ok = check(GamepadEssentialUITestAccess::confirmInstalledUpdateScope(sameVersionScene, sameVersionPackage.gameId),
+		"check updates offers only the missing patch and returns focus after cancelling without downloading") && ok;
 	sameVersionScene.setRunning(true);
 	GamepadEssentialUITestAccess::confirmSelectedResource(sameVersionScene);
 	ok = check(
@@ -6586,6 +6749,8 @@ bool testResourceSelectionFooterRendering(const std::filesystem::path& assetsRoo
 			}
 			if (size.x == 800 && size.y == 480)
 			{
+				ok = check(GamepadEssentialUITestAccess::resourceProgressReplacesPreviousText(),
+					"install progress reuses the current texture and releases it on close") && ok;
 				for (const auto* package : { &singleSlot, &onlySlotAll })
 				{
 					ok = check(GamepadEssentialUITestAccess::importedSaveIsReadableInGame(*scene, *package),
@@ -6946,7 +7111,7 @@ bool testTitleController(const ResourcePackExpectation& resourcePack)
 	ok = checkPack(
 		systemNotice->visible &&
 			systemNotice->currentMessage ==
-				u8"系统：读档失败（存档槽 3）：玩家存档 player3.ini 缺少 Init 段。",
+				u8"系统：读档失败（存档槽 3）：玩家存档 player3.ini 缺少 Init 段",
 		resourcePack,
 		"title reports the selected save slot and concrete load failure") && ok;
 	systemNotice->dismiss();
@@ -6959,7 +7124,7 @@ bool testTitleController(const ResourcePackExpectation& resourcePack)
 	ok = checkPack(
 		systemNotice->visible &&
 			systemNotice->currentMessage ==
-				u8"系统：游戏运行失败：地图切换提交失败。",
+				u8"系统：游戏运行失败：地图切换提交失败",
 		resourcePack,
 		"title does not mislabel a later runtime failure as a save-slot load failure") && ok;
 	systemNotice->dismiss();
@@ -7599,6 +7764,89 @@ bool testTimerRendering(const ResourcePackExpectation& resourcePack,
 	return ok;
 }
 
+bool testStoryMessagePlacement(const ResourcePackExpectation& pack, GameManager& game)
+{
+	auto& menu = *game.menu;
+	auto& box = *menu.messageBox;
+	auto& dialog = *menu.dialog;
+	auto& choice = *menu.chooseMenu;
+	const bool qingyu = game.global.feature.qingyuUi;
+	const Rect home = box.rect;
+	const Rect text = box.label->rect;
+	const Rect originalChoice = choice.rect;
+	int width = 0, height = 0;
+	Engine::getInstance()->getWindowSize(width, height);
+	const auto overlaps = [](const Rect& a, const Rect& b)
+	{
+		return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+	};
+	const auto atHome = [&]()
+	{
+		return box.rect.x == home.x && box.rect.y == home.y &&
+			box.label->rect.x == text.x && box.label->rect.y == text.y;
+	};
+	box.setTime(100);
+	box.showMessage(u8"得到书信", 1000);
+	dialog.visible = true;
+	box.onUpdate();
+	bool ok = checkPack(box.visible && !overlaps(box.rect, dialog.rect) &&
+		(overlaps(home, dialog.rect) ? box.rect.y + box.rect.h <= dialog.rect.y : atHome()) &&
+		box.label->rect.x - box.rect.x == text.x - home.x &&
+		box.label->rect.y - box.rect.y == text.y - home.y,
+		pack, "dialog opening after a reward moves the whole panel only on overlap");
+	dialog.visible = false;
+	box.onUpdate();
+	ok = checkPack(atHome() && box.beginTime == 100, pack,
+		"closing the dialog restores the authored position without restarting the message") && ok;
+
+	choice.visible = true;
+	choice.rect = home;
+	box.onUpdate();
+	ok = checkPack(box.visible && !overlaps(box.rect, choice.rect) && box.rect.y >= 0 &&
+		box.rect.y + box.rect.h <= height, pack, "choice panel avoids the active message") && ok;
+	if (home.x + home.w < width)
+	{
+		choice.rect = { 0, 0, width - home.w, height };
+		box.onUpdate();
+		ok = checkPack(box.visible && box.rect.x == width - home.w &&
+			box.label->rect.x - box.rect.x == text.x - home.x, pack,
+			"a tall custom choice can leave exactly enough space for the message beside it") && ok;
+	}
+	choice.rect = { 0, 0, width, height };
+	box.setTime(300);
+	box.onUpdate();
+	ok = checkPack(!box.visible && box.showed, pack,
+		"a full-screen choice defers the reward instead of obscuring the options") && ok;
+	box.setTime(5300);
+	choice.visible = false;
+	choice.rect = originalChoice;
+	box.onUpdate();
+	ok = checkPack(box.visible && atHome() && box.beginTime == 5100, pack,
+		"time without space does not consume the remaining message lifetime") && ok;
+
+	menu.showMessage(u8"学会武功", 300);
+	menu.showMessage(u8"一二三四五六七八九");
+	GamepadEssentialUITestAccess::resizeElementTree(box, width, height);
+	ok = checkPack(box.visible && box.currentMessage == (qingyu ? u8"得到书信" : u8"一二三四五六七八九")
+		&& box.label->getStr() == box.currentMessage, pack,
+		"only Qingyu queues consecutive ordinary messages, including through resize") && ok;
+	if (qingyu)
+	{
+		box.setTime(6101);
+		box.onUpdate();
+		ok = checkPack(box.visible && box.currentMessage == u8"学会武功" &&
+			box.showinUTime == 300 && box.beginTime == 6101, pack,
+			"queued messages keep explicit durations starting when displayed") && ok;
+		box.setTime(6402);
+		box.onUpdate();
+	}
+	ok = checkPack(box.currentMessage == u8"一二三四五六七八九" && box.showinUTime == 2250 &&
+		box.label->getStr() == box.currentMessage, pack, "default text duration applies to the last reward") && ok;
+	box.setTime(box.beginTime + box.showinUTime + 1);
+	box.onUpdate();
+	return checkPack(!box.visible && !box.showed, pack, "ordinary reward sequence ends") && ok;
+}
+
 bool testDisplayOnlyAndPassiveSurfaceContracts(
 	const ResourcePackExpectation& resourcePack,
 	GameManager& gameManager)
@@ -7681,6 +7929,7 @@ bool testDisplayOnlyAndPassiveSurfaceContracts(
 		menu.messageBox->currentMessage.empty(), resourcePack,
 		"production menu lifecycle creates a separate pass-through script-message stack") && ok;
 	menu.scriptMessages->dismiss();
+	ok = testStoryMessagePlacement(resourcePack, gameManager) && ok;
 	menu.messageBox->showed = false;
 	menu.messageBox->visible = false;
 	const Rect messagePanelBeforePickup = menu.messageBox->rect;
@@ -7694,7 +7943,7 @@ bool testDisplayOnlyAndPassiveSurfaceContracts(
 	gameManager.scriptAPI.addMoney(37);
 	ok = checkPack(
 		gameManager.player->money == moneyBeforePickup + 37
-			&& menu.messageBox->currentMessage == u8"获得37两银子！"
+			&& menu.messageBox->currentMessage == u8"得到37两银子"
 			&& menu.messageBox->visible
 			&& menu.messageBox->showed
 			&& menu.messageBox->label != nullptr
@@ -7707,10 +7956,15 @@ bool testDisplayOnlyAndPassiveSurfaceContracts(
 		&& ok;
 	gameManager.player->money = 0;
 	gameManager.scriptAPI.addMoney(std::numeric_limits<int>::min());
+	if (gameManager.global.feature.qingyuUi)
+	{
+		menu.messageBox->setTime(menu.messageBox->beginTime + menu.messageBox->showinUTime + 1);
+		menu.messageBox->onUpdate();
+	}
 	ok = checkPack(
 		gameManager.player->money == 0
 			&& menu.messageBox->currentMessage ==
-				u8"失去2147483648两银子！",
+				u8"失去2147483648两银子",
 		resourcePack,
 		"script money loss formats the full minimum integer without signed overflow")
 		&& ok;
@@ -7760,8 +8014,8 @@ bool testDisplayOnlyAndPassiveSurfaceContracts(
 		ok = checkPack(
 			rangeRead && moneyGained >= minimumMoney && moneyGained <= maximumMoney
 				&& menu.messageBox->currentMessage ==
-					u8"获得" + std::to_string(moneyGained) +
-					u8"两银子！"
+					u8"得到" + std::to_string(moneyGained) +
+					u8"两银子"
 				&& menu.messageBox->visible
 				&& menu.messageBox->showed,
 			resourcePack,
@@ -9877,7 +10131,7 @@ bool runAuthoredNpcInfoTests(const char* suite)
                     selected->life = 50; selected->displayLifePercent = 0.75f;
                     later->kind = nkBattle; later->selecting = true; later->npcName = "must not win";
                     game.player->selecting = false; game.global.data.PartnerCombat = false;
-                    NPC* expected = selected.get(); bool draw = true, cross = false;
+                    NPC* expected = selected.get(); bool draw = true;
                     if (sample == 1) selected->relation = nrFriendly;
                     if (sample == 2) { selected->relation = nrNeutral; draw = false; }
                     if (sample == 3) { selected->life = 100; selected->displayLifePercent = 1; }
@@ -9897,10 +10151,20 @@ bool runAuthoredNpcInfoTests(const char* suite)
                         game.player->info.lifeMax = 100;
                         expected->displayLifePercent = 0.75f; expected->relation = nrFriendly; expected->kind = nkBattle;
                         if (sample == 13) { selected->selecting = later->selecting = false; expected->selecting = true; }
-                        else { setNpcInfoFriendlyTargetForTests(*game.controller, game.player); cross = true; }
+                        else
+                        {
+                            setNpcInfoFriendlyTargetForTests(*game.controller, game.player);
+                            if (game.global.feature.allowFriendlyMagicTargets)
+                                verify(game.controller->getFriendlyMagicTarget() == game.player,
+                                    "friendly support target precedes selecting NPCs");
+                            else
+                            {
+                                expected = selected.get();
+                                verify(!game.controller->getFriendlyMagicTarget(),
+                                    "base profiles keep the ordinary selected NPC");
+                            }
+                        }
                     }
-                    if (cross) verify(game.controller->getFriendlyMagicTarget() == game.player,
-                        "friendly support target precedes selecting NPCs");
                     verify(!draw || expected->getLifeMax() == 100, "auxiliary life fixture uses the actual NPC/Player index domain");
                     engine->renderClear(9, 17, 25, 255);
                     GamepadEssentialUITestAccess::drawNpcInfo(*panel); const auto actual = capture();
@@ -9930,12 +10194,6 @@ bool runAuthoredNpcInfoTests(const char* suite)
                                 engine->drawImage(name, textX, textY);
                             }
                         }
-                    }
-                    if (cross)
-                    {
-                        const auto position = game.player->getScreenPosition(game.camera->position, game.camera->offset);
-                        engine->fillRect(position.x - 10, position.y - 1, 20, 2, 80, 255, 100, 230);
-                        engine->fillRect(position.x - 1, position.y - 6, 2, 12, 80, 255, 100, 230);
                     }
                     const bool pixels = equal(actual, capture());
                     verify(pixels, values[2] + " sample=" + std::to_string(sample) + " viewport=" + std::to_string(viewport.x)
@@ -10588,7 +10846,7 @@ bool runTitleResourceReturnTests(int scenario)
 			}
 			else if (auto* dialog = dynamic_cast<YesNo*>(owner); dialog && state.scenario == 4)
 			{
-				verify(!state.listCloseSent && dialog->label && dialog->label->getStr() == u8"是否退出游戏？",
+				verify(!state.listCloseSent && dialog->label && dialog->label->getStr() == u8"是否退出游戏",
 					"window close opens the exit confirmation only inside the game");
 				if (state.listCloseSent) Element::requestApplicationQuit();
 				else state.titleCloseCancelled = dialog->handleUIAction(UIAction::Cancel);

@@ -484,7 +484,6 @@ void Title::showSceneFailureNotice(
 			std::to_string(saveIndex) + u8"）：";
 	}
 	message += failureMessage;
-	message += u8"。";
 	GameLog::write("Title: %s\n", message.c_str());
 	systemNotice->showMessage(message, FailureNoticeTime);
 }

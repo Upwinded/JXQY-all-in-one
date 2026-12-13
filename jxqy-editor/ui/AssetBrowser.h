@@ -1,9 +1,11 @@
 #pragma once
 
 #include "../core/AssetPreviewLoader.h"
+#include "../core/ContentAuthoring.h"
 
 #include <QFileSystemModel>
 #include <QSortFilterProxyModel>
+#include <QSet>
 #include <QWidget>
 
 class QAudioOutput;
@@ -18,6 +20,11 @@ class QScrollArea;
 class QSlider;
 class QSplitter;
 class QStackedWidget;
+class QCheckBox;
+class QTreeView;
+class QToolButton;
+class ResourceBrowserModel;
+template<class T> class QFutureWatcher;
 
 class DarkFileSystemProxyModel : public QSortFilterProxyModel
 {
@@ -72,6 +79,7 @@ signals:
     void fileSelected(const QString& relativePath);
     void fileDoubleClicked(const QString& relativePath);
     void resolvedFileOpenRequested(const QString& filePath);
+    void resourceActionRequested(const QString& action, const QString& source, const QString& relative);
 
 private slots:
     void onSearchTextChanged(const QString& text);
@@ -86,6 +94,15 @@ private:
     QString getRelativePath(const QString& fullPath) const;
     void updatePathLabel();
     void setupPreviewUi();
+    bool previewFile(const QString& root, const QString& relativePath);
+    void updateResourceControls();
+    void updateResourceView();
+    void invalidateResourceList();
+    void requestResourceList();
+    void showResourceDetails(const ContentFileEntry& file);
+    void showResourceMenu(const ContentFileEntry& file, const QPoint& position);
+    void showCurrentPreview();
+    void updatePortraitButton();
     void updatePreviewTranslations();
     void clearPreview();
     void displayPreview(AssetPreviewData preview);
@@ -106,6 +123,23 @@ private:
     QStringList currentSuffixes;
 
     QSplitter* browserSplitter = nullptr;
+    QStackedWidget* filePane = nullptr;
+    QTreeView* resourceResults = nullptr;
+    ResourceBrowserModel* resourceModel = nullptr;
+    QFutureWatcher<QList<ContentFileEntry>>* listing = nullptr;
+    QToolButton* categoriesButton = nullptr;
+    QToolButton* directoryButton = nullptr;
+    QToolButton* refreshButton = nullptr;
+    QCheckBox* includeDependencies = nullptr;
+    QToolButton* overridesOnly = nullptr;
+    QPushButton* portraitsButton = nullptr;
+    QLabel* resourceStatus = nullptr;
+    QLabel* resourceDetails = nullptr;
+    QLabel* localScope = nullptr;
+    QSet<int> expandedCategories;
+    QString pendingSelection;
+    QString listingError;
+    bool dependencyUiFirst = false;
     QGroupBox* previewGroupBox = nullptr;
     QLabel* previewSummaryLabel = nullptr;
     QLabel* previewStatusLabel = nullptr;

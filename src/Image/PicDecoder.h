@@ -96,6 +96,7 @@ public:
 	static bool decodeToPixels(const uint8_t* data, int size, PicDecodedFile& result);
 
 private:
+	static bool decodeMpcFrames(const uint8_t* data, int size, PicFormat format, PicDecodedFile& result);
 	static void readMPCFileHead(const uint8_t* data, PicMPCFileHead& head);
 	static void readMPCPicHead(const uint8_t* data, PicMPCPicHead& head);
 	static void readASFFileHead(const uint8_t* data, PicASFFileHead& head);

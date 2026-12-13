@@ -46,10 +46,12 @@ QByteArray DialogueEditorWindow::pendingDocumentBytes() const
 bool DialogueEditorWindow::writeDocument(const QByteArray& bytes, QString& error)
 {
     if (assetsBasePath.isEmpty()) return document.saveFile(filePath, &error);
+    if (!EditorSaveConfirmation::checkDependency(this, assetsBasePath, loadedSourcePath, filePath))
+        return false;
     if (!isDialogueFilePath(filePath) || !EditorAssetPath::isLexicallyInside(assetsBasePath, filePath) ||
         !EditorAssetPath::isInside(assetsBasePath, filePath) || !QDir().mkpath(QFileInfo(filePath).path()))
     {
-        error = tr("无法写入当前项目的对话目录。");
+        error = tr("无法写入当前游戏的对话目录。");
         return false;
     }
     {
@@ -116,7 +118,7 @@ bool DialogueEditorWindow::renameSection(const QString& name, QString* errorMess
     changed.append(filePath);
     if (mutationPreflight && !mutationPreflight(changed, error)) return fail(error);
     if (assetsBasePath.isEmpty() || !EditorAssetPath::isInside(assetsBasePath, filePath) ||
-        !QDir().mkpath(QFileInfo(filePath).path())) return fail(tr("无法写入当前项目的对话目录。"));
+        !QDir().mkpath(QFileInfo(filePath).path())) return fail(tr("无法写入当前游戏的对话目录。"));
     {
         DurableFileTransaction transaction(assetsBasePath);
         for (auto file = report.fileBytes.cbegin(); file != report.fileBytes.cend(); ++file)

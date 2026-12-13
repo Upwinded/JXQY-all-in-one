@@ -317,7 +317,7 @@ void ProjectRuntimeConfigurationDialog::deleteSelectedScene()
     const QMessageBox::StandardButton answer = QMessageBox::question(
         topLevelDialogOwner(this),
         tr("删除场景"),
-        tr("确定删除场景“%1”（%2）吗？此操作只会在应用运行配置后写入项目。")
+        tr("确定删除场景“%1”（%2）吗？点击“应用”后生效，游戏资源文件会保留。")
             .arg(sceneName, sceneId),
         QMessageBox::Yes | QMessageBox::No,
         QMessageBox::No);
@@ -326,7 +326,7 @@ void ProjectRuntimeConfigurationDialog::deleteSelectedScene()
 
     if (!m_sceneListModel->removeScene(row))
     {
-        m_errorLabel->setText(tr("无法删除所选场景，运行配置未改变。"));
+        m_errorLabel->setText(tr("无法删除所选场景，试玩设置未改变。"));
         return;
     }
 
@@ -343,7 +343,7 @@ void ProjectRuntimeConfigurationDialog::setSelectedSceneAsDefault()
     if (!m_sceneListModel->setDefaultScene(row))
     {
         m_errorLabel->setText(
-            tr("无法把所选场景设为默认场景，运行配置未改变。"));
+            tr("无法把所选场景设为默认场景，试玩设置未改变。"));
         return;
     }
 
@@ -410,13 +410,13 @@ QString ProjectRuntimeConfigurationDialog::validationErrorText(
     case ProjectRuntimeConfigurationError::None:
         return QString();
     case ProjectRuntimeConfigurationError::InvalidConfigurationObject:
-        return tr("运行配置必须是一个对象。");
+        return tr("试玩设置必须是一个对象。");
     case ProjectRuntimeConfigurationError::MissingVersion:
-        return tr("运行配置缺少版本号。");
+        return tr("试玩设置缺少版本号。");
     case ProjectRuntimeConfigurationError::InvalidVersion:
-        return tr("运行配置版本号必须是 32 位整数。");
+        return tr("试玩设置版本号必须是 32 位整数。");
     case ProjectRuntimeConfigurationError::UnsupportedVersion:
-        return tr("不支持运行配置版本 %1。").arg(result.value);
+        return tr("不支持试玩设置版本 %1。").arg(result.value);
     case ProjectRuntimeConfigurationError::InvalidScenesArray:
         return tr("场景列表必须是数组。");
     case ProjectRuntimeConfigurationError::InvalidSceneObject:
@@ -429,7 +429,7 @@ QString ProjectRuntimeConfigurationDialog::validationErrorText(
     case ProjectRuntimeConfigurationError::MissingSceneName:
         return scenePrefix + tr("场景名称不能为空。");
     case ProjectRuntimeConfigurationError::MissingSceneMap:
-        return scenePrefix + tr("必须选择 MAP 文件。");
+        return scenePrefix + tr("请选择地图文件。");
     case ProjectRuntimeConfigurationError::UnsafeResourcePath:
         return scenePrefix +
             tr("字段“%1”的资源路径不安全：%2")
@@ -447,7 +447,7 @@ QString ProjectRuntimeConfigurationDialog::validationErrorText(
     case ProjectRuntimeConfigurationError::InvalidDefaultSceneId:
         return tr("默认场景必须精确引用当前场景列表中的一个 ID。");
     }
-    return tr("运行配置无效。");
+    return tr("试玩设置无效。");
 }
 
 void ProjectRuntimeConfigurationDialog::clearError()
@@ -460,8 +460,7 @@ void ProjectRuntimeConfigurationDialog::retranslateUi()
 {
     setWindowTitle(tr("试玩场景设置"));
     m_summaryLabel->setText(tr(
-        "首次试玩：新建场景，选择地图和玩家起点，并设为默认。场景可以供多个脚本共用。"
-        "应用后回到脚本，点击“试玩当前脚本”开始执行。"));
+        "选择地图和玩家起点，设为默认场景。回到编辑器后，顶部试玩按钮会显示当前目标。"));
     m_createButton->setText(tr("新建..."));
     m_editButton->setText(tr("编辑..."));
     m_copyButton->setText(tr("复制..."));

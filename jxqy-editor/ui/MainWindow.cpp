@@ -16,8 +16,8 @@
 #include "AssetReferenceDialog.h"
 #include "ScriptProjectSearchDialog.h"
 #include "ProjectExplorerWidget.h"
-#include "ProjectSettingsDialog.h"
 #include "ProjectRuntimeConfigurationDialog.h"
+#include "FilePickerHelper.h"
 #include "DesktopRunPanel.h"
 #include "FileAssociationDialog.h"
 #include "AboutDialog.h"
@@ -28,6 +28,7 @@
 #include "../core/Util.h"
 #include "../core/ScriptConverter.h"
 #include "../core/MapFileEditor.h"
+#include "../core/MapSceneLists.h"
 #include "../core/ProjectManager.h"
 #include "../core/WindowPlacement.h"
 #include "../core/EditorSettings.h"
@@ -41,9 +42,12 @@
 #include "../core/FocusedContentPlaytest.h"
 #include "../core/INIFileEditor.h"
 #include "../core/StoryGraphResourceContext.h"
+#include "../../src/Resource/ResourceCatalog.h"
 
 #include <QApplication>
+#include <QAbstractSpinBox>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QComboBox>
 #include <QDateTime>
 #include <QHBoxLayout>
@@ -59,6 +63,8 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QInputDialog>
+#include <QJsonDocument>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QUrl>
 #include <QFileInfo>
@@ -68,12 +74,15 @@
 #include <QProgressDialog>
 #include <QActionGroup>
 #include <QBrush>
+#include <QPainter>
 #include <QEvent>
 #include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QKeySequence>
 #include <QMenu>
 #include <QScreen>
+#include <QScrollArea>
+#include <QShortcut>
 #include <QDockWidget>
 #include <QTimer>
 #include <QLineEdit>
@@ -86,10 +95,40 @@
 #include <algorithm>
 #include <optional>
 #include <string>
+#include <utility>
 
 static QSettings createSettings()
 {
     return EditorSettings::create();
+}
+
+static QIcon playtestIcon(bool stop, ThemeManager::Theme theme)
+{
+    QPixmap icon(48, 48);
+    icon.fill(Qt::transparent);
+    QPainter painter(&icon);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    const bool dark = theme == ThemeManager::Theme::Dark;
+    if (stop)
+    {
+        painter.setBrush(dark ? QColor("#ff827a") : QColor("#b83630"));
+        painter.drawRoundedRect(QRectF(10, 10, 28, 28), 3, 3);
+    }
+    else
+    {
+        painter.setBrush(dark ? QColor("#78d8a4") : QColor("#167644"));
+        painter.drawPolygon(QPolygonF{{11, 6}, {41, 24}, {11, 42}});
+    }
+    painter.end();
+    return QIcon(icon);
+}
+
+static bool isWalkableTile(const MapFileEditor& map, const QPoint& tile)
+{
+    constexpr int walkBlocked = static_cast<int>(TileObstacle::Trans) |
+        static_cast<int>(TileObstacle::Obstacle);
+    return (map.getTileObstacle(tile.x(), tile.y()) & walkBlocked) == 0;
 }
 
 struct MapFileProbe
@@ -224,11 +263,12 @@ static MapFileProbe probeMapFile(
     return probe;
 }
 
-MainWindow::MainWindow(QWidget* parent)
+MainWindow::MainWindow(QWidget* parent, const QString& initialProjectPath)
     : QMainWindow(parent)
     , ui(new Ui::MainWindow)
 {
     ui->setupUi(this);
+    qApp->installEventFilter(this);
     setupProjectExplorer();
     setupWorkspaceHome();
 
@@ -238,6 +278,8 @@ MainWindow::MainWindow(QWidget* parent)
     statusLabel->setObjectName(QStringLiteral("mainStatusLabel"));
     ui->statusBar->addWidget(statusLabel, 1);
     setupDesktopRun();
+    setupWorkspaceActions();
+    defaultDockState = saveState();
 
     for (int i = 0; i < maxRecentFiles; ++i)
     {
@@ -254,17 +296,14 @@ MainWindow::MainWindow(QWidget* parent)
         &QAction::triggered,
         this,
         &MainWindow::onExportAndroidExternalResource);
-    connect(ui->newProjectAction, &QAction::triggered, this, &MainWindow::onNewProject);
-    connect(ui->openProjectAction, &QAction::triggered, this, &MainWindow::onOpenProject);
-    connect(ui->saveProjectAction, &QAction::triggered, this, &MainWindow::onSaveProject);
-    auto* saveContent = new QAction(tr("保存当前内容"), this);
+    auto* saveContent = new QAction(tr("保存"), this);
     saveContent->setObjectName("saveCurrentContentAction");
     saveContent->setEnabled(false);
     saveContent->setIcon(style()->standardIcon(QStyle::SP_DialogSaveButton));
-    saveContent->setToolTip(tr("保存当前活动编辑页。项目资源位置和窗口会话由“保存项目设置”单独保存。"));
-    ui->fileMenu->insertAction(ui->saveProjectAction, saveContent);
-    ui->mainToolBar->insertAction(ui->saveProjectAction, saveContent);
-    ui->mainToolBar->removeAction(ui->saveProjectAction);
+    saveContent->setToolTip(tr("保存当前编辑页"));
+    saveContent->setShortcut(QKeySequence::Save);
+    ui->fileMenu->insertAction(ui->saveAsAction, saveContent);
+    ui->mainToolBar->insertAction(ui->saveAllAction, saveContent);
     connect(saveContent, &QAction::triggered, this, [this]()
     {
         const auto* sub = ui->mdiArea->activeSubWindow();
@@ -279,8 +318,6 @@ MainWindow::MainWindow(QWidget* parent)
         else if (document->metaObject()->indexOfMethod("onSaveFile()") >= 0) QMetaObject::invokeMethod(document, "onSaveFile", Qt::DirectConnection);
     });
 
-    connect(ui->projectSettingsAction, &QAction::triggered,
-        this, &MainWindow::onProjectSettings);
     connect(ui->runtimeConfigurationAction, &QAction::triggered,
         this, &MainWindow::onProjectRuntimeConfiguration);
     connect(ui->openImageEditorAction, &QAction::triggered, this, &MainWindow::onOpenImageEditor);
@@ -292,11 +329,12 @@ MainWindow::MainWindow(QWidget* parent)
     connect(ui->openDialogueEditorAction, &QAction::triggered, this, &MainWindow::onOpenDialogueEditor);
     connect(ui->openNpcDataEditorAction, &QAction::triggered, this, &MainWindow::onOpenNpcDataEditor);
     connect(ui->openResourceProfileEditorAction, &QAction::triggered, this, &MainWindow::onOpenResourceProfileEditor);
-    connect(ui->assetReferenceSearchAction, &QAction::triggered,
-        this, &MainWindow::onFindAssetReferences);
+    connect(ui->assetReferenceCheckAction, &QAction::triggered,
+        this, &MainWindow::onCheckAssetReferences);
     connect(ui->scriptProjectSearchAction, &QAction::triggered,
         this, &MainWindow::onFindProjectScripts);
     connect(ui->setAssetsPathAction, &QAction::triggered, this, &MainWindow::onSetAssetsPath);
+    connect(ui->selectGameAction, &QAction::triggered, this, &MainWindow::onSelectGame);
     connect(ui->fileAssociationAction, &QAction::triggered,
         this, &MainWindow::onFileAssociations);
 #ifndef Q_OS_WIN
@@ -344,28 +382,39 @@ MainWindow::MainWindow(QWidget* parent)
     onThemeChanged(ThemeManager::instance().currentTheme());
 
     QSettings settings = createSettings();
-    recentFiles = settings.value("recentFiles").toStringList();
+    const QString savedResourceDirectory = settings.value("assetsPath").toString();
+    const auto savedGame = settings.value("gameDirectorySelection").toMap();
+    if (!savedGame.isEmpty() &&
+        savedGame.value("collectionRoot").toString() == savedResourceDirectory)
+    {
+        directorySelection = ResourcePackScanner::resolveActivePack(
+            savedResourceDirectory, savedGame.value("gameId").toString(),
+            savedGame.value("entryKey").toString());
+        if (!directorySelection.isReady() ||
+            EditorAssetPath::comparisonKey(directorySelection.activeRoot) !=
+                EditorAssetPath::comparisonKey(savedGame.value("activeRoot").toString()))
+        {
+            directorySelection = {};
+            if (QFileInfo(savedResourceDirectory).isDir())
+                directorySelection.collectionRoot = savedResourceDirectory;
+        }
+    }
+    else
+    {
+        directorySelection = ResourcePackScanner::resolveActivePack(
+            savedResourceDirectory, QString());
+        resolveDirectoryForPack(directorySelection);
+    }
+    recentFiles = settings.value(recentFilesSettingsKey()).toStringList();
     updateRecentFileActions();
 
     bool restoredProject = false;
-    const QString lastProject = settings.value("lastProject").toString();
-    if (!lastProject.isEmpty() && QFileInfo::exists(lastProject))
+    if (!initialProjectPath.isEmpty() && QFileInfo::exists(initialProjectPath))
     {
-        if (ProjectManager::instance().openProject(lastProject) && applyProjectSettings())
-        {
-            restoredProject = true;
-        }
-        else
-        {
+        restoredProject = ProjectManager::instance().openProject(initialProjectPath) &&
+            applyProjectSettings();
+        if (!restoredProject)
             ProjectManager::instance().closeProject();
-            settings.remove("lastProject");
-            EditorSettings::synchronize(settings);
-        }
-    }
-    else if (!lastProject.isEmpty())
-    {
-        settings.remove("lastProject");
-        EditorSettings::synchronize(settings);
     }
 
     if (!restoredProject)
@@ -376,10 +425,15 @@ MainWindow::MainWindow(QWidget* parent)
             restoreGeometry(savedGeometry);
         if (!savedState.isEmpty())
             restoreState(savedState);
+        else
+            desktopRunDock->hide();
     }
 
     recoverFileTransactions(activeAssetsPath());
+    updateWindowTitle();
     refreshProjectWorkspace();
+    if (!restoredProject)
+        restoreProjectDocumentSession();
     refreshDesktopRunProjectContext();
     QTimer::singleShot(
         0,
@@ -389,8 +443,15 @@ MainWindow::MainWindow(QWidget* parent)
 
 MainWindow::~MainWindow()
 {
+    qApp->removeEventFilter(this);
+    // MDI teardown can change focus and activate another tab after this destructor.
+    disconnect(qApp, nullptr, this, nullptr);
+    disconnect(ui->mdiArea, &QMdiArea::subWindowActivated, this, &MainWindow::onSubWindowActivated);
     for (QMdiSubWindow* subWindow : ui->mdiArea->subWindowList())
     {
+        disconnect(subWindow, nullptr, this, nullptr);
+        if (QWidget* widget = subWindow->widget())
+            disconnect(widget, nullptr, this, nullptr);
         if (auto* batchWindow =
                 qobject_cast<BatchConvertWindow*>(subWindow->widget()))
         {
@@ -406,6 +467,67 @@ void MainWindow::prepareForApplicationExit()
         storyGraphWindow->cancelAnalysis();
     if (desktopRunCoordinator)
         desktopRunCoordinator->prepareForApplicationExit();
+}
+
+void MainWindow::setupWorkspaceActions()
+{
+    currentGameAction = new QAction(this);
+    currentGameAction->setObjectName("currentGameAction");
+    ui->mainToolBar->insertAction(ui->openResourceProfileEditorAction, currentGameAction);
+    connect(currentGameAction, &QAction::triggered, this, &MainWindow::onSelectGame);
+    connect(ui->newGameAction, &QAction::triggered, this, &MainWindow::onNewGame);
+    connect(ui->importGameAction, &QAction::triggered, this, &MainWindow::onImportGame);
+    connect(ui->openDocumentAction, &QAction::triggered, this, [this]()
+    {
+        const auto path = QFileDialog::getOpenFileName(this, tr("打开文件"), activeAssetsPath());
+        if (!path.isEmpty()) openFileByType(path);
+    });
+    connect(ui->saveAsAction, &QAction::triggered, this, [this]()
+    {
+        auto* sub = ui->mdiArea->activeSubWindow();
+        if (!sub) return;
+        auto* document = sub->widget();
+        QMetaObject::invokeMethod(document, qobject_cast<MapEditorWindow*>(document)
+            ? "onSaveMapAs" : "onSaveAs", Qt::DirectConnection);
+    });
+    connect(ui->saveAllAction, &QAction::triggered, this, [this]()
+    {
+        if (confirmPendingEdits({}))
+            ui->statusBar->showMessage(tr("所有修改已保存"), 3000);
+    });
+    connect(ui->publishInfoAction, &QAction::triggered, this, [this]() { showProfilePage(true); });
+    connect(ui->publishPackageAction, &QAction::triggered, this, [this]() { showProfilePage(true, true); });
+    connect(ui->editProfileTextAction, &QAction::triggered, this, [this]()
+    {
+        openProfileText(ResourcePackScanner::manifestPath(activeAssetsPath()));
+    });
+    connect(ui->sceneMenu, &QMenu::aboutToShow, this, [this]()
+    {
+        populateSceneMenu(ui->sceneMenu);
+        if (ui->sceneMenu->isEmpty())
+            ui->sceneMenu->addAction(ui->runtimeConfigurationAction);
+    });
+    connect(ui->runHistoryAction, &QAction::triggered, this, [this]()
+    {
+        desktopRunDock->show();
+        desktopRunDock->raise();
+        if (auto* details = desktopRunPanel->findChild<QToolButton*>("desktopRunDetailsToggleButton"))
+            details->setChecked(true);
+    });
+    connect(ui->restoreLayoutAction, &QAction::triggered, this, [this]()
+    {
+        restoreState(defaultDockState);
+        projectExplorerDock->setVisible(!activeAssetsPath().isEmpty());
+        desktopRunDock->hide();
+        ui->mainToolBar->show();
+    });
+    connect(ui->usageAction, &QAction::triggered, this, [this]()
+    {
+        QMessageBox::information(this, tr("使用说明"),
+            tr("在“游戏”菜单中选择资源目录，打开已有游戏，或新建游戏和 MOD。\n\n"
+               "双击左侧的文件，或从“内容编辑”选择编辑器。保存依赖资源时，会在当前游戏中创建副本。\n\n"
+               "从“试玩”选择场景，在“发布”中填写版本信息并生成资源包。"));
+    });
 }
 
 void MainWindow::setupLanguageMenu()
@@ -426,12 +548,20 @@ void MainWindow::setupLanguageMenu()
         connect(action, &QAction::triggered, this, &MainWindow::onLanguageSelected);
     }
 
-    ui->menuBar->insertMenu(ui->themeMenu->menuAction(), languageMenu);
+    ui->windowMenu->addSeparator();
+    ui->windowMenu->addMenu(languageMenu);
+    ui->windowMenu->addMenu(ui->themeMenu);
+    ui->windowMenu->addAction(ui->restoreLayoutAction);
     retranslateDynamicUi();
 }
 
 void MainWindow::retranslateDynamicUi()
 {
+    if (auto* save = findChild<QAction*>("saveCurrentContentAction"))
+    {
+        save->setText(tr("保存"));
+        save->setToolTip(tr("保存当前编辑页"));
+    }
     if (languageMenu)
         languageMenu->setTitle(tr("语言(&L)"));
 
@@ -469,15 +599,9 @@ void MainWindow::retranslateDynamicUi()
             }
         });
     if (projectExplorerDock)
-        projectExplorerDock->setWindowTitle(tr("项目"));
+        projectExplorerDock->setWindowTitle(tr("资源"));
     if (desktopRunDock)
         desktopRunDock->setWindowTitle(tr("试玩"));
-    if (desktopRunAction)
-    {
-        desktopRunAction->setText(tr("试玩"));
-        desktopRunAction->setStatusTip(
-            tr("试玩当前地图、当前脚本或项目默认场景"));
-    }
     if (desktopRunStopAction)
     {
         desktopRunStopAction->setText(tr("停止试玩"));
@@ -487,32 +611,8 @@ void MainWindow::retranslateDynamicUi()
     for (QMdiSubWindow* subWindow :
          ui->mdiArea->subWindowList())
     {
-        if (QAction* action =
-                subWindow->findChild<QAction*>(
-                    QStringLiteral(
-                        "desktopRunCurrentMapAction")))
-        {
-            action->setText(tr("试玩当前地图"));
-            action->setToolTip(
-                tr("使用当前地图和已打开的 NPC、物体列表试玩"));
-        }
-        if (QPushButton* button =
-                subWindow->findChild<QPushButton*>(
-                    QStringLiteral(
-                        "desktopRunCurrentScriptButton")))
-        {
-            button->setText(tr("试玩当前脚本"));
-            button->setToolTip(
-                tr("在选定场景中从头执行当前脚本，包括尚未保存的修改"));
-        }
-        if (auto* button = subWindow->findChild<QPushButton*>("scriptRunSetupButton"))
-        {
-            button->setText(tr("试玩设置…"));
-            button->setToolTip(tr("选择脚本运行时使用的地图、玩家起点及NPC；配置可反复使用"));
-        }
-        if (auto* guide = subWindow->findChild<QLabel*>("scriptRunGuideLabel"))
-            guide->setText(tr("点击“试玩当前脚本”从头执行当前内容，包含尚未保存的修改；“试玩设置”可选择地图和玩家起点。"));
-        if (auto* action = subWindow->findChild<QAction*>("npcPlaytestCurrentListAction")) action->setText(tr("试玩当前列表"));
+        if (auto* choose = subWindow->findChild<QAction*>("chooseDialogueMapAction"))
+            choose->setText(tr("选择其他地图…"));
         if (QToolButton* button =
                 subWindow->findChild<QToolButton*>(
                     QStringLiteral(
@@ -576,11 +676,51 @@ void MainWindow::onLanguageSelected()
     retranslateDynamicUi();
 }
 
+bool MainWindow::eventFilter(QObject* watched, QEvent* event)
+{
+    if (event->type() == QEvent::Wheel)
+    {
+        auto* control = qobject_cast<QWidget*>(watched);
+        if (control && ui->mdiArea->isAncestorOf(control) &&
+            (qobject_cast<QAbstractSpinBox*>(control) || qobject_cast<QComboBox*>(control)) &&
+            !control->hasFocus() && !control->isAncestorOf(QApplication::focusWidget()))
+        {
+            event->ignore();
+            return true;
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
 QMdiSubWindow* MainWindow::createMdiSubWindow(
     QWidget* widget,
     const QString& title,
     bool authoringSurface)
 {
+    auto mainWindowKeys = QKeySequence::keyBindings(QKeySequence::Save);
+    mainWindowKeys.append(ui->openDocumentAction->shortcut());
+    mainWindowKeys.append(ui->saveAllAction->shortcut());
+    for (auto* action : widget->findChildren<QAction*>())
+    {
+        if (action->objectName() == "magicPlaytestAction" ||
+            action->objectName() == "goodsShopPlaytestAction" ||
+            action->objectName() == "dialoguePlaytestAction")
+        {
+            action->setVisible(false);
+        }
+        auto keys = action->shortcuts();
+        const auto oldSize = keys.size();
+        for (const auto& key : mainWindowKeys)
+            keys.removeAll(key);
+        if (keys.size() != oldSize)
+            action->setShortcuts(keys);
+        if (action->shortcutContext() == Qt::WindowShortcut)
+            action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    }
+    for (auto* shortcut : widget->findChildren<QShortcut*>())
+        if (mainWindowKeys.contains(shortcut->key()))
+            shortcut->setEnabled(false);
+
     auto subWindow = new DarkMdiSubWindow(ui->mdiArea);
     subWindow->setProperty(
         "editorAuthoringSurface",
@@ -608,7 +748,7 @@ QMdiSubWindow* MainWindow::createMdiSubWindow(
     updateWorkspaceHome();
     connect(subWindow, &QObject::destroyed, this, [this]()
     {
-        QTimer::singleShot(0, this, [this]() { updateWorkspaceHome(); });
+        QTimer::singleShot(0, this, [this]() { updateWorkspaceHome(); updateSaveActionStates(); });
     });
     connectDocumentEditCommandState(widget);
     updateEditActionStates();
@@ -617,50 +757,123 @@ QMdiSubWindow* MainWindow::createMdiSubWindow(
 
 void MainWindow::setupWorkspaceHome()
 {
-    workspaceHome = new QWidget(ui->centralWidget);
+    // The inactive home page must not force the window taller when run details open.
+    auto* homeScroll = new QScrollArea(ui->centralWidget);
+    homeScroll->setFrameShape(QFrame::NoFrame);
+    homeScroll->setWidgetResizable(true);
+    auto* homeContents = new QWidget;
+    homeScroll->setWidget(homeContents);
+    workspaceHome = homeScroll;
     workspaceHome->setObjectName("workspaceHome");
     workspaceStack = new QStackedWidget(ui->centralWidget);
     ui->centralWidget->layout()->removeWidget(ui->mdiArea);
     workspaceStack->addWidget(workspaceHome);
     workspaceStack->addWidget(ui->mdiArea);
     ui->centralWidget->layout()->addWidget(workspaceStack);
-    auto* outer = new QVBoxLayout(workspaceHome);
+    auto* outer = new QVBoxLayout(homeContents);
     outer->addStretch();
-    auto* card = new QWidget(workspaceHome);
+    auto* card = new QWidget(homeContents);
     card->setMinimumWidth(440);
     card->setMaximumWidth(660);
     auto* layout = new QVBoxLayout(card);
     layout->setSpacing(16);
-    auto* title = new QLabel(tr("开始编辑"), card);
-    QFont titleFont = title->font(); titleFont.setPointSize(20); titleFont.setBold(true); title->setFont(titleFont);
+    auto* title = new QLabel(card);
+    title->setObjectName("workspaceHeading");
+    title->setTextFormat(Qt::PlainText);
+    title->setWordWrap(true);
+    QFont titleFont = title->font();
+    titleFont.setPointSize(20);
+    titleFont.setBold(true);
+    title->setFont(titleFont);
     layout->addWidget(title);
+    auto* summary = new QLabel(card);
+    summary->setObjectName("workspaceGameSummary");
+    summary->setTextFormat(Qt::PlainText);
+    summary->setWordWrap(true);
+    layout->addWidget(summary);
     auto* context = new QLabel(card);
     context->setObjectName("workspaceResourceContext");
+    context->setTextFormat(Qt::PlainText);
+    context->setTextInteractionFlags(Qt::TextSelectableByMouse);
     context->setWordWrap(true);
     layout->addWidget(context);
+
     auto* grid = new QGridLayout();
     grid->setSpacing(12);
-    const QList<QPair<QString, QAction*>> entries = {{tr("地图与场景"), ui->openMapEditorAction},
-        {tr("游戏界面"), ui->openMenuEditorAction}, {tr("剧情脚本"), ui->openScriptEditorAction}, {tr("图像素材"), ui->openImageEditorAction}};
+    auto* shortcuts = new QHBoxLayout();
+    const auto buttonFor = [card](QAction* action)
+    {
+        auto* button = new QPushButton(action->text(), card);
+        button->setObjectName("home_" + action->objectName());
+        button->setEnabled(action->isEnabled());
+        connect(action, &QAction::changed, button, [action, button]()
+        {
+            button->setText(action->text());
+            button->setEnabled(action->isEnabled());
+        });
+        connect(button, &QPushButton::clicked, action, &QAction::trigger);
+        return button;
+    };
+    const QList<QAction*> entries = {ui->openMapEditorAction, ui->openMenuEditorAction,
+        ui->openScriptEditorAction, ui->openImageEditorAction, ui->openMagicEditorAction,
+        ui->openGoodsShopEditorAction, ui->openDialogueEditorAction, ui->openNpcDataEditorAction};
     for (int index = 0; index < entries.size(); ++index)
     {
-        auto* button = new QPushButton(entries[index].first, card);
-        button->setObjectName("workspaceEdit" + QString::number(index));
-        button->setMinimumHeight(48);
-        connect(button, &QPushButton::clicked, entries[index].second, &QAction::trigger);
+        auto* button = buttonFor(entries[index]);
+        button->setProperty("contentEntry", true);
+        button->setMinimumHeight(44);
         grid->addWidget(button, index / 2, index % 2);
     }
     layout->addLayout(grid);
-    auto* instructions = new QLabel(tr("打开项目 → 选择内容 → 修改并保存 → 试玩\n项目会自动载入自己的资源位置；需要更换时使用“文件 → 项目设置”。"), card);
-    instructions->setWordWrap(true);
-    layout->addWidget(instructions);
-    auto* projects = new QHBoxLayout();
-    auto* open = new QPushButton(tr("打开项目…"), card);
-    connect(open, &QPushButton::clicked, this, &MainWindow::onOpenProject);
-    auto* create = new QPushButton(tr("新建项目…"), card);
-    connect(create, &QPushButton::clicked, this, &MainWindow::onNewProject);
-    projects->addWidget(open); projects->addWidget(create); projects->addStretch();
-    layout->addLayout(projects);
+    auto* startGrid = new QGridLayout();
+    startGrid->setSpacing(12);
+    auto* choose = buttonFor(ui->setAssetsPathAction);
+    choose->setMinimumHeight(46);
+    startGrid->addWidget(choose, 0, 0, 1, 2);
+    auto* add = buttonFor(ui->newGameAction);
+    auto* importButton = buttonFor(ui->importGameAction);
+    add->setMinimumHeight(46);
+    importButton->setMinimumHeight(46);
+    startGrid->addWidget(add, 1, 0);
+    startGrid->addWidget(importButton, 1, 1);
+    startGrid->addWidget(buttonFor(ui->editProfileTextAction), 2, 0, 1, 2);
+    layout->addLayout(startGrid);
+    shortcuts->addWidget(buttonFor(ui->selectGameAction));
+    shortcuts->addWidget(buttonFor(ui->batchConvertAction));
+    auto* recentDocuments = new QToolButton(card);
+    recentDocuments->setObjectName("workspaceRecentDocuments");
+    recentDocuments->setPopupMode(QToolButton::InstantPopup);
+    recentDocuments->setMenu(ui->recentFilesMenu);
+    shortcuts->addWidget(recentDocuments);
+    auto* recentDirectories = new QToolButton(card);
+    recentDirectories->setObjectName("workspaceRecentDirectories");
+    recentDirectories->setPopupMode(QToolButton::InstantPopup);
+    auto* recentMenu = new QMenu(recentDirectories);
+    recentDirectories->setMenu(recentMenu);
+    connect(recentMenu, &QMenu::aboutToShow, this, [this, recentMenu]()
+    {
+        recentMenu->clear();
+        const auto current = activeAssetsPath();
+        for (const auto& path : createSettings().value("recentGameDirectories").toStringList())
+        {
+            if (path == current) continue;
+            GameProfile profile;
+            profile.loadFromFile(ResourcePackScanner::manifestPath(path));
+            auto* action = recentMenu->addAction(profile.name.isEmpty() ? QDir::toNativeSeparators(path)
+                : profile.name + "    " + QDir::toNativeSeparators(path));
+            action->setEnabled(QFileInfo(path).isDir());
+            connect(action, &QAction::triggered, this, [this, path]() { requestAssetsPathChange(path); });
+        }
+        if (recentMenu->isEmpty())
+            recentMenu->addAction(tr("还没有打开过目录"))->setEnabled(false);
+    });
+    shortcuts->addWidget(recentDirectories);
+    shortcuts->addStretch();
+    layout->addLayout(shortcuts);
+    auto* homePlay = new QPushButton(tr("试玩"), card);
+    homePlay->setObjectName("homePlay");
+    layout->addWidget(homePlay);
+    connect(homePlay, &QPushButton::clicked, this, &MainWindow::playtestActiveTarget);
     outer->addWidget(card, 0, Qt::AlignHCenter);
     outer->addStretch();
     updateWorkspaceHome();
@@ -672,13 +885,64 @@ void MainWindow::updateWorkspaceHome()
     const bool empty = ui->mdiArea->subWindowList().isEmpty();
     workspaceStack->setCurrentWidget(empty ? workspaceHome : ui->mdiArea);
     if (!empty) return;
-    const auto& project = ProjectManager::instance();
-    const bool available = project.isProjectOpen() || !resourceCollectionRoot().isEmpty();
-    workspaceHome->findChild<QLabel*>("workspaceResourceContext")->setText(project.isProjectOpen()
-        ? tr("当前项目：%1\n资源包：%2").arg(QFileInfo(project.projectFilePath()).completeBaseName(), QFileInfo(activeAssetsPath()).fileName())
-        : tr("先打开或新建项目，再选择要编辑的内容。"));
-    for (int index = 0; index < 4; ++index)
-        workspaceHome->findChild<QPushButton*>("workspaceEdit" + QString::number(index))->setEnabled(available);
+    const bool project = ProjectManager::instance().isProjectOpen();
+    const QString directory = activeAssetsPath();
+    const bool editing = !directory.isEmpty() && (project || directorySelection.hasActivePack());
+    const bool loose = !editing && !directory.isEmpty();
+    const bool repair = loose && ResourcePackScanner::hasManifest(directory);
+    const QString root = resourceCollectionRoot();
+    const bool collection = !root.isEmpty();
+    workspaceHome->findChild<QLabel*>("workspaceHeading")->setText(editing
+        ? (project ? QFileInfo(directory).fileName() : gameName())
+        : repair ? tr("游戏配置无效") : loose ? tr("素材目录")
+        : collection ? tr("选择或新建游戏") : tr("打开游戏资源"));
+    auto* summary = workspaceHome->findChild<QLabel*>("workspaceGameSummary");
+    QStringList details;
+    if (editing && !project)
+    {
+        const auto& profile = directorySelection.activePack.profile;
+        const auto version = QString::fromStdString(profile.releaseMetadata.displayVersion).trimmed();
+        if (!version.isEmpty()) details << tr("版本 %1").arg(version);
+        QStringList bases;
+        for (const auto& id : profile.dependencyId.split(',', Qt::SkipEmptyParts))
+        {
+            const auto& games = directorySelection.availablePacks;
+            const auto game = std::find_if(games.cbegin(), games.cend(), [&](const auto& pack)
+                { return pack.profile.id.compare(id.trimmed(), Qt::CaseInsensitive) == 0; });
+            bases << (game == games.cend() || game->profile.name.isEmpty() ? id.trimmed() : game->profile.name);
+        }
+        if (!bases.isEmpty()) details << tr("依赖游戏 %1").arg(bases.join(tr("、")));
+    }
+    summary->setText(details.join(QStringLiteral("    ")));
+    summary->setVisible(!details.isEmpty());
+    workspaceHome->findChild<QLabel*>("workspaceResourceContext")->setText(repair
+        ? tr("无法识别 game_profile.ini，请检查 [Game] 下的 Id。\n%1").arg(QDir::toNativeSeparators(directory))
+        : loose ? tr("可以浏览和编辑素材。新建或导入游戏后即可试玩。\n%1").arg(QDir::toNativeSeparators(directory))
+        : editing
+        ? QDir::toNativeSeparators(directory)
+        : collection ? tr("资源目录  %1").arg(QDir::toNativeSeparators(root))
+        : tr("选择资源根目录（例如 assets）来管理多个游戏，或直接选择含 game_profile.ini 的游戏文件夹。"));
+    for (auto* button : workspaceHome->findChildren<QPushButton*>())
+        if (button->property("contentEntry").toBool())
+            button->setVisible(editing);
+    const auto show = [this](QAction* action, bool visible)
+    {
+        workspaceHome->findChild<QPushButton*>("home_" + action->objectName())->setVisible(visible);
+    };
+    show(ui->setAssetsPathAction, !editing);
+    show(ui->selectGameAction, !editing && !project && collection);
+    show(ui->newGameAction, !editing && !project);
+    show(ui->importGameAction, !editing && !project);
+    show(ui->batchConvertAction, !editing);
+    show(ui->editProfileTextAction, repair);
+    auto* games = workspaceHome->findChild<QToolButton*>("workspaceRecentDirectories");
+    games->setText(tr("最近打开的游戏"));
+    const auto recentGames = createSettings().value("recentGameDirectories").toStringList();
+    games->setVisible(!project && std::any_of(recentGames.cbegin(), recentGames.cend(),
+        [&directory](const QString& path) { return path != directory; }));
+    auto* documents = workspaceHome->findChild<QToolButton*>("workspaceRecentDocuments");
+    documents->setText(tr("最近编辑的文件"));
+    documents->setVisible(editing && !recentFiles.isEmpty());
 }
 
 void MainWindow::setupProjectExplorer()
@@ -701,11 +965,25 @@ void MainWindow::setupProjectExplorer()
             openFileByType(filePath);
         });
     connect(projectExplorerWidget,
+        &ProjectExplorerWidget::resourceActionRequested, this, &MainWindow::handleResourceAction);
+    connect(projectExplorerWidget,
         &ProjectExplorerWidget::documentActivationRequested,
         this, [this](const QString& filePath)
         {
             activateRegisteredDocument(filePath);
         });
+}
+
+void MainWindow::populateSceneMenu(QMenu* menu)
+{
+    menu->clear();
+    for (const auto& [id, name] : desktopRunPanel->sceneChoices())
+    {
+        const QString label = QString(name).replace('&', "&&");
+        auto* play = menu->addAction(menu == ui->sceneMenu ? label : tr("试玩场景“%1”").arg(label));
+        play->setData(id);
+        connect(play, &QAction::triggered, this, [this, sceneId = id]() { runSavedScene(sceneId); });
+    }
 }
 
 void MainWindow::setupDesktopRun()
@@ -745,6 +1023,9 @@ void MainWindow::setupDesktopRun()
     toggleAction->setObjectName(
         QStringLiteral("desktopRunToggleAction"));
     ui->windowMenu->addAction(toggleAction);
+    desktopRunPanel->setRunButtonsVisible(false);
+    connect(desktopRunPanel, &DesktopRunPanel::selectedSceneChanged,
+        this, &MainWindow::refreshPlaytestTargetPresentation);
 
     desktopRunAction = new QAction(this);
     desktopRunAction->setObjectName(
@@ -760,6 +1041,23 @@ void MainWindow::setupDesktopRun()
     ui->mainToolBar->addSeparator();
     ui->mainToolBar->addAction(desktopRunAction);
     ui->mainToolBar->addAction(desktopRunStopAction);
+    if (auto* button = qobject_cast<QToolButton*>(ui->mainToolBar->widgetForAction(desktopRunAction)))
+    {
+        button->setObjectName("playtestToolButton");
+        auto* menu = new QMenu(button);
+        button->setPopupMode(QToolButton::MenuButtonPopup);
+        button->setMenu(menu);
+        connect(menu, &QMenu::aboutToShow, this, [this, menu]()
+        {
+            populateSceneMenu(menu);
+            if (!menu->isEmpty())
+                menu->addSeparator();
+            menu->addAction(ui->runtimeConfigurationAction);
+            menu->addAction(ui->runHistoryAction);
+        });
+    }
+    ui->playtestMenu->insertAction(ui->sceneMenu->menuAction(), desktopRunAction);
+    ui->playtestMenu->insertAction(ui->runtimeConfigurationAction, desktopRunStopAction);
 
     connect(
         desktopRunAction,
@@ -914,19 +1212,23 @@ void MainWindow::compactDesktopRunDock()
         Qt::Vertical);
 }
 
+bool MainWindow::hasPlayableDirectory() const
+{
+    if (ProjectManager::instance().isProjectOpen())
+        return !activeAssetsPath().isEmpty();
+    return directorySelection.hasActivePack() && !directorySelection.activePack.profile.resourceOnly;
+}
+
 void MainWindow::refreshDesktopRunProjectContext()
 {
     const ProjectManager& projectManager =
         ProjectManager::instance();
     desktopRunPanel->setProjectRuntimeConfiguration(
-        projectManager.isProjectOpen()
-        ? projectManager.runtimeConfiguration()
-        : ProjectRuntimeConfiguration(),
-        projectManager.isProjectOpen());
+        playtestConfiguration(), hasPlayableDirectory(), activeAssetsPath());
     desktopRunPanel->setActiveResourcePackId(
         projectManager.isProjectOpen()
         ? projectManager.activeResourcePackId()
-        : QString());
+        : directorySelection.activeResourcePackId);
 
     QSettings settings = createSettings();
     const EditorSettings::DesktopExecutableValidation
@@ -940,134 +1242,269 @@ void MainWindow::refreshDesktopRunProjectContext()
     updateDesktopRunActionStates();
 }
 
-void MainWindow::refreshPlaytestTargetPresentation()
+QString MainWindow::directorySettingsKey() const
 {
-    if (!desktopRunPanel)
-        return;
+    const auto path = EditorAssetPath::comparisonKey(activeAssetsPath());
+    return QStringLiteral("gameDirectories/") + QString::fromLatin1(
+        QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256).toHex());
+}
 
-    const ProjectManager& projectManager =
-        ProjectManager::instance();
-    if (!projectManager.isProjectOpen())
-    {
-        desktopRunPanel->setPlaytestTargetText(
-            tr("请先打开项目"));
+QString MainWindow::recentFilesSettingsKey() const
+{
+    return !ProjectManager::instance().isProjectOpen() && directorySelection.hasActivePack()
+        ? directorySettingsKey() + "/recentFiles" : QStringLiteral("recentFiles");
+}
+
+void MainWindow::rememberDirectoryDocuments()
+{
+    if (ProjectManager::instance().isProjectOpen() || directorySelection.activeRoot.isEmpty())
         return;
+    QSettings settings = createSettings();
+    auto session = captureProjectDocumentSession();
+    if (deferredDependencyReload)
+    {
+        // Once the new manifest is on disk the old provider may no longer resolve.
+        for (const auto& page : deferredDependencyReload->windows)
+            if (std::none_of(session.windows.cbegin(), session.windows.cend(),
+                    [&](const auto& open) { return open.primaryPath == page.primaryPath; }))
+                session.windows.append(page);
+    }
+    const auto json = ProjectManager::documentSessionToJson(session);
+    EditorSettings::setValueIfChanged(settings, directorySettingsKey() + "/documents",
+        QJsonDocument(json).toJson(QJsonDocument::Compact));
+    EditorSettings::synchronize(settings);
+}
+
+ProjectRuntimeConfiguration MainWindow::playtestConfiguration() const
+{
+    const auto& project = ProjectManager::instance();
+    if (project.isProjectOpen())
+        return project.runtimeConfiguration();
+    ProjectRuntimeConfiguration configuration;
+    if (!directorySelection.activeRoot.isEmpty())
+    {
+        const auto json = QJsonDocument::fromJson(
+            createSettings().value(directorySettingsKey() + "/playtest").toByteArray());
+        bool repaired = false;
+        readProjectRuntimeConfiguration(json.object(), configuration, repaired);
+    }
+    return configuration;
+}
+
+SavedSceneLaunchPreparationResult MainWindow::preparePlaytestLaunch(
+    const ProjectScene& scene, EditorRun::TargetKind targetKind,
+    const QList<DesktopRunDocumentSnapshot>& snapshots) const
+{
+    const auto& project = ProjectManager::instance();
+    if (project.isProjectOpen())
+        return prepareTransientSceneLaunch(project, desktopRunDocumentRegistry(),
+            scene, targetKind, snapshots);
+    return prepareDirectorySceneLaunch(
+        {directorySelection.collectionRoot, directorySelection.activeResourcePackId,
+         directorySelection.activeResourcePackEntryKey},
+        desktopRunDocumentRegistry(), scene, targetKind, snapshots);
+}
+
+MapEditorWindow* MainWindow::openSceneMap(const QString& mapPath) const
+{
+    const auto owner = documentWindows.value(ProjectDocumentRegistry::documentPathKey(
+        QDir(activeAssetsPath()).filePath(mapPath)));
+    return owner && !owner->property("jxqyDocumentClosed").toBool()
+        ? qobject_cast<MapEditorWindow*>(owner->widget()) : nullptr;
+}
+
+bool MainWindow::useOpenSceneLists(ProjectScene& scene) const
+{
+    auto* window = openSceneMap(scene.mapPath);
+    if (!window) return false;
+    scene.npcPath = window->linkedSceneList(true);
+    scene.objectPath = window->linkedSceneList(false);
+    for (const auto& file : window->currentProjectDocuments())
+    {
+        QString relative;
+        if (!EditorAssetPath::makeLogicalResourceRelativePath(activeAssetsPath(), file.filePath, relative)) continue;
+        if (file.type == ProjectDocumentType::NpcList) scene.npcPath = relative;
+        if (file.type == ProjectDocumentType::ObjectList) scene.objectPath = relative;
+    }
+    return true;
+}
+
+std::optional<ProjectScene> MainWindow::chooseDirectoryPlaytestScene(
+    const QString& knownMap, const MapFileEditor* loadedMap, const QPoint& preferredStart,
+    std::optional<ProjectDocumentType> currentList)
+{
+    const QString root = activeAssetsPath();
+    QString map = knownMap;
+    if (map.isEmpty() && FilePickerHelper::chooseResourceFile(this, root, {"map"},
+            {"*.map", "*.tmx"}, {}, &map).isEmpty())
+        return std::nullopt;
+
+    const bool fromMapWindow = loadedMap != nullptr;
+    if (!loadedMap)
+        if (auto* open = openSceneMap(map)) loadedMap = &open->getMapEditor();
+    MapFileEditor mapFromDisk;
+    if (!loadedMap)
+    {
+        const QString path = ContentAuthoring::resolve(root, map);
+        if (path.isEmpty() || !mapFromDisk.loadFromFile(path.toUtf8().toStdString()))
+        {
+            QMessageBox::warning(this, tr("无法试玩"), tr("无法读取地图 %1。").arg(map));
+            return std::nullopt;
+        }
+        loadedMap = &mapFromDisk;
     }
 
-    QMdiSubWindow* subWindow =
-        ui->mdiArea->activeSubWindow();
-    if (!subWindow)
-        subWindow = ui->mdiArea->currentSubWindow();
-    QWidget* document = subWindow
-        ? subWindow->widget()
-        : nullptr;
-
-    if (auto* mapWindow =
-            qobject_cast<MapEditorWindow*>(document))
-    {
-        QString fileName;
-        for (const ProjectDocumentState& state :
-             mapWindow->currentProjectDocuments())
+    const QPoint center = preferredStart.x() < 0 || preferredStart.y() < 0
+        ? QPoint(loadedMap->getWidth() / 2, loadedMap->getHeight() / 2)
+        : preferredStart;
+    std::optional<QPoint> start;
+    int nearestDistance = std::numeric_limits<int>::max();
+    for (int y = 0; y < loadedMap->getHeight(); ++y)
+        for (int x = 0; x < loadedMap->getWidth(); ++x)
         {
-            if (state.type == ProjectDocumentType::Map)
+            const QPoint tile(x, y);
+            const int distance = (tile - center).manhattanLength();
+            if (distance < nearestDistance &&
+                isWalkableTile(*loadedMap, tile) &&
+                loadedMap->getTileTrap(x, y) == 0)
             {
-                fileName = QFileInfo(
-                    state.filePath).fileName();
-                break;
+                start = tile;
+                nearestDistance = distance;
             }
         }
-        desktopRunPanel->setPlaytestTargetText(
-            fileName.isEmpty()
-            ? tr("当前地图：尚未加载")
-            : tr("当前地图：%1").arg(fileName));
-        return;
-    }
-
-    if (auto* scriptWindow =
-            qobject_cast<ScriptEditorWindow*>(document);
-        scriptWindow && scriptWindow->isRunnableScript())
+    if (!start)
     {
-        if (auto* guide = scriptWindow->findChild<QLabel*>("scriptRunGuideLabel"))
+        QMessageBox::information(this, tr("无法试玩"), tr("这张地图没有找到可作为起点的格子。"));
+        return std::nullopt;
+    }
+    ProjectScene scene;
+    scene.id = QStringLiteral("current-map");
+    scene.name = QFileInfo(map).completeBaseName();
+    scene.mapPath = map;
+    scene.playerPosition = *start;
+    if (fromMapWindow || useOpenSceneLists(scene)) return scene;
+    const auto lists = MapSceneLists::resolve(root, map);
+    for (bool npc : {true, false})
+    {
+        if (currentList && (*currentList == ProjectDocumentType::NpcList) == npc) continue;
+        auto& selected = npc ? scene.npcPath : scene.objectPath;
+        selected = npc ? lists.selectedNpc : lists.selectedObject;
+        auto choices = npc ? lists.npcs : lists.objects;
+        if (!selected.isNull() || choices.size() < 2) continue;
+        choices.append(tr("不加载"));
+        bool accepted = false;
+        selected = QInputDialog::getItem(this, tr("选择试玩场景"),
+            npc ? tr("%1 的 NPC 列表").arg(scene.name) : tr("%1 的物体列表").arg(scene.name),
+            choices, 0, false, &accepted);
+        if (!accepted) return std::nullopt;
+        if (selected == choices.last()) selected.clear();
+        MapSceneLists::remember(root, map, npc, selected);
+    }
+    return scene;
+}
+
+std::optional<ProjectScene> MainWindow::defaultContentPlaytestScene(const QString& title)
+{
+    const auto configuration = playtestConfiguration();
+    const QString selected = desktopRunPanel->selectedSceneId();
+    for (const QString& id : {selected, configuration.defaultSceneId})
+        for (const ProjectScene& scene : configuration.scenes)
+            if (scene.id == id)
+                return scene;
+    if (!ProjectManager::instance().isProjectOpen())
+        return chooseDirectoryPlaytestScene();
+    QMessageBox::information(this, title, tr("请先在试玩设置里选择一个场景。"));
+    return std::nullopt;
+}
+
+MainWindow::PlaytestTarget MainWindow::currentPlaytestTarget()
+{
+    if (!hasPlayableDirectory())
+        return {tr("试玩"), !directorySelection.hasActivePack()
+            ? tr("请先选择游戏或 MOD") : tr("公共资源不能单独试玩，请切换到游戏或 MOD"), {}};
+
+    auto* subWindow = ui->mdiArea->currentSubWindow();
+    QWidget* document = subWindow ? subWindow->widget() : nullptr;
+
+    if (auto* map = qobject_cast<MapEditorWindow*>(document); map && map->getMapEditor().isLoaded())
+    {
+        const QString fileName = QFileInfo(map->currentMapPath()).fileName();
+        return {tr("试玩当前地图"), fileName.isEmpty() ? tr("当前地图：未保存地图") : tr("当前地图：%1").arg(fileName),
+            [this, map]() { runCurrentMap(map); }};
+    }
+    if (auto* script = qobject_cast<ScriptEditorWindow*>(document);
+        script && script->isRunnableScript() && !script->isEmptyEditor())
+    {
+        const QString fileName = QFileInfo(script->currentFilePath()).fileName();
+        QString description = fileName.isEmpty() ? tr("当前脚本：未保存脚本") : tr("当前脚本：%1").arg(fileName);
+        if (script->hasUnsavedChanges())
+            description += tr("（包含尚未保存的修改）");
+        return {tr("试玩当前脚本"), description, [this, script]() { runCurrentScript(script); }};
+    }
+    if (auto* magic = qobject_cast<MagicEditorWindow*>(document); magic && !magic->isEmptyEditor())
+    {
+        return {tr("试玩当前武功"), tr("当前武功：%1").arg(magic->displayName()),
+            [magic]() { magic->requestPlaytest(); }};
+    }
+    if (auto* goods = qobject_cast<GoodsShopEditorWindow*>(document); goods && !goods->isEmptyEditor())
+    {
+        const bool shop = goods->documentKind() == GoodsShopDocumentKind::Shop;
+        return {shop ? tr("试玩当前商店") : tr("试玩当前物品"),
+            (shop ? tr("当前商店：%1") : tr("当前物品：%1")).arg(goods->displayName()),
+            [goods]() { goods->requestPlaytest(); }};
+    }
+    if (auto* dialogue = qobject_cast<DialogueEditorWindow*>(document);
+        dialogue && !dialogue->currentSectionName().isEmpty())
+    {
+        return {tr("试玩当前对话"), tr("当前对话：%1").arg(dialogue->currentSectionName()),
+            [this, dialogue]() { runCurrentDialogue(dialogue); }};
+    }
+    if (auto* entity = qobject_cast<NpcDataEditorWindow*>(document))
+    {
+        if (const auto list = entity->currentPlaytestList())
         {
-            QString sceneName;
-            const auto& configuration = projectManager.runtimeConfiguration();
-            for (const auto& scene : configuration.scenes)
-                if (scene.id == configuration.defaultSceneId) sceneName = scene.name;
-            guide->setText(sceneName.isEmpty()
-                ? tr("先点“试玩设置”选择地图和玩家起点；点击“试玩当前脚本”会从头执行当前内容，包含尚未保存的修改。")
-                : tr("试玩场景：%1。点击“试玩当前脚本”从头执行当前内容，包含尚未保存的修改；“试玩设置”可更换场景。").arg(sceneName));
+            const QString map = entity->currentPlaytestMap();
+            return {tr("试玩当前列表"), tr("当前%1列表：%2（%3）")
+                .arg(list->type == ProjectDocumentType::NpcList ? "NPC" : tr("物体"),
+                    QFileInfo(list->filePath).fileName(), map.isEmpty() ? tr("选定场景") : map),
+                [this, entity]() { runCurrentEntityList(entity); }};
         }
-        const QString fileName = QFileInfo(
-            scriptWindow->currentFilePath()).fileName();
-        desktopRunPanel->setPlaytestTargetText(
-            fileName.isEmpty()
-            ? tr("当前脚本：未保存脚本")
-            : tr("当前脚本：%1").arg(fileName));
-        return;
     }
 
-    if (auto* magicWindow =
-            qobject_cast<MagicEditorWindow*>(document))
+    const QString sceneId = desktopRunPanel->selectedSceneId();
+    auto launch = [this, sceneId]() { runSavedScene(sceneId); };
+    if (sceneId.isEmpty())
     {
-        desktopRunPanel->setPlaytestTargetText(
-            magicWindow->currentFilePath().isEmpty()
-                ? tr("当前武功：尚未选择")
-                : tr("当前武功：%1（默认场景）").arg(magicWindow->displayName()));
-        return;
+        if (!ProjectManager::instance().isProjectOpen())
+            return {tr("选择地图试玩…"), tr("选择一张地图开始试玩"), launch};
+        return {tr("试玩…"), tr("请先在试玩设置中指定默认场景"), launch};
     }
+    const bool isDefault = desktopRunPanel->selectedSceneIsDefault();
+    QString description = (isDefault ? tr("默认场景：%1") : tr("所选场景：%1"))
+        .arg(desktopRunPanel->selectedSceneName());
+    if (qobject_cast<ImageEditorWindow*>(document))
+        description += tr("，请在引用图片的内容中查看效果");
+    else if (qobject_cast<MenuEditorWindow*>(document))
+        description += tr("，保存后在游戏中打开对应界面");
+    else if (qobject_cast<NpcDataEditorWindow*>(document))
+        description += tr("，请在试玩设置中选择要加载的列表");
+    return {isDefault ? tr("试玩默认场景") : tr("试玩所选场景"), description, launch};
+}
 
-    if (auto* goodsShopWindow =
-            qobject_cast<GoodsShopEditorWindow*>(document))
-    {
-        desktopRunPanel->setPlaytestTargetText(
-            goodsShopWindow->currentFilePath().isEmpty() ? tr("当前物品或商店：尚未选择") :
-            goodsShopWindow->documentKind() == GoodsShopDocumentKind::Goods
-                ? tr("当前物品：%1（默认场景）")
-                      .arg(goodsShopWindow->displayName())
-                : tr("当前商店：%1（默认场景）")
-                      .arg(goodsShopWindow->displayName()));
+void MainWindow::refreshPlaytestTargetPresentation()
+{
+    if (!desktopRunPanel || !desktopRunAction)
         return;
-    }
-    if (auto* dialogueWindow =
-            qobject_cast<DialogueEditorWindow*>(document))
+    const auto target = currentPlaytestTarget();
+    desktopRunAction->setText(target.actionText);
+    desktopRunAction->setStatusTip(target.description);
+    desktopRunAction->setToolTip(target.description);
+    desktopRunPanel->setPlaytestTargetText(target.description);
+    if (auto* play = workspaceHome->findChild<QPushButton*>("homePlay"))
     {
-        desktopRunPanel->setPlaytestTargetText(
-            tr("当前对话：%1（默认场景）")
-                .arg(dialogueWindow->displayName()));
-        return;
+        play->setText(target.actionText);
+        play->setToolTip(target.description);
     }
-
-    if (auto* entityWindow = qobject_cast<NpcDataEditorWindow*>(document); entityWindow && entityWindow->currentPlaytestList())
-    {
-        const auto snapshot = *entityWindow->currentPlaytestList();
-        desktopRunPanel->setPlaytestTargetText(tr("当前%1列表：%2（%3）")
-            .arg(snapshot.type == ProjectDocumentType::NpcList ? "NPC" : tr("物体"), QFileInfo(snapshot.filePath).fileName(),
-                entityWindow->currentPlaytestMap().isEmpty() ? tr("选定场景") : entityWindow->currentPlaytestMap()));
-        return;
-    }
-
-    const ProjectRuntimeConfiguration& configuration =
-        projectManager.runtimeConfiguration();
-    for (const ProjectScene& scene : configuration.scenes)
-    {
-        if (scene.id != configuration.defaultSceneId)
-            continue;
-        const QString name = scene.name.isEmpty()
-            ? tr("未命名场景")
-            : scene.name;
-        desktopRunPanel->setPlaytestTargetText(
-            qobject_cast<ImageEditorWindow*>(document)
-                ? tr("默认场景：%1；图片须在引用它的内容中检查").arg(name)
-                : qobject_cast<MenuEditorWindow*>(document)
-                    ? tr("默认场景：%1；保存后在游戏中打开对应界面").arg(name)
-                    : qobject_cast<NpcDataEditorWindow*>(document)
-                        ? tr("默认场景：%1；请在试玩设置中选择要加载的列表").arg(name)
-                        : tr("默认场景：%1").arg(name));
-        return;
-    }
-
-    desktopRunPanel->setPlaytestTargetText(
-        tr("请选择地图、脚本，或设置默认场景"));
 }
 
 void MainWindow::updateDesktopRunActionStates()
@@ -1087,10 +1524,40 @@ void MainWindow::updateDesktopRunActionStates()
     const bool authoringEnabled =
         !projectAssetMigrationInProgress;
     const bool runRequestEnabled = !active;
-    desktopRunAction->setEnabled(
-        runRequestEnabled &&
-        authoringEnabled &&
-        projectManager.isProjectOpen());
+    const bool hasContent = !activeAssetsPath().isEmpty();
+    const bool hasGameDirectory = hasPlayableDirectory();
+    const bool hasProfile = projectManager.isProjectOpen() || directorySelection.hasActivePack();
+    ui->newGameAction->setEnabled(authoringEnabled && !projectManager.isProjectOpen());
+    ui->importGameAction->setEnabled(ui->newGameAction->isEnabled());
+    ui->openDocumentAction->setEnabled(authoringEnabled);
+    updateSaveActionStates();
+    ui->sceneMenu->setEnabled(authoringEnabled && hasGameDirectory && !active);
+    ui->publishInfoAction->setEnabled(authoringEnabled && hasProfile);
+    ui->publishPackageAction->setEnabled(authoringEnabled && hasProfile);
+    ui->editProfileTextAction->setEnabled(authoringEnabled && (hasProfile ||
+        (hasContent && ResourcePackScanner::hasManifest(activeAssetsPath()))));
+    ui->openMagicEditorAction->setEnabled(authoringEnabled && hasContent);
+    ui->openGoodsShopEditorAction->setEnabled(authoringEnabled && hasContent);
+    ui->openDialogueEditorAction->setEnabled(authoringEnabled && hasContent);
+    ui->assetReferenceCheckAction->setEnabled(authoringEnabled && hasContent);
+    if (currentGameAction)
+    {
+        currentGameAction->setVisible(!projectManager.isProjectOpen());
+        currentGameAction->setEnabled(authoringEnabled);
+        const QString name = gameName();
+        currentGameAction->setText(name.isEmpty()
+            ? (directorySelection.collectionRoot.isEmpty() ? tr("选择资源目录…") : tr("选择游戏…"))
+            : tr("当前游戏：%1").arg(name));
+        currentGameAction->setToolTip(directorySelection.collectionRoot.isEmpty()
+            ? ui->setAssetsPathAction->statusTip()
+            : tr("管理或切换游戏\n%1").arg(QDir::toNativeSeparators(directorySelection.collectionRoot)));
+    }
+    desktopRunAction->setEnabled(runRequestEnabled && authoringEnabled && hasGameDirectory);
+    if (auto* play = workspaceHome->findChild<QPushButton*>("homePlay"))
+    {
+        play->setVisible(hasGameDirectory);
+        play->setEnabled(desktopRunAction->isEnabled());
+    }
     desktopRunStopAction->setEnabled(
         state ==
             DesktopRunSessionCoordinatorState::Preparing ||
@@ -1099,73 +1566,34 @@ void MainWindow::updateDesktopRunActionStates()
         state ==
             DesktopRunSessionCoordinatorState::Running);
 
-    ui->saveProjectAction->setEnabled(
-        authoringEnabled &&
-        projectManager.isProjectOpen());
-    ui->newProjectAction->setEnabled(
-        authoringEnabled);
-    ui->openProjectAction->setEnabled(
-        authoringEnabled);
-    ui->projectSettingsAction->setEnabled(
-        authoringEnabled &&
-        projectManager.isProjectOpen());
     ui->runtimeConfigurationAction->setEnabled(
         authoringEnabled &&
-        projectManager.isProjectOpen());
+        hasGameDirectory);
     ui->batchConvertAction->setEnabled(
         authoringEnabled);
-    ui->exportAndroidExternalResourceAction->setEnabled(
-        authoringEnabled);
-    ui->openResourceProfileEditorAction->setEnabled(
-        authoringEnabled);
+    ui->exportAndroidExternalResourceAction->setEnabled(authoringEnabled && hasProfile);
+    ui->openResourceProfileEditorAction->setEnabled(authoringEnabled && hasProfile);
     ui->setAssetsPathAction->setEnabled(
         authoringEnabled);
     ui->setAssetsPathAction->setVisible(!projectManager.isProjectOpen());
+    const bool directoryMode = !projectManager.isProjectOpen() && authoringEnabled;
+    ui->selectGameAction->setEnabled(directoryMode && !directorySelection.collectionRoot.isEmpty());
+    ui->selectGameAction->setToolTip(directorySelection.collectionRoot.isEmpty()
+        ? ui->selectGameAction->statusTip()
+        : tr("资源目录 %1").arg(QDir::toNativeSeparators(directorySelection.collectionRoot)));
     ui->openImageEditorAction->setEnabled(
         authoringEnabled);
     ui->openMapEditorAction->setEnabled(
         authoringEnabled);
-    ui->openMenuEditorAction->setEnabled(
-        authoringEnabled);
+    ui->openMenuEditorAction->setEnabled(authoringEnabled && hasGameDirectory);
     ui->openScriptEditorAction->setEnabled(
         authoringEnabled);
     ui->openNpcDataEditorAction->setEnabled(
         authoringEnabled);
-    ui->scriptProjectSearchAction->setEnabled(
-        authoringEnabled &&
-        projectManager.isProjectOpen());
+    ui->scriptProjectSearchAction->setEnabled(authoringEnabled && hasContent);
     ui->closeCurrentAction->setEnabled(
         authoringEnabled &&
         ui->mdiArea->activeSubWindow());
-    const bool currentTargetRunEnabled =
-        runRequestEnabled &&
-        authoringEnabled &&
-        projectManager.isProjectOpen();
-    for (QMdiSubWindow* subWindow :
-         ui->mdiArea->subWindowList())
-    {
-        if (auto* action = subWindow->findChild<QAction*>("npcPlaytestCurrentListAction"))
-        {
-            auto* entity = qobject_cast<NpcDataEditorWindow*>(subWindow->widget());
-            action->setEnabled(currentTargetRunEnabled && entity && entity->currentPlaytestList().has_value());
-        }
-        if (QAction* action =
-                subWindow->findChild<QAction*>(
-                    QStringLiteral(
-                        "desktopRunCurrentMapAction")))
-        {
-            action->setEnabled(
-                currentTargetRunEnabled);
-        }
-        if (QPushButton* button =
-                subWindow->findChild<QPushButton*>(
-                    QStringLiteral(
-                        "desktopRunCurrentScriptButton")))
-        {
-            button->setEnabled(
-                currentTargetRunEnabled);
-        }
-    }
     QMdiSubWindow* activeSubWindow =
         ui->mdiArea->activeSubWindow();
     const bool activeAuthoringSurface =
@@ -1237,73 +1665,27 @@ MainWindow::desktopRunDocumentRegistry() const
             }
         };
 
-    for (QMdiSubWindow* subWindow :
-         ui->mdiArea->subWindowList())
-    {
-        QWidget* widget = subWindow->widget();
-        if (auto* scriptWindow =
-                qobject_cast<ScriptEditorWindow*>(widget))
-        {
-            includeDocuments(
-                {{scriptWindow->currentFilePath(),
-                  scriptWindow->projectDocumentType(),
-                  scriptWindow->hasUnsavedChanges()}});
-        }
-        else if (auto* mapWindow =
-                     qobject_cast<MapEditorWindow*>(widget))
-        {
-            includeDocuments(
-                mapWindow->currentProjectDocuments());
-        }
-        else if (auto* npcDataWindow =
-                     qobject_cast<NpcDataEditorWindow*>(
-                         widget))
-        {
-            includeDocuments(
-                npcDataWindow->
-                    currentProjectDocuments());
-        }
-        else if (auto* menuWindow =
-                     qobject_cast<MenuEditorWindow*>(widget))
-        {
-            includeDocuments(
-                menuWindow->currentProjectDocuments());
-        }
-        else if (auto* imageWindow =
-                     qobject_cast<ImageEditorWindow*>(widget))
-        {
-            includeDocuments(
-                imageWindow->currentProjectDocuments());
-        }
-        else if (auto* magicWindow =
-                     qobject_cast<MagicEditorWindow*>(widget))
-        {
-            includeDocuments(
-                magicWindow->currentProjectDocuments());
-        }
-        else if (auto* goodsShopWindow =
-                     qobject_cast<GoodsShopEditorWindow*>(widget))
-        {
-            includeDocuments(
-                goodsShopWindow->currentProjectDocuments());
-        }
-        else if (auto* dialogueWindow =
-                     qobject_cast<DialogueEditorWindow*>(widget))
-        {
-            includeDocuments(
-                dialogueWindow->currentProjectDocuments());
-        }
-    }
+    for (auto* subWindow : ui->mdiArea->subWindowList())
+        if (!subWindow->property("jxqyDocumentClosed").toBool())
+            includeDocuments(editorDocuments(subWindow->widget()));
     return runRegistry;
 }
 
-QList<DesktopRunDocumentSnapshot>
-MainWindow::desktopRunDocumentSnapshots() const
+static QString unnamedSceneListPath(bool npc)
 {
+    return npc ? QStringLiteral("ini/npc/__jxqy_editor_current__/current.npc")
+               : QStringLiteral("ini/obj/__jxqy_editor_current__/current.obj");
+}
+
+QList<DesktopRunDocumentSnapshot>
+MainWindow::desktopRunDocumentSnapshots(ProjectScene* currentScene) const
+{
+    const auto* currentMap = currentScene ? openSceneMap(currentScene->mapPath) : nullptr;
     QList<DesktopRunDocumentSnapshot> snapshots;
     for (QMdiSubWindow* subWindow :
          ui->mdiArea->subWindowList())
     {
+        if (subWindow->property("jxqyDocumentClosed").toBool()) continue;
         QWidget* widget = subWindow->widget();
         if (auto* scriptWindow =
                 qobject_cast<ScriptEditorWindow*>(widget))
@@ -1315,9 +1697,24 @@ MainWindow::desktopRunDocumentSnapshots() const
         else if (auto* mapWindow =
                      qobject_cast<MapEditorWindow*>(widget))
         {
-            snapshots.append(
-                mapWindow->
-                    desktopRunGenericDocumentSnapshots());
+            auto documents = mapWindow->desktopRunGenericDocumentSnapshots();
+            if (currentMap == mapWindow)
+            {
+                // Placing the first entity can create an unsaved list with no
+                // path. Only this scene's map may supply that temporary list.
+                for (auto& item : documents)
+                {
+                    const bool npc = item.type == ProjectDocumentType::NpcList;
+                    if ((!npc && item.type != ProjectDocumentType::ObjectList) || !item.filePath.isEmpty())
+                        continue;
+                    auto& path = npc ? currentScene->npcPath : currentScene->objectPath;
+                    if (!path.isEmpty()) continue;
+                    path = unnamedSceneListPath(npc);
+                    item.overlayVirtualPath = path;
+                    item.includeInOverlay = true;
+                }
+            }
+            snapshots.append(std::move(documents));
         }
         else if (auto* npcDataWindow =
                      qobject_cast<NpcDataEditorWindow*>(
@@ -1452,14 +1849,12 @@ bool MainWindow::desktopRunPrerequisitesReady(
     {
         return false;
     }
-    const ProjectManager& projectManager =
-        ProjectManager::instance();
-    if (!projectManager.isProjectOpen())
+    if (!hasPlayableDirectory())
     {
         QMessageBox::information(
             this,
             failureTitle,
-            tr("请先打开项目，再通过“试玩设置”选择地图和玩家起点。"));
+            tr("请先打开游戏或 MOD 目录。"));
         return false;
     }
 
@@ -1479,7 +1874,7 @@ bool MainWindow::desktopRunPrerequisitesReady(
             chooseDesktopGameExecutable();
         return false;
     }
-    return true;
+    return confirmDependencyIssues(tr("试玩"));
 }
 
 void MainWindow::showPlaytestProblem(
@@ -1525,16 +1920,6 @@ bool MainWindow::currentTargetVirtualPath(
         diagnosticCode =
             QStringLiteral(
                 "editor_run.current_target.outside_active_root");
-        return false;
-    }
-
-    const QFileInfo information(normalizedPath);
-    if (!information.exists() ||
-        !information.isFile())
-    {
-        diagnosticCode =
-            QStringLiteral(
-                "editor_run.current_target.formal_reference_missing");
         return false;
     }
 
@@ -1661,11 +2046,18 @@ bool MainWindow::startPreparedDesktopRunTarget(
         }
         showPlaytestProblem(
             failureTitle,
-            tr("当前内容暂时不能试玩。请检查项目运行设置和相关资源；详细原因可按需展开查看。"),
+            tr("请检查试玩设置和相关资源。展开详情可查看原因。"),
             lines.join(QLatin1Char('\n')));
         return false;
     }
 
+#ifdef JXQY_EDITOR_ENABLE_TEST_HOOKS
+    if (inspectPlaytestLaunch)
+    {
+        inspectPlaytestLaunch(*preparation.prepared);
+        return true;
+    }
+#endif
     QSettings settings = createSettings();
     const EditorSettings::DesktopExecutableValidation
         executable =
@@ -1764,73 +2156,11 @@ bool MainWindow::startPreparedDesktopRunTarget(
 
 void MainWindow::playtestActiveTarget()
 {
-    desktopRunDock->show();
-    desktopRunDock->raise();
-
-    QMdiSubWindow* subWindow =
-        ui->mdiArea->activeSubWindow();
-    if (!subWindow)
-        subWindow = ui->mdiArea->currentSubWindow();
-    QWidget* document = subWindow
-        ? subWindow->widget()
-        : nullptr;
-    if (auto* mapWindow =
-            qobject_cast<MapEditorWindow*>(document))
-    {
-        runCurrentMap(mapWindow);
+    if (!desktopRunAction->isEnabled())
         return;
-    }
-    if (auto* scriptWindow =
-            qobject_cast<ScriptEditorWindow*>(document);
-        scriptWindow && scriptWindow->isRunnableScript())
-    {
-        runCurrentScript(scriptWindow);
-        return;
-    }
-    if (auto* magicWindow =
-            qobject_cast<MagicEditorWindow*>(document))
-    {
-        runCurrentMagic(magicWindow);
-        return;
-    }
-    if (auto* goodsShopWindow =
-            qobject_cast<GoodsShopEditorWindow*>(document))
-    {
-        runCurrentGoodsShop(goodsShopWindow);
-        return;
-    }
-    if (auto* dialogueWindow =
-            qobject_cast<DialogueEditorWindow*>(document))
-    {
-        runCurrentDialogue(dialogueWindow);
-        return;
-    }
-    if (auto* entityWindow = qobject_cast<NpcDataEditorWindow*>(document); entityWindow && entityWindow->currentPlaytestList())
-    {
-        runCurrentEntityList(entityWindow);
-        return;
-    }
-
-    const ProjectManager& projectManager =
-        ProjectManager::instance();
-    if (!projectManager.isProjectOpen())
-    {
-        desktopRunPrerequisitesReady(
-            tr("无法试玩"));
-        return;
-    }
-    const QString defaultSceneId =
-        projectManager.runtimeConfiguration().
-            defaultSceneId;
-    if (defaultSceneId.isEmpty())
-    {
-        QMessageBox::information(
-            this,
-            tr("没有可试玩的内容"),
-            tr("请打开地图或脚本文档，或者在项目运行设置中指定默认场景。"));
-        return;
-    }
-    runSavedScene(defaultSceneId);
+    const auto target = currentPlaytestTarget();
+    if (target.launch)
+        target.launch();
 }
 
 void MainWindow::restorePlaytestEditingPosition()
@@ -1878,12 +2208,25 @@ bool MainWindow::runSavedScene(const QString& sceneId)
 
     ProjectManager& projectManager =
         ProjectManager::instance();
+    if (!projectManager.isProjectOpen())
+    {
+        const auto configuration = playtestConfiguration();
+        for (const ProjectScene& scene : configuration.scenes)
+            if (scene.id == sceneId)
+                return startPreparedDesktopRunTarget(
+                    preparePlaytestLaunch(scene, EditorRun::TargetKind::Scene, desktopRunDocumentSnapshots()),
+                    failureTitle, tr("正在准备试玩场景…"));
+        const auto scene = chooseDirectoryPlaytestScene();
+        return scene && startPreparedDesktopRunTarget(
+            preparePlaytestLaunch(*scene, EditorRun::TargetKind::Scene, desktopRunDocumentSnapshots()),
+            failureTitle, tr("正在准备试玩地图…"));
+    }
     if (sceneId.isEmpty())
     {
         QMessageBox::information(
             this,
             failureTitle,
-            tr("请在项目运行设置中指定默认场景，或打开要试玩的地图、脚本。"));
+            tr("请在试玩设置中指定默认场景，或打开要试玩的地图、脚本。"));
         return false;
     }
 
@@ -1896,11 +2239,11 @@ bool MainWindow::runSavedScene(const QString& sceneId)
     return startPreparedDesktopRunTarget(
         std::move(preparation),
         tr("场景试玩准备失败"),
-        tr("正在准备默认场景..."));
+        tr("正在准备试玩场景…"));
 }
 
 bool MainWindow::runCurrentMap(
-    MapEditorWindow* window)
+    MapEditorWindow* window, const QPoint& startTile)
 {
     const QString failureTitle =
         tr("无法试玩当前地图");
@@ -1934,7 +2277,7 @@ bool MainWindow::runCurrentMap(
         QMessageBox::warning(
             this,
             failureTitle,
-            tr("当前地图不属于这个项目，无法直接试玩。"));
+            tr("当前地图不在当前游戏目录中，无法直接试玩。"));
         return false;
     }
 
@@ -1956,7 +2299,7 @@ bool MainWindow::runCurrentMap(
         QMessageBox::warning(
             this,
             failureTitle,
-            tr("请先把当前地图保存到项目资源中，再重新试玩。"));
+            tr("请先把当前地图保存到当前游戏目录后再试玩。"));
         return false;
     }
 
@@ -1985,7 +2328,7 @@ bool MainWindow::runCurrentMap(
             {
                 showPlaytestProblem(
                     failureTitle,
-                    tr("请先把已打开的 %1 列表保存到项目资源中，再重新试玩。")
+                    tr("请先把已打开的 %1 列表保存到当前游戏目录后再试玩。")
                         .arg(label),
                     tr("%1\n路径：%2")
                         .arg(code, absolutePath));
@@ -2000,25 +2343,26 @@ bool MainWindow::runCurrentMap(
             bundle.npcListOpen,
             bundle.currentNpcFilePath,
             tr("NPC"),
-            QStringLiteral(
-                "ini/npc/__jxqy_editor_current__/current.npc"),
+            unnamedSceneListPath(true),
             npcVirtualPath) ||
         !companionVirtualPath(
             bundle.objectListOpen,
             bundle.currentObjectFilePath,
             tr("OBJ"),
-            QStringLiteral(
-                "ini/obj/__jxqy_editor_current__/current.obj"),
+            unnamedSceneListPath(false),
             objectVirtualPath))
     {
         return false;
     }
 
+    if (!bundle.npcListOpen) npcVirtualPath = window->linkedSceneList(true);
+    if (!bundle.objectListOpen) objectVirtualPath = window->linkedSceneList(false);
+
     ProjectManager& projectManager =
         ProjectManager::instance();
     DesktopRunCurrentTargetResult target =
         selectCurrentMapTarget(
-            projectManager.runtimeConfiguration(),
+            playtestConfiguration(),
             mapVirtualPath,
             npcVirtualPath,
             objectVirtualPath,
@@ -2027,6 +2371,17 @@ bool MainWindow::runCurrentMap(
             EditorAssetPath::caseSensitivity(
                 activeContentRoot),
             desktopRunPanel->selectedSceneId());
+    if (!projectManager.isProjectOpen() && target.matchingSceneIds.isEmpty())
+    {
+        auto scene = chooseDirectoryPlaytestScene(
+            mapVirtualPath, &window->getMapEditor(), startTile);
+        if (!scene)
+            return false;
+        scene->npcPath = npcVirtualPath;
+        scene->objectPath = objectVirtualPath;
+        target = {};
+        target.target = std::move(scene);
+    }
     if (!target.succeeded())
     {
         QString details = target.diagnosticCode;
@@ -2039,9 +2394,20 @@ bool MainWindow::runCurrentMap(
         }
         showPlaytestProblem(
             failureTitle,
-            tr("没有找到可用于当前地图的场景环境。请在项目运行设置中补充或选择匹配场景。"),
+            tr("没有找到可用于当前地图的场景环境。请在试玩设置中补充或选择匹配场景。"),
             details);
         return false;
+    }
+    if (startTile.x() >= 0 && startTile.y() >= 0)
+    {
+        if (startTile.x() >= bundle.mapWidth || startTile.y() >= bundle.mapHeight ||
+            !isWalkableTile(window->getMapEditor(), startTile))
+        {
+            QMessageBox::information(this, failureTitle, tr("请选一个可以行走的格子作为起点。"));
+            return false;
+        }
+        target.target->playerPosition = startTile;
+        target.warningCodes.clear();
     }
 
     QList<DesktopRunDocumentSnapshot> snapshots =
@@ -2072,10 +2438,30 @@ bool MainWindow::runCurrentMap(
             break;
         }
     }
+    for (auto* page : ui->mdiArea->subWindowList())
+    {
+        if (page->property("jxqyDocumentClosed").toBool()) continue;
+        auto* script = qobject_cast<ScriptEditorWindow*>(page->widget());
+        if (script && script->isRunnableScript() && script->hasUnsavedChanges())
+            snapshots.append(script->desktopRunDocumentSnapshot());
+    }
+    for (bool npc : {true, false})
+    {
+        const auto linked = window->linkedSceneList(npc);
+        if (linked.isEmpty()) continue;
+        const auto key = ProjectDocumentRegistry::documentPathKey(QDir(activeContentRoot).filePath(linked));
+        const auto page = documentWindows.value(key);
+        auto* list = page ? qobject_cast<NpcDataEditorWindow*>(page->widget()) : nullptr;
+        if (!list || page->property("jxqyDocumentClosed").toBool()) continue;
+        for (auto snapshot : list->desktopRunDocumentSnapshots())
+        {
+            if (ProjectDocumentRegistry::documentPathKey(snapshot.filePath) != key) continue;
+            snapshot.includeInOverlay = true;
+            snapshots.append(std::move(snapshot));
+        }
+    }
     SavedSceneLaunchPreparationResult preparation =
-        prepareTransientSceneLaunch(
-            projectManager,
-            desktopRunDocumentRegistry(),
+        preparePlaytestLaunch(
             *target.target,
             EditorRun::TargetKind::Map,
             snapshots);
@@ -2104,22 +2490,36 @@ bool MainWindow::runCurrentEntityList(NpcDataEditorWindow* window)
     QString relative;
     if (!EditorAssetPath::makeLogicalResourceRelativePath(root, snapshot->filePath, relative))
     {
-        showPlaytestProblem(title, tr("当前列表不属于这个项目，请先保存到项目中。"), snapshot->filePath);
+        showPlaytestProblem(title, tr("请先把当前列表保存到当前游戏目录后再试玩。"), snapshot->filePath);
         return false;
     }
-    QString map = window->currentPlaytestMap();
-    map.replace('\\', '/');
-    if (!map.isEmpty() && !map.startsWith("map/", Qt::CaseInsensitive)) map.prepend("map/");
-    if (!map.isEmpty() && !map.endsWith(".map", Qt::CaseInsensitive)) map.append(".map");
-    auto& project = ProjectManager::instance();
-    const auto target = selectCurrentEntityListTarget(project.runtimeConfiguration(), relative,
+    const QString map = MapSceneLists::mapResource(window->currentPlaytestMap());
+    if (map.isEmpty() && !window->currentPlaytestMap().isEmpty())
+    {
+        QMessageBox::warning(this, title, tr("列表中的地图路径无效，请检查 Head.Map。"));
+        return false;
+    }
+    auto target = selectCurrentEntityListTarget(playtestConfiguration(), relative,
         snapshot->type == ProjectDocumentType::NpcList, map, EditorAssetPath::caseSensitivity(root), desktopRunPanel->selectedSceneId());
+    if (!ProjectManager::instance().isProjectOpen() && !target.succeeded())
+    {
+        auto scene = chooseDirectoryPlaytestScene(map, nullptr, QPoint(-1, -1), snapshot->type);
+        if (!scene)
+            return false;
+        target = {};
+        target.target = std::move(scene);
+    }
     if (!target.succeeded())
     {
         showPlaytestProblem(title, tr("请在试玩设置中为列表所属地图配置场景和玩家起点。"), target.diagnosticCode);
         return false;
     }
-    auto snapshots = desktopRunDocumentSnapshots();
+    useOpenSceneLists(*target.target);
+    if (snapshot->type == ProjectDocumentType::NpcList)
+        target.target->npcPath = relative;
+    else
+        target.target->objectPath = relative;
+    auto snapshots = desktopRunDocumentSnapshots(&*target.target);
     const auto current = std::find_if(snapshots.begin(), snapshots.end(), [&](const auto& item)
     { return ProjectDocumentRegistry::documentPathKey(item.filePath) == ProjectDocumentRegistry::documentPathKey(snapshot->filePath); });
     if (current == snapshots.end() || !current->serializationSupported)
@@ -2128,7 +2528,7 @@ bool MainWindow::runCurrentEntityList(NpcDataEditorWindow* window)
         return false;
     }
     current->includeInOverlay = true;
-    return startPreparedDesktopRunTarget(prepareTransientSceneLaunch(project, desktopRunDocumentRegistry(),
+    return startPreparedDesktopRunTarget(preparePlaytestLaunch(
         *target.target, EditorRun::TargetKind::Scene, snapshots), title, tr("正在准备当前列表，包括未保存的修改…"));
 }
 
@@ -2167,22 +2567,37 @@ bool MainWindow::runCurrentScript(
     {
         showPlaytestProblem(
             failureTitle,
-            tr("请先把当前脚本保存到项目资源中，再重新试玩。"),
+            tr("请先把当前脚本保存到当前游戏目录后再试玩。"),
             tr("%1\n路径：%2")
                 .arg(diagnosticCode,
                      currentSnapshot.filePath));
         return false;
     }
 
-    ProjectManager& projectManager =
-        ProjectManager::instance();
     DesktopRunCurrentTargetResult target =
         selectCurrentScriptTarget(
-            projectManager.runtimeConfiguration(),
+            playtestConfiguration(),
             scriptVirtualPath,
             EditorAssetPath::caseSensitivity(
                 activeContentRoot),
             desktopRunPanel->selectedSceneId());
+    if (!ProjectManager::instance().isProjectOpen())
+    {
+        const QString map = scriptVirtualPath.startsWith("script/map/", Qt::CaseInsensitive)
+            && scriptVirtualPath.count('/') >= 3
+            ? MapSceneLists::mapForScript(activeContentRoot, scriptVirtualPath.section('/', 2, 2)) : QString();
+        if ((!target.succeeded() && target.error == DesktopRunCurrentTargetError::BaselineMissing) ||
+            (target.succeeded() && !map.isEmpty() &&
+             target.target->mapPath.compare(map, EditorAssetPath::caseSensitivity(activeContentRoot)) != 0))
+        {
+            auto scene = chooseDirectoryPlaytestScene(map);
+            if (!scene)
+                return false;
+            scene->entryScriptPath = scriptVirtualPath;
+            target = {};
+            target.target = std::move(scene);
+        }
+    }
     if (!target.succeeded())
     {
         QString details = target.diagnosticCode;
@@ -2195,7 +2610,7 @@ bool MainWindow::runCurrentScript(
         }
         const QString guidance = target.error == DesktopRunCurrentTargetError::BaselineMissing
             ? tr("脚本需要在游戏地图中执行。请先添加一个试玩场景，选择地图和玩家起点，并设为默认；之后可在这个场景中运行当前脚本。")
-            : tr("当前脚本匹配多个试玩场景。请在下方试玩面板中选择一个，或在“试玩设置”中调整默认场景。");
+            : tr("当前脚本匹配多个场景，请在“试玩设置”中指定默认场景。");
         QMessageBox dialog(QMessageBox::Warning, failureTitle,
             guidance, QMessageBox::Cancel, this);
         dialog.setDetailedText(details);
@@ -2206,8 +2621,9 @@ bool MainWindow::runCurrentScript(
         return false;
     }
 
+    useOpenSceneLists(*target.target);
     QList<DesktopRunDocumentSnapshot> snapshots =
-        desktopRunDocumentSnapshots();
+        desktopRunDocumentSnapshots(&*target.target);
     if (currentSnapshot.filePath.trimmed().isEmpty())
     {
         currentSnapshot.includeInOverlay = true;
@@ -2236,9 +2652,7 @@ bool MainWindow::runCurrentScript(
     }
 
     SavedSceneLaunchPreparationResult preparation =
-        prepareTransientSceneLaunch(
-            projectManager,
-            desktopRunDocumentRegistry(),
+        preparePlaytestLaunch(
             *target.target,
             EditorRun::TargetKind::Script,
             snapshots);
@@ -2262,17 +2676,6 @@ bool MainWindow::runCurrentMagic(
     if (!desktopRunPrerequisitesReady(failureTitle))
         return false;
 
-    ProjectManager& projectManager = ProjectManager::instance();
-    const QString defaultSceneId =
-        projectManager.runtimeConfiguration().defaultSceneId;
-    if (defaultSceneId.isEmpty())
-    {
-        QMessageBox::information(
-            this, failureTitle,
-            tr("请先在项目运行设置中指定默认场景；试玩会带入当前武功内容，进入游戏后可直接检查效果。"));
-        return false;
-    }
-
     QString magicVirtualPath;
     QString diagnosticCode;
     if (!currentTargetVirtualPath(
@@ -2281,33 +2684,18 @@ bool MainWindow::runCurrentMagic(
     {
         showPlaytestProblem(
             failureTitle,
-            tr("当前武功不属于这个项目，无法直接试玩。"),
+            tr("当前武功不在当前游戏目录中，无法直接试玩。"),
             tr("%1\n路径：%2")
                 .arg(diagnosticCode, window->currentFilePath()));
         return false;
     }
 
-    const ProjectRuntimeConfiguration& runtimeConfiguration =
-        projectManager.runtimeConfiguration();
-    const auto sceneIterator = std::find_if(
-        runtimeConfiguration.scenes.cbegin(),
-        runtimeConfiguration.scenes.cend(),
-        [&defaultSceneId](const ProjectScene& scene)
-        {
-            return scene.id == defaultSceneId;
-        });
-    if (sceneIterator == runtimeConfiguration.scenes.cend())
-    {
-        showPlaytestProblem(
-            failureTitle,
-            tr("项目默认场景已经不存在。请在项目运行设置中重新选择试玩场景。"),
-            QStringLiteral(
-                "editor_run.focused_content.default_scene_missing"));
+    const auto scene = defaultContentPlaytestScene(failureTitle);
+    if (!scene)
         return false;
-    }
     FocusedContentPlaytestBootstrap bootstrap =
         buildFocusedContentPlaytestBootstrap(
-            *sceneIterator,
+            *scene,
             FocusedContentPlaytestKind::Magic,
             magicVirtualPath,
             window->selectedLevel());
@@ -2319,7 +2707,7 @@ bool MainWindow::runCurrentMagic(
         showPlaytestProblem(
             failureTitle,
             sceneNotConfigured
-                ? tr("默认试玩场景还是空白初始配置。请先在项目运行设置中填写合适的玩家坐标，并按需要选择 NPC、物件列表。")
+                ? tr("请在试玩设置中填写玩家起点，并按需选择 NPC 和物体列表。")
                 : tr("无法为当前武功准备可直接使用的试玩场景。"),
             bootstrap.diagnosticCode);
         return false;
@@ -2342,16 +2730,14 @@ bool MainWindow::runCurrentMagic(
     snapshots.append(bootstrap.entryScriptSnapshot);
 
     SavedSceneLaunchPreparationResult preparation =
-        prepareTransientSceneLaunch(
-            projectManager,
-            desktopRunDocumentRegistry(),
+        preparePlaytestLaunch(
             bootstrap.scene,
             EditorRun::TargetKind::Script,
             snapshots);
     return startPreparedDesktopRunTarget(
         std::move(preparation),
         failureTitle,
-        tr("正在准备当前武功“%1”的默认场景试玩...")
+        tr("正在准备当前武功“%1”的试玩…")
             .arg(window->displayName()));
 }
 
@@ -2372,17 +2758,6 @@ bool MainWindow::runCurrentGoodsShop(
     if (!desktopRunPrerequisitesReady(failureTitle))
         return false;
 
-    ProjectManager& projectManager = ProjectManager::instance();
-    const QString defaultSceneId =
-        projectManager.runtimeConfiguration().defaultSceneId;
-    if (defaultSceneId.isEmpty())
-    {
-        QMessageBox::information(
-            this, failureTitle,
-            tr("请先在项目运行设置中指定默认场景；试玩会带入当前物品或商店内容，实际购买、使用和装备取决于场景。"));
-        return false;
-    }
-
     QString virtualPath;
     QString diagnosticCode;
     if (!currentTargetVirtualPath(
@@ -2391,33 +2766,18 @@ bool MainWindow::runCurrentGoodsShop(
     {
         showPlaytestProblem(
             failureTitle,
-            tr("当前物品或商店不属于这个项目，无法直接试玩。"),
+            tr("当前物品或商店不在当前游戏目录中，无法直接试玩。"),
             tr("%1\n路径：%2")
                 .arg(diagnosticCode, window->currentFilePath()));
         return false;
     }
 
-    const ProjectRuntimeConfiguration& runtimeConfiguration =
-        projectManager.runtimeConfiguration();
-    const auto sceneIterator = std::find_if(
-        runtimeConfiguration.scenes.cbegin(),
-        runtimeConfiguration.scenes.cend(),
-        [&defaultSceneId](const ProjectScene& scene)
-        {
-            return scene.id == defaultSceneId;
-        });
-    if (sceneIterator == runtimeConfiguration.scenes.cend())
-    {
-        showPlaytestProblem(
-            failureTitle,
-            tr("项目默认场景已经不存在。请在项目运行设置中重新选择试玩场景。"),
-            QStringLiteral(
-                "editor_run.focused_content.default_scene_missing"));
+    const auto scene = defaultContentPlaytestScene(failureTitle);
+    if (!scene)
         return false;
-    }
     FocusedContentPlaytestBootstrap bootstrap =
         buildFocusedContentPlaytestBootstrap(
-            *sceneIterator,
+            *scene,
             editingGoods
                 ? FocusedContentPlaytestKind::Goods
                 : FocusedContentPlaytestKind::Shop,
@@ -2430,7 +2790,7 @@ bool MainWindow::runCurrentGoodsShop(
         showPlaytestProblem(
             failureTitle,
             sceneNotConfigured
-                ? tr("默认试玩场景还是空白初始配置。请先在项目运行设置中填写合适的玩家坐标，并按需要选择 NPC、物件列表。")
+                ? tr("请在试玩设置中填写玩家起点，并按需选择 NPC 和物体列表。")
                 : editingGoods
                     ? tr("无法为当前物品准备加入背包的试玩场景。")
                     : tr("无法为当前商店准备直接打开的试玩场景。"),
@@ -2457,9 +2817,7 @@ bool MainWindow::runCurrentGoodsShop(
     snapshots.append(bootstrap.entryScriptSnapshot);
 
     SavedSceneLaunchPreparationResult preparation =
-        prepareTransientSceneLaunch(
-            projectManager,
-            desktopRunDocumentRegistry(),
+        preparePlaytestLaunch(
             bootstrap.scene,
             EditorRun::TargetKind::Script,
             snapshots);
@@ -2467,9 +2825,9 @@ bool MainWindow::runCurrentGoodsShop(
         std::move(preparation),
         failureTitle,
         editingGoods
-            ? tr("正在准备当前物品“%1”的默认场景试玩...")
+            ? tr("正在准备当前物品“%1”的试玩…")
                   .arg(window->displayName())
-            : tr("正在准备当前商店“%1”的默认场景试玩...")
+            : tr("正在准备当前商店“%1”的试玩…")
                   .arg(window->displayName()));
 }
 
@@ -2479,16 +2837,7 @@ bool MainWindow::runCurrentDialogue(DialogueEditorWindow* window)
     if (!window || !desktopRunPrerequisitesReady(failureTitle))
         return false;
 
-    ProjectManager& projectManager = ProjectManager::instance();
-    const ProjectRuntimeConfiguration& runtimeConfiguration =
-        projectManager.runtimeConfiguration();
-    if (runtimeConfiguration.scenes.isEmpty())
-    {
-        QMessageBox::information(
-            this, failureTitle,
-            tr("请先在项目运行设置中添加当前对话所属地图的试玩场景。"));
-        return false;
-    }
+    const ProjectRuntimeConfiguration runtimeConfiguration = playtestConfiguration();
 
     QString virtualPath;
     QString diagnosticCode;
@@ -2498,7 +2847,7 @@ bool MainWindow::runCurrentDialogue(DialogueEditorWindow* window)
     {
         showPlaytestProblem(
             failureTitle,
-            tr("当前对话不属于这个项目，无法直接试玩。"),
+            tr("当前对话不在当前游戏目录中，无法直接试玩。"),
             tr("%1\n路径：%2")
                 .arg(diagnosticCode, window->currentFilePath()));
         return false;
@@ -2523,13 +2872,29 @@ bool MainWindow::runCurrentDialogue(DialogueEditorWindow* window)
             matchingSceneNotConfigured = true;
         }
     }
+    if (candidates.isEmpty() && !ProjectManager::instance().isProjectOpen())
+    {
+        if (window->currentSectionName().isEmpty())
+        {
+            QMessageBox::information(this, failureTitle, tr("请先选一个对话段落。"));
+            return false;
+        }
+        const QString map = MapSceneLists::mapForScript(activeAssetsPath(), virtualPath.section('/', 2, 2));
+        const auto scene = chooseDirectoryPlaytestScene(map);
+        if (!scene)
+            return false;
+        auto candidate = buildFocusedContentPlaytestBootstrap(
+            *scene, FocusedContentPlaytestKind::Dialogue, virtualPath, 1, window->currentSectionName());
+        if (candidate.succeeded())
+            candidates.append(std::move(candidate));
+    }
     if (candidates.isEmpty())
     {
         showPlaytestProblem(
             failureTitle,
             matchingSceneNotConfigured
-                ? tr("匹配的试玩场景还是空白初始配置。请先在项目运行设置中填写合适的玩家坐标，并按需要选择 NPC、物件列表。")
-                : tr("当前对话没有匹配的地图场景。请在项目运行设置中添加该地图后再试玩。"),
+                ? tr("请在试玩设置中为匹配的地图填写玩家起点，并按需选择 NPC 和物体列表。")
+                : tr("当前对话没有匹配的地图场景。请在试玩设置中添加该地图后再试玩。"),
             matchingSceneNotConfigured
                 ? QStringLiteral(
                       "editor_run.focused_content.scene_not_configured")
@@ -2574,16 +2939,14 @@ bool MainWindow::runCurrentDialogue(DialogueEditorWindow* window)
     snapshots.append(bootstrap.entryScriptSnapshot);
 
     SavedSceneLaunchPreparationResult preparation =
-        prepareTransientSceneLaunch(
-            projectManager,
-            desktopRunDocumentRegistry(),
+        preparePlaytestLaunch(
             bootstrap.scene,
             EditorRun::TargetKind::Script,
             snapshots);
     return startPreparedDesktopRunTarget(
         std::move(preparation),
         failureTitle,
-        tr("正在准备对话“%1”的默认场景试玩...")
+        tr("正在准备对话“%1”的试玩…")
             .arg(window->displayName()));
 }
 
@@ -2693,12 +3056,12 @@ bool MainWindow::refreshStoryGraphAnalysis(
 
     const ProjectManager& projectManager =
         ProjectManager::instance();
-    if (!projectManager.isProjectOpen())
+    if (activeAssetsPath().isEmpty())
     {
         return reportFailure(
             QStringLiteral(
                 "story_graph.project_required"),
-            tr("请先打开项目，再从活动内容根中的脚本生成剧情图。"));
+            tr("请先打开游戏或 MOD 目录，再从其中的脚本生成剧情图。"));
     }
     if (!storyGraphSourceWindow)
     {
@@ -2718,12 +3081,14 @@ bool MainWindow::refreshStoryGraphAnalysis(
         resourceContext =
             StoryGraphResourceContext::resolve(
                 resourceCollectionRoot(),
-                projectManager.activeResourcePackId(),
+                projectManager.isProjectOpen() ? projectManager.activeResourcePackId()
+                                               : directorySelection.activeResourcePackId,
                 request.budget.
                     maximumSingleFileBytes,
                 &diagnosticCode,
                 &message,
-                projectManager.activeResourcePackEntryKey());
+                projectManager.isProjectOpen() ? projectManager.activeResourcePackEntryKey()
+                                               : directorySelection.activeResourcePackEntryKey);
         if (!resourceContext.isValid())
         {
             return reportFailure(
@@ -2732,7 +3097,7 @@ bool MainWindow::refreshStoryGraphAnalysis(
                           "story_graph.resource.selection_failed")
                     : diagnosticCode,
                 message.isEmpty()
-                    ? tr("无法按当前项目和活动资源包解析有序内容根。")
+                    ? tr("无法确定当前游戏及其依赖的资源目录。")
                     : message);
         }
         storyGraphWindow->setResourceContext(
@@ -2754,7 +3119,7 @@ bool MainWindow::refreshStoryGraphAnalysis(
         return reportFailure(
             QStringLiteral(
                 "story_graph.resource.active_root_missing"),
-            tr("有序内容根中缺少活动资源包。"));
+            tr("未找到当前游戏目录，请重新选择游戏。"));
     }
 
     QString entryVirtualPath;
@@ -2768,7 +3133,7 @@ bool MainWindow::refreshStoryGraphAnalysis(
     {
         return reportFailure(
             diagnosticCode,
-            tr("入口脚本必须先保存到当前活动内容根中的稳定路径：%1")
+            tr("请先将入口脚本保存到当前游戏目录：%1")
                 .arg(
                     storyGraphSourceWindow->
                         currentFilePath()));
@@ -3449,13 +3814,19 @@ void MainWindow::refreshProjectWorkspace()
     documentWindows.clear();
     documentKeysByWindow.clear();
 
-    const ProjectManager& projectManager = ProjectManager::instance();
-    const QString contentRoot = projectManager.isProjectOpen()
-        ? activeAssetsPath() : QString();
-    projectExplorerWidget->setContentRoot(contentRoot);
+    const QString root = activeAssetsPath();
+    const bool wasEmpty = projectExplorerWidget->contentRoot().isEmpty();
+    projectExplorerWidget->setContentRoot(root);
+    if (root.isEmpty() && !ProjectManager::instance().isProjectOpen())
+        projectExplorerDock->hide();
+    else if (wasEmpty && !root.isEmpty())
+        projectExplorerDock->show();
+    projectExplorerWidget->showDocumentListTab(ProjectManager::instance().isProjectOpen());
+    updateWorkspaceHome();
 
     for (QMdiSubWindow* subWindow : ui->mdiArea->subWindowList())
     {
+        if (subWindow->property("jxqyDocumentClosed").toBool()) continue;
         auto* scriptWindow =
             qobject_cast<ScriptEditorWindow*>(subWindow->widget());
         if (scriptWindow)
@@ -3554,6 +3925,13 @@ void MainWindow::configureScriptDocumentWindow(
     ScriptEditorWindow* window, QMdiSubWindow* subWindow)
 {
     window->setAssetsBasePath(activeAssetsPath());
+    window->setupWorkspacePage();
+    connect(window, &ScriptEditorWindow::filesChanged, this, [this, window](const QStringList& paths)
+    {
+        refreshContentFileDocuments(window, paths);
+        if (paths.contains(ResourcePackScanner::manifestPath(activeAssetsPath()), Qt::CaseInsensitive))
+            refreshGameIdentity();
+    });
     if (window->isRunnableScript())
     {
         window->setDocumentSnapshotsProvider([this]() { return desktopRunDocumentSnapshots(); });
@@ -3562,85 +3940,45 @@ void MainWindow::configureScriptDocumentWindow(
             return prepareContentFileMutation(window->currentFilePath(), paths, error);
         });
         connect(window, &ScriptEditorWindow::openScriptFileRequested, this, [this](const QString& path) { openFileByType(path); });
-        connect(window, &ScriptEditorWindow::filesChanged, this, [this, window](const QStringList& paths) { refreshContentFileDocuments(window, paths); });
         connect(window, &ScriptEditorWindow::openReferenceRequested, this, &MainWindow::openContentReference);
-    }
-    if (window->isRunnableScript())
-    {
-        if (auto* documentLayout = qobject_cast<QVBoxLayout*>(window->layout()))
-        {
-            auto* runToolbarLayout = new QHBoxLayout;
-            documentLayout->insertLayout(1, runToolbarLayout);
-            auto* runButton =
-                new QPushButton(
-                    tr("试玩当前脚本"),
-                    window);
-            runButton->setObjectName(
-                QStringLiteral(
-                    "desktopRunCurrentScriptButton"));
-            runButton->setToolTip(
-                tr("在选定场景中从头执行当前脚本，包括尚未保存的修改"));
-            runToolbarLayout->addWidget(runButton);
-            connect(
-                runButton,
-                &QPushButton::clicked,
-                this,
-                [this, window]()
+
+        auto* advancedDebugButton =
+            new QToolButton(window);
+        advancedDebugButton->setObjectName(
+            QStringLiteral(
+                "scriptAdvancedDebugButton"));
+        advancedDebugButton->setToolButtonStyle(
+            Qt::ToolButtonTextOnly);
+        auto* storyGraphAction =
+            new QAction(tr("脚本分析与运行记录"), advancedDebugButton);
+        storyGraphAction->setObjectName(
+            QStringLiteral(
+                "storyGraphCurrentScriptAction"));
+        storyGraphAction->setToolTip(
+            tr("查看剧情流程及本次试玩记录；不提供暂停、断点或运行中改写变量"));
+        advancedDebugButton->setDefaultAction(storyGraphAction);
+        connect(
+            storyGraphAction,
+            &QAction::triggered,
+            this,
+            [this, window]()
+            {
+                showStoryGraph(window);
+            });
+
+        auto* dialogueButton = new QPushButton(
+            tr("编辑当前对话"), window);
+        dialogueButton->setObjectName(
+            QStringLiteral("editCurrentDialogueButton"));
+        dialogueButton->setToolTip(
+            tr("把光标放在 talk(\"段落\") 调用所在行后打开对话"));
+        window->addWorkspaceScriptTool(dialogueButton);
+        window->addWorkspaceScriptTool(advancedDebugButton);
+        connect(dialogueButton, &QPushButton::clicked,
+                this, [this, window]()
                 {
-                    runCurrentScript(window);
+                    openDialogueFromScript(window);
                 });
-
-            auto* setupButton = new QPushButton(tr("试玩设置…"), window);
-            setupButton->setObjectName("scriptRunSetupButton");
-            setupButton->setToolTip(tr("选择脚本运行时使用的地图、玩家起点及NPC；配置可反复使用"));
-            runToolbarLayout->addWidget(setupButton);
-            connect(setupButton, &QPushButton::clicked,
-                this, &MainWindow::onProjectRuntimeConfiguration);
-            auto* guide = new QLabel(tr("点击“试玩当前脚本”从头执行当前内容，包含尚未保存的修改；“试玩设置”可选择地图和玩家起点。"), window);
-            guide->setObjectName("scriptRunGuideLabel");
-            guide->setWordWrap(true);
-            guide->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
-            documentLayout->insertWidget(2, guide);
-
-            auto* advancedDebugButton =
-                new QToolButton(window);
-            advancedDebugButton->setObjectName(
-                QStringLiteral(
-                    "scriptAdvancedDebugButton"));
-            advancedDebugButton->setToolButtonStyle(
-                Qt::ToolButtonTextOnly);
-            auto* storyGraphAction =
-                new QAction(tr("脚本分析与运行记录"), advancedDebugButton);
-            storyGraphAction->setObjectName(
-                QStringLiteral(
-                    "storyGraphCurrentScriptAction"));
-            storyGraphAction->setToolTip(
-                tr("查看剧情流程及本次试玩记录；不提供暂停、断点或运行中改写变量"));
-            advancedDebugButton->setDefaultAction(storyGraphAction);
-            runToolbarLayout->addWidget(advancedDebugButton);
-            connect(
-                storyGraphAction,
-                &QAction::triggered,
-                this,
-                [this, window]()
-                {
-                    showStoryGraph(window);
-                });
-
-            auto* dialogueButton = new QPushButton(
-                tr("编辑当前对话"), window);
-            dialogueButton->setObjectName(
-                QStringLiteral("editCurrentDialogueButton"));
-            dialogueButton->setToolTip(
-                tr("把光标放在 talk(\"段落\") 调用所在行后打开对话"));
-            runToolbarLayout->insertWidget(2, dialogueButton);
-            runToolbarLayout->addStretch();
-            connect(dialogueButton, &QPushButton::clicked,
-                    this, [this, window]()
-                    {
-                        openDialogueFromScript(window);
-                    });
-        }
     }
     window->setDocumentPathValidator(
         [this, window](const QString& filePath)
@@ -3653,11 +3991,8 @@ void MainWindow::configureScriptDocumentWindow(
         {
             synchronizeScriptDocumentWindow(
                 window, subWindow, filePath, dirty);
-            if (ui->mdiArea->activeSubWindow() ==
-                subWindow)
-            {
+            if (ui->mdiArea->currentSubWindow() == subWindow)
                 refreshPlaytestTargetPresentation();
-            }
             if (window->isRunnableScript() &&
                 storyGraphWindow)
             {
@@ -3710,45 +4045,8 @@ void MainWindow::configureScriptDocumentWindow(
     updateDesktopRunActionStates();
 }
 
-void MainWindow::configureMapDocumentWindow(
-    MapEditorWindow* window, QMdiSubWindow* subWindow)
+void MainWindow::configureMapDocumentPaths(MapEditorWindow* window)
 {
-    connect(window, &MapEditorWindow::openScriptFileRequested, this, [this](const QString& path) { openFileByType(path); });
-    connect(window, &MapEditorWindow::editBoundScriptRequested, this, &MainWindow::editBoundScript);
-    window->setCopyPreflight([this, window](const QStringList& paths, QString& error)
-    {
-        const auto bundle = window->desktopRunSnapshotBundle();
-        return prepareContentFileMutation(bundle.currentMapFilePath, paths, error);
-    });
-    QAction* runAction =
-        new QAction(tr("试玩当前地图"), window);
-    runAction->setObjectName(
-        QStringLiteral(
-            "desktopRunCurrentMapAction"));
-    runAction->setToolTip(
-        tr("使用当前地图和已打开的 NPC、物体列表试玩"));
-    if (QMenu* fileMenu =
-            window->findChild<QMenu*>(
-                QStringLiteral("mapFileMenu")))
-    {
-        fileMenu->addSeparator();
-        fileMenu->addAction(runAction);
-    }
-    else if (QToolBar* toolBar =
-                 window->findChild<QToolBar*>(
-                     QStringLiteral("mapToolBar")))
-    {
-        toolBar->addSeparator();
-        toolBar->addAction(runAction);
-    }
-    connect(
-        runAction,
-        &QAction::triggered,
-        this,
-        [this, window]()
-        {
-            runCurrentMap(window);
-        });
     window->setDocumentPathValidator(
         [this, window](const QString& currentPath,
                        const QString& targetPath)
@@ -3756,16 +4054,35 @@ void MainWindow::configureMapDocumentWindow(
             return canDocumentWindowAdoptPath(
                 window, currentPath, targetPath);
         });
+    window->setStandaloneListLookup([this](const QString& target)
+    {
+        const auto page = documentWindows.value(ProjectDocumentRegistry::documentPathKey(target));
+        return page && !page->property("jxqyDocumentClosed").toBool() &&
+            qobject_cast<NpcDataEditorWindow*>(page->widget());
+    });
+}
+
+void MainWindow::configureMapDocumentWindow(
+    MapEditorWindow* window, QMdiSubWindow* subWindow)
+{
+    connect(window, &MapEditorWindow::playtestFromTileRequested, this,
+        [this, window](const QPoint& tile) { runCurrentMap(window, tile); });
+    window->setupWorkspacePage();
+    connect(window, &MapEditorWindow::openScriptFileRequested, this, [this](const QString& path) { openFileByType(path); });
+    connect(window, &MapEditorWindow::editBoundScriptRequested, this, &MainWindow::editBoundScript);
+    window->setCopyPreflight([this, window](const QStringList& paths, QString& error)
+    {
+        const auto bundle = window->desktopRunSnapshotBundle();
+        return prepareContentFileMutation(bundle.currentMapFilePath, paths, error);
+    });
+    configureMapDocumentPaths(window);
     connect(window, &MapEditorWindow::documentStatesChanged,
         this, [this, window, subWindow]()
         {
             synchronizeDocumentWindow(
                 subWindow, window->currentProjectDocuments());
-            if (ui->mdiArea->activeSubWindow() ==
-                subWindow)
-            {
+            if (ui->mdiArea->currentSubWindow() == subWindow)
                 refreshPlaytestTargetPresentation();
-            }
         });
     connect(window, &MapEditorWindow::documentClosed,
         this, [this, subWindow]()
@@ -3796,7 +4113,7 @@ void MainWindow::configureMagicDocumentWindow(
         {
             synchronizeDocumentWindow(
                 subWindow, window->currentProjectDocuments());
-            if (ui->mdiArea->activeSubWindow() == subWindow)
+            if (ui->mdiArea->currentSubWindow() == subWindow)
                 refreshPlaytestTargetPresentation();
         });
     connect(window, &MagicEditorWindow::documentClosed,
@@ -3832,7 +4149,7 @@ void MainWindow::configureGoodsShopDocumentWindow(
         {
             synchronizeDocumentWindow(
                 subWindow, window->currentProjectDocuments());
-            if (ui->mdiArea->activeSubWindow() == subWindow)
+            if (ui->mdiArea->currentSubWindow() == subWindow)
                 refreshPlaytestTargetPresentation();
         });
     connect(window, &GoodsShopEditorWindow::documentClosed,
@@ -3868,7 +4185,7 @@ void MainWindow::configureDialogueDocumentWindow(
         {
             synchronizeDocumentWindow(
                 subWindow, window->currentProjectDocuments());
-            if (ui->mdiArea->activeSubWindow() == subWindow)
+            if (ui->mdiArea->currentSubWindow() == subWindow)
                 refreshPlaytestTargetPresentation();
         });
     connect(window, &DialogueEditorWindow::documentClosed,
@@ -3878,6 +4195,14 @@ void MainWindow::configureDialogueDocumentWindow(
             QTimer::singleShot(
                 0, this, [this]() { updateProjectDocumentSession(); });
         });
+    if (auto* bar = window->findChild<QToolBar*>("dialogueToolBar"))
+    {
+        auto* choose = bar->addAction(tr("选择其他地图…"));
+        choose->setObjectName("chooseDialogueMapAction");
+        connect(choose, &QAction::triggered, this, [this]() { openMapDialogue(true); });
+    }
+    connect(window, &DialogueEditorWindow::currentSectionChanged,
+        this, &MainWindow::refreshPlaytestTargetPresentation);
     connect(window, &DialogueEditorWindow::playtestRequested,
         this, [this, window]() { runCurrentDialogue(window); });
     connect(window, &DialogueEditorWindow::returnToCallerRequested,
@@ -3894,16 +4219,6 @@ void MainWindow::configureDialogueDocumentWindow(
 void MainWindow::configureNpcDataDocumentWindow(
     NpcDataEditorWindow* window, QMdiSubWindow* subWindow)
 {
-    auto* playtest = new QAction(tr("试玩当前列表"), window);
-    playtest->setObjectName("npcPlaytestCurrentListAction");
-    if (auto* bar = window->findChild<QToolBar*>("npcToolBar")) bar->addAction(playtest);
-    playtest->setEnabled(window->currentPlaytestList().has_value());
-    connect(playtest, &QAction::triggered, this, [this, window]() { runCurrentEntityList(window); });
-    connect(window, &NpcDataEditorWindow::documentStatesChanged, this, [this, window, playtest]()
-    {
-        updateDesktopRunActionStates();
-        refreshPlaytestTargetPresentation();
-    });
     connect(window, &NpcDataEditorWindow::openScriptFileRequested, this, [this](const QString& path) { openFileByType(path); });
     connect(window, &NpcDataEditorWindow::openContentFileRequested, this, [this](const QString& path) { openFileByType(path); });
     window->setDocumentPathValidator(
@@ -3916,6 +4231,9 @@ void MainWindow::configureNpcDataDocumentWindow(
     connect(window, &NpcDataEditorWindow::documentStatesChanged,
         this, [this, window, subWindow]()
         {
+            if (ui->mdiArea->currentSubWindow() == subWindow)
+                refreshPlaytestTargetPresentation();
+            updateDesktopRunActionStates();
             synchronizeDocumentWindow(
                 subWindow, window->currentProjectDocuments());
         });
@@ -3994,25 +4312,26 @@ bool MainWindow::canDocumentWindowAdoptPath(
     const QString& currentFilePath,
     const QString& targetFilePath)
 {
-    const ProjectManager& projectManager = ProjectManager::instance();
     const QString contentRoot = projectExplorerWidget->contentRoot();
-    if (!projectManager.isProjectOpen() || contentRoot.isEmpty() ||
-        !EditorAssetPath::isLexicallyInside(
-            contentRoot,
-            targetFilePath))
-    {
+    if (contentRoot.isEmpty())
         return true;
+    const QString target = ContentAuthoring::projectPath(contentRoot, targetFilePath);
+    if (!EditorAssetPath::isLexicallyInside(contentRoot, target))
+    {
+        if (ContentAuthoring::owningGameRoot(target).isEmpty()) return true;
+        QMessageBox::information(this, tr("文件属于其他游戏"),
+            tr("请先切换到文件所属的游戏。\n%1").arg(QDir::toNativeSeparators(target)));
+        return false;
     }
 
-    const QString key =
-        ProjectDocumentRegistry::documentPathKey(targetFilePath);
+    const QString key = ProjectDocumentRegistry::documentPathKey(target);
     const QPointer<QMdiSubWindow> existingWindow = documentWindows.value(key);
     if (!existingWindow)
         return true;
 
     const bool sameOwner = existingWindow->widget() == owner;
     const bool sameDocument = !currentFilePath.isEmpty() &&
-        ProjectDocumentRegistry::documentPathKey(currentFilePath) == key;
+        ProjectDocumentRegistry::documentPathKey(ContentAuthoring::projectPath(contentRoot, currentFilePath)) == key;
     if (sameOwner && sameDocument)
         return true;
 
@@ -4043,15 +4362,15 @@ void MainWindow::synchronizeDocumentWindow(
     QMdiSubWindow* subWindow,
     const QList<ProjectDocumentState>& documents)
 {
-    const ProjectManager& projectManager = ProjectManager::instance();
     const QString contentRoot = projectExplorerWidget->contentRoot();
     QList<ProjectDocumentState> acceptedDocuments;
     QSet<QString> acceptedKeys;
 
-    if (projectManager.isProjectOpen() && !contentRoot.isEmpty())
+    if (!contentRoot.isEmpty())
     {
         for (ProjectDocumentState document : documents)
         {
+            document.filePath = ContentAuthoring::projectPath(contentRoot, document.filePath);
             if (document.filePath.isEmpty() ||
                 !EditorAssetPath::isLexicallyInside(
                     contentRoot, document.filePath))
@@ -4106,6 +4425,10 @@ void MainWindow::synchronizeDocumentWindow(
         }
         else
         {
+            const auto* previous = documentRegistry.findDocument(document.filePath);
+            if (previous && previous->dirty && !document.dirty && QFileInfo(document.filePath).isFile() &&
+                ui->mdiArea->currentSubWindow() == subWindow && !restoringProjectDocumentSession)
+                projectExplorerWidget->revealFile(document.filePath);
             documentRegistry.updateDocumentState(
                 document.filePath, document.type, document.dirty);
         }
@@ -4118,6 +4441,9 @@ void MainWindow::synchronizeDocumentWindow(
         documentKeysByWindow.insert(subWindow, acceptedKeys);
     refreshProjectDocumentList();
     updateProjectDocumentSession();
+    if (oldKeys != acceptedKeys && ui->mdiArea->currentSubWindow() == subWindow && !restoringProjectDocumentSession)
+        rememberCatalogSelection(subWindow->widget());
+    updateSaveActionStates();
     if (!oldKeys.isEmpty() && acceptedKeys != oldKeys &&
         !restoringProjectDocumentSession && ui->mdiArea->currentSubWindow() == subWindow)
     {
@@ -4176,13 +4502,13 @@ bool MainWindow::activateRegisteredDocument(const QString& filePath)
 ProjectDocumentSessionState MainWindow::captureProjectDocumentSession() const
 {
     ProjectDocumentSessionState session;
-    const ProjectManager& projectManager = ProjectManager::instance();
     const QString contentRoot = projectExplorerWidget->contentRoot();
-    if (!projectManager.isProjectOpen() || contentRoot.isEmpty())
+    if (contentRoot.isEmpty())
         return session;
 
-    auto relativeProjectPath = [&contentRoot](const QString& filePath)
+    auto relativeProjectPath = [&contentRoot](const QString& source)
     {
+        const QString filePath = ContentAuthoring::projectPath(contentRoot, source);
         QString relativePath;
         if (filePath.isEmpty() ||
             !EditorAssetPath::isLexicallyInside(
@@ -4498,17 +4824,23 @@ void MainWindow::updateProjectDocumentSession()
     projectManager.setDocumentSession(captureProjectDocumentSession());
 }
 
-int MainWindow::restoreProjectDocumentSession()
+int MainWindow::restoreProjectDocumentSession(const ProjectDocumentSessionState* reload)
 {
     ProjectManager& projectManager = ProjectManager::instance();
-    if (!projectManager.isProjectOpen())
-        return 0;
-
-    const ProjectDocumentSessionState storedSession =
-        projectManager.documentSession();
-    int failureCount = projectManager.documentSessionNeedsRepair() ? 1 : 0;
     const QString contentRoot = projectExplorerWidget->contentRoot();
+    if (contentRoot.isEmpty())
+        return 0;
+    const ProjectDocumentSessionState storedSession = reload ? *reload : projectManager.isProjectOpen()
+        ? projectManager.documentSession()
+        : ProjectManager::documentSessionFromJson(QJsonDocument::fromJson(
+              createSettings().value(directorySettingsKey() + "/documents").toByteArray()).object());
+    int failureCount = projectManager.isProjectOpen() && projectManager.documentSessionNeedsRepair() ? 1 : 0;
     restoringProjectDocumentSession = true;
+    const auto context = MenuPageContext::resolve(contentRoot);
+    auto sourceFor = [&](const QString& path)
+    {
+        return context.readable(QDir(contentRoot).relativeFilePath(path));
+    };
 
     auto npcDataDocumentsMatch = [](NpcDataEditorWindow* npcDataWindow,
                                     const QList<ProjectDocumentState>& expected)
@@ -4577,7 +4909,7 @@ int MainWindow::restoreProjectDocumentSession()
                 QString absolutePath;
                 if (!EditorAssetPath::resolveLogicalResourcePath(
                         contentRoot, relativePath, absolutePath) ||
-                    !QFileInfo::exists(absolutePath) ||
+                    sourceFor(absolutePath).isEmpty() ||
                     (type == ProjectDocumentType::NpcResource &&
                      !NpcDataEditorWindow::isNpcResourceFilePath(
                          absolutePath)))
@@ -4589,7 +4921,7 @@ int MainWindow::restoreProjectDocumentSession()
             };
 
             const bool validPrimaryType =
-                QFileInfo::exists(primaryPath) &&
+                !sourceFor(primaryPath).isEmpty() &&
                 (primaryType != ProjectDocumentType::NpcResource ||
                  NpcDataEditorWindow::isNpcResourceFilePath(primaryPath));
             bool validDocumentSet = validPrimaryType;
@@ -4670,15 +5002,15 @@ int MainWindow::restoreProjectDocumentSession()
                 {
                 case ProjectDocumentType::NpcList:
                     restored = npcDataWindow->openNpcFile(
-                        document.filePath, false);
+                        sourceFor(document.filePath), false);
                     break;
                 case ProjectDocumentType::ObjectList:
                     restored = npcDataWindow->openObjectFile(
-                        document.filePath, false);
+                        sourceFor(document.filePath), false);
                     break;
                 case ProjectDocumentType::NpcResource:
                     restored = npcDataWindow->openNpcResourceFile(
-                        document.filePath, false);
+                        sourceFor(document.filePath), false);
                     break;
                 case ProjectDocumentType::Script:
                 case ProjectDocumentType::Text:
@@ -4705,11 +5037,7 @@ int MainWindow::restoreProjectDocumentSession()
         }
 
         previousSubWindow = documentWindows.value(resolvedPrimaryKey);
-        const QString sourcePath = (window.type == ProjectSessionWindowType::Magic ||
-            window.type == ProjectSessionWindowType::Goods || window.type == ProjectSessionWindowType::Shop ||
-            window.type == ProjectSessionWindowType::Dialogue || window.type == ProjectSessionWindowType::Script ||
-            window.type == ProjectSessionWindowType::Map)
-            ? ContentAuthoring::resolve(contentRoot, window.primaryPath) : primaryPath;
+        const QString sourcePath = sourceFor(primaryPath);
         if (sourcePath.isEmpty() || !QFileInfo::exists(sourcePath) || !openFileByType(sourcePath))
         {
             ++failureCount;
@@ -4778,7 +5106,7 @@ int MainWindow::restoreProjectDocumentSession()
             restoredTypeMatches = documents.size() == 1 &&
                 documents.front().type == ProjectDocumentType::Image &&
                 ProjectDocumentRegistry::documentPathKey(
-                    documents.front().filePath) ==
+                    ContentAuthoring::projectPath(contentRoot, documents.front().filePath)) ==
                     resolvedPrimaryKey;
             break;
         }
@@ -4949,11 +5277,12 @@ int MainWindow::restoreProjectDocumentSession()
     }
 
     restoringProjectDocumentSession = false;
-    projectManager.setDocumentSession(captureProjectDocumentSession());
-    if (failureCount > 0)
+    if (projectManager.isProjectOpen())
+        projectManager.setDocumentSession(captureProjectDocumentSession());
+    if (failureCount > 0 && !reload)
     {
         const QString message =
-            tr("项目已打开，%1 个会话文档未恢复").arg(failureCount);
+            tr("有 %1 个上次打开的文件未能恢复").arg(failureCount);
         statusLabel->setText(message);
         ui->statusBar->showMessage(message, 8000);
     }
@@ -5112,7 +5441,7 @@ bool MainWindow::openDialogueReference(
 bool MainWindow::openDialogueFile(
     const QString& requestedPath, const QString& section,
     const QString& callerScriptPath,
-    int callerLine, int callerColumn)
+    int callerLine, int callerColumn, bool allowNewDialogue)
 {
     const QString resourceName = ContentAuthoring::referenceName(ContentKind::Dialogue, activeAssetsPath(), requestedPath);
     const QString normalized = resourceName.isEmpty() ? EditorAssetPath::normalizedAbsolutePath(requestedPath)
@@ -5171,7 +5500,7 @@ bool MainWindow::openDialogueFile(
             return canDocumentWindowAdoptPath(
                 window, currentPath, targetPath);
         });
-    if (!window->openFile(normalized, section))
+    if (!window->openFile(normalized, section, allowNewDialogue))
     {
         delete window;
         return false;
@@ -5219,44 +5548,78 @@ bool MainWindow::returnToDialogueCaller(
     return scriptWindow->goToSourceLocation(line, column);
 }
 
-bool MainWindow::openFileByType(const QString& fileName)
+template<typename Editor>
+static QMdiSubWindow* emptyEditorWindow(QMdiArea* area)
 {
+    for (auto* sub : area->subWindowList())
+    {
+        auto* editor = qobject_cast<Editor*>(sub->widget());
+        if (editor && editor->isEmptyEditor()) return sub;
+    }
+    return nullptr;
+}
+
+// No result means there was no blank page. A failed open must not be retried in another tab.
+template<typename Editor>
+std::optional<bool> MainWindow::openInEmptyEditor(const QString& path, bool (Editor::*open)(const QString&))
+{
+    auto* sub = emptyEditorWindow<Editor>(ui->mdiArea);
+    if (!sub) return std::nullopt;
+    auto* editor = qobject_cast<Editor*>(sub->widget());
+    if (!(editor->*open)(path)) return false;
+    ui->mdiArea->setActiveSubWindow(sub);
+    addRecentFile(path);
+    return true;
+}
+
+bool MainWindow::openFileByType(const QString& requestedPath)
+{
+    QString fileName = requestedPath;
     if (projectAssetMigrationInProgress)
     {
         ui->statusBar->showMessage(
-            tr("项目资源导入/转换期间不能打开内容文件。"), 3000);
+            tr("资源导入和转换期间不能打开内容文件。"), 3000);
         return false;
     }
 
     const QString root = activeAssetsPath();
-    if (!root.isEmpty() && fileName.endsWith(".map", Qt::CaseInsensitive))
+    if (!root.isEmpty() && !QFileInfo(fileName).isDir())
     {
         const QString logical = ContentAuthoring::projectPath(root, fileName);
-        if (activateRegisteredDocument(logical)) return true;
-        if (!QFileInfo(fileName).exists() && EditorAssetPath::isLexicallyInside(root, fileName))
+        const QString owner = ContentAuthoring::owningGameRoot(fileName);
+        if (!owner.isEmpty() && !EditorAssetPath::isLexicallyInside(owner, root) && logical == fileName)
         {
-            const QString source = ContentAuthoring::resolve(root, QDir(root).relativeFilePath(fileName));
-            if (!source.isEmpty()) return openFileByType(source);
-        }
-    }
-    const bool scriptContent = !ContentAuthoring::referenceName(ContentKind::Script, root, fileName).isEmpty() &&
-        !DialogueEditorWindow::isDialogueFilePath(fileName) &&
-        (fileName.endsWith(".lua", Qt::CaseInsensitive) || fileName.endsWith(".txt", Qt::CaseInsensitive));
-    if (!root.isEmpty() && (scriptContent || MagicEditorWindow::isMagicFilePath(fileName) || GoodsShopEditorWindow::isSupportedFilePath(fileName) ||
-        DialogueEditorWindow::isDialogueFilePath(fileName)))
-    {
-        const auto kind = scriptContent ? ContentKind::Script : MagicEditorWindow::isMagicFilePath(fileName) ? ContentKind::Magic
-            : GoodsShopEditorWindow::isShopFilePath(fileName) ? ContentKind::Shop
-            : DialogueEditorWindow::isDialogueFilePath(fileName) ? ContentKind::Dialogue : ContentKind::Goods;
-        const QString name = ContentAuthoring::referenceName(kind, root, fileName);
-        if (!name.isEmpty())
-        {
-            const QString logical = QDir(root).filePath(ContentAuthoring::directory(kind) + '/' + name);
-            if (activateRegisteredDocument(logical)) return true;
-            if (!QFileInfo(fileName).exists())
+            if (ProjectManager::instance().isProjectOpen() || restoringProjectDocumentSession)
             {
-                const QString source = ContentAuthoring::resolve(root, ContentAuthoring::directory(kind) + '/' + name);
-                if (!source.isEmpty()) return openFileByType(source);
+                statusLabel->setText(tr("请先切换到文件所属的游戏：%1").arg(owner));
+                return false;
+            }
+            QMessageBox prompt(QMessageBox::Question, tr("文件属于其他游戏"),
+                tr("此文件属于「%1」。切换到该游戏后打开？\n%2")
+                    .arg(QFileInfo(owner).fileName(), QDir::toNativeSeparators(fileName)),
+                QMessageBox::Cancel, this);
+            prompt.setObjectName("switchFileGameDialog");
+            auto* change = prompt.addButton(tr("切换游戏"), QMessageBox::AcceptRole);
+            prompt.setDefaultButton(QMessageBox::Cancel);
+            prompt.exec();
+            if (prompt.clickedButton() != change || !requestAssetsPathChange(owner) ||
+                EditorAssetPath::logicalComparisonKey(activeAssetsPath()) != EditorAssetPath::logicalComparisonKey(owner))
+                return false;
+            return openFileByType(fileName);
+        }
+        QString relative;
+        if (EditorAssetPath::makeLogicalResourceRelativePath(root, logical, relative))
+        {
+            if (activateRegisteredDocument(logical))
+            {
+                addRecentFile(logical);
+                return true;
+            }
+            // An inherited document can acquire a local override between two opens.
+            if (logical != fileName || !QFileInfo(logical).exists())
+            {
+                const QString effective = MenuPageContext::resolve(root).readable(relative);
+                if (!effective.isEmpty()) fileName = effective;
             }
         }
     }
@@ -5269,6 +5632,10 @@ bool MainWindow::openFileByType(const QString& fileName)
 
     if (fileInfo.isDir())
     {
+        if (!ProjectManager::instance().isProjectOpen() &&
+            (ResourcePackScanner::hasManifest(fileName) || QDir(fileName).exists("resources.ini") ||
+                !ResourcePackScanner::scanPacks(fileName).isEmpty()))
+            return requestAssetsPathChange(fileName);
         auto window = new BatchConvertWindow(this);
         window->setMinimumSize(700, 500);
         window->setSourceDirectory(fileName);
@@ -5286,9 +5653,17 @@ bool MainWindow::openFileByType(const QString& fileName)
         return true;
     }
 
+    if (!root.isEmpty() && fileInfo.fileName().compare("game_profile.ini", Qt::CaseInsensitive) == 0 &&
+        ResourcePackScanner::hasManifest(root) &&
+        EditorAssetPath::logicalComparisonKey(normalizedFileName) ==
+            EditorAssetPath::logicalComparisonKey(ResourcePackScanner::manifestPath(root)))
+    {
+        onOpenResourceProfileEditor();
+        return true;
+    }
     const QString suffix = fileInfo.suffix().toLower();
     const bool hasMapExtension =
-        suffix == QStringLiteral("map");
+        suffix == QStringLiteral("map") || suffix == QStringLiteral("tmx");
     const MapFileProbe mapProbe =
         hasMapExtension
         ? probeMapFile(normalizedFileName)
@@ -5331,6 +5706,8 @@ bool MainWindow::openFileByType(const QString& fileName)
 
     if (picType != PicType::None)
     {
+        if (auto opened = openInEmptyEditor(normalizedFileName, &ImageEditorWindow::openFile))
+            return *opened;
         auto window = new ImageEditorWindow(this);
 
         QString assetsPath = activeAssetsPath();
@@ -5361,6 +5738,8 @@ bool MainWindow::openFileByType(const QString& fileName)
     }
     else if (supportedMap)
     {
+        if (auto opened = openInEmptyEditor(normalizedFileName, &MapEditorWindow::openMapFile))
+            return *opened;
         auto window = new MapEditorWindow(this);
 
         QString assetsPath = activeAssetsPath();
@@ -5369,13 +5748,7 @@ bool MainWindow::openFileByType(const QString& fileName)
             window->setAssetsBasePath(assetsPath);
         }
 
-        window->setDocumentPathValidator(
-            [this, window](const QString& currentPath,
-                           const QString& targetPath)
-            {
-                return canDocumentWindowAdoptPath(
-                    window, currentPath, targetPath);
-            });
+        configureMapDocumentPaths(window);
 
         if (!window->openMapFile(fileName))
         {
@@ -5395,6 +5768,8 @@ bool MainWindow::openFileByType(const QString& fileName)
     }
     else if (MagicEditorWindow::isMagicFilePath(normalizedFileName))
     {
+        if (auto opened = openInEmptyEditor(normalizedFileName, &MagicEditorWindow::openFile))
+            return *opened;
         auto window = new MagicEditorWindow(this);
 
         const QString assetsPath = activeAssetsPath();
@@ -5423,6 +5798,8 @@ bool MainWindow::openFileByType(const QString& fileName)
     }
     else if (GoodsShopEditorWindow::isSupportedFilePath(normalizedFileName))
     {
+        if (auto opened = openInEmptyEditor(normalizedFileName, &GoodsShopEditorWindow::openFile))
+            return *opened;
         auto window = new GoodsShopEditorWindow(this);
 
         const QString assetsPath = activeAssetsPath();
@@ -5452,8 +5829,11 @@ bool MainWindow::openFileByType(const QString& fileName)
         addRecentFile(normalizedFileName);
         return true;
     }
-    else if (NpcDataEditorWindow::isNpcResourceFilePath(fileName))
+    else if (NpcDataEditorWindow::isNpcResourceFilePath(fileName) || suffix == "npc" || suffix == "obj" ||
+             fileName.endsWith("_npc.ini", Qt::CaseInsensitive) || fileName.endsWith("_obj.ini", Qt::CaseInsensitive))
     {
+        if (auto opened = openInEmptyEditor(normalizedFileName, &NpcDataEditorWindow::openFile))
+            return *opened;
         auto window = new NpcDataEditorWindow(this);
 
         QString assetsPath = activeAssetsPath();
@@ -5468,69 +5848,7 @@ bool MainWindow::openFileByType(const QString& fileName)
                     window, currentPath, targetPath);
             });
 
-        if (!window->openNpcResourceFile(fileName))
-        {
-            delete window;
-            return false;
-        }
-        QMdiSubWindow* subWindow =
-            createMdiSubWindow(window, fileInfo.fileName());
-        configureNpcDataDocumentWindow(window, subWindow);
-        window->show();
-        addRecentFile(fileName);
-        return true;
-    }
-    else if (fileName.endsWith(".npc", Qt::CaseInsensitive) ||
-             fileName.endsWith("_npc.ini", Qt::CaseInsensitive))
-    {
-        auto window = new NpcDataEditorWindow(this);
-
-        QString assetsPath = activeAssetsPath();
-        if (!assetsPath.isEmpty() && QDir(assetsPath).exists())
-        {
-            window->setAssetsBasePath(assetsPath);
-        }
-
-        window->setDocumentPathValidator(
-            [this, window](const QString& currentPath,
-                           const QString& targetPath)
-            {
-                return canDocumentWindowAdoptPath(
-                    window, currentPath, targetPath);
-            });
-
-        if (!window->openNpcFile(fileName))
-        {
-            delete window;
-            return false;
-        }
-        QMdiSubWindow* subWindow =
-            createMdiSubWindow(window, fileInfo.fileName());
-        configureNpcDataDocumentWindow(window, subWindow);
-        window->show();
-        addRecentFile(fileName);
-        return true;
-    }
-    else if (fileName.endsWith(".obj", Qt::CaseInsensitive) ||
-             fileName.endsWith("_obj.ini", Qt::CaseInsensitive))
-    {
-        auto window = new NpcDataEditorWindow(this);
-
-        QString assetsPath = activeAssetsPath();
-        if (!assetsPath.isEmpty() && QDir(assetsPath).exists())
-        {
-            window->setAssetsBasePath(assetsPath);
-        }
-
-        window->setDocumentPathValidator(
-            [this, window](const QString& currentPath,
-                           const QString& targetPath)
-            {
-                return canDocumentWindowAdoptPath(
-                    window, currentPath, targetPath);
-            });
-
-        if (!window->openObjectFile(fileName))
+        if (!window->openFile(fileName))
         {
             delete window;
             return false;
@@ -5601,6 +5919,11 @@ bool MainWindow::openFileByType(const QString& fileName)
         const bool genericTextDocument =
             textMapFallback ||
             suffix == QStringLiteral("ini");
+        if (!genericTextDocument)
+        {
+            if (auto opened = openInEmptyEditor(normalizedFileName, &ScriptEditorWindow::openFile))
+                return *opened;
+        }
         auto window = new ScriptEditorWindow(
             this,
             genericTextDocument
@@ -5643,7 +5966,11 @@ void MainWindow::updateRecentFileActions()
 
     for (int i = 0; i < numRecentFiles; ++i)
     {
-        QString text = QString("&%1 %2").arg(i + 1).arg(QFileInfo(recentFiles[i]).fileName());
+        const QString path = recentFiles[i];
+        const QString label = directorySelection.hasActivePack() && !ProjectManager::instance().isProjectOpen()
+            ? QDir::toNativeSeparators(QDir(directorySelection.activeRoot).relativeFilePath(path))
+            : QFileInfo(path).fileName();
+        const QString text = QString("&%1 %2").arg(i + 1).arg(label);
         recentFileActions[i]->setText(text);
         recentFileActions[i]->setData(recentFiles[i]);
         recentFileActions[i]->setStatusTip(recentFiles[i]);
@@ -5654,6 +5981,7 @@ void MainWindow::updateRecentFileActions()
 
     for (int i = numRecentFiles; i < maxRecentFiles; ++i)
     {
+        recentFileActions[i]->setData(QVariant());
         recentFileActions[i]->setVisible(false);
     }
 
@@ -5661,11 +5989,13 @@ void MainWindow::updateRecentFileActions()
         numRecentFiles > 0 && canOpenRecent);
 }
 
-void MainWindow::addRecentFile(const QString& fileName)
+void MainWindow::addRecentFile(const QString& sourcePath)
 {
     if (restoringProjectDocumentSession)
         return;
 
+    const QString fileName = ContentAuthoring::projectPath(activeAssetsPath(), sourcePath);
+    recentFiles.removeAll(sourcePath);
     recentFiles.removeAll(fileName);
     recentFiles.prepend(fileName);
 
@@ -5675,7 +6005,7 @@ void MainWindow::addRecentFile(const QString& fileName)
     }
 
     QSettings settings = createSettings();
-    EditorSettings::setValueIfChanged(settings, "recentFiles", recentFiles);
+    EditorSettings::setValueIfChanged(settings, recentFilesSettingsKey(), recentFiles);
     EditorSettings::synchronize(settings);
 
     if (ProjectManager::instance().isProjectOpen())
@@ -5723,7 +6053,7 @@ void MainWindow::onBatchConvert()
     ui->mdiArea->setActiveSubWindow(subWindow);
     window->show();
     statusLabel->setText(window->isProjectMigrationMode()
-        ? tr("项目资源导入/转换") : tr("资源格式转换"));
+        ? tr("导入并转换资源") : tr("资源格式转换"));
 }
 
 void MainWindow::onExportAndroidExternalResource()
@@ -5735,21 +6065,17 @@ void MainWindow::onExportAndroidExternalResource()
         QMessageBox::information(
             this,
             tr("导出 Android 外部资源"),
-            tr("请先打开项目或配置资源集合目录。"));
+            tr("请先在“游戏”菜单中选择资源目录和要导出的游戏。"));
         return;
     }
 
-    const ProjectManager& projectManager =
-        ProjectManager::instance();
-    const ResourcePackSelection selection =
-        ResourcePackScanner::resolveActivePack(
-            collectionRoot,
-            projectManager.isProjectOpen()
-                ? projectManager.activeResourcePackId()
-                : QString(),
-            projectManager.isProjectOpen()
-                ? projectManager.activeResourcePackEntryKey()
-                : QString());
+    if (!confirmPendingEdits(activeAssetsPath()) || !confirmDependencyIssues(tr("导出")))
+        return;
+    const ProjectManager& projectManager = ProjectManager::instance();
+    const auto selection = ResourcePackScanner::resolveActivePack(
+        collectionRoot,
+        projectManager.isProjectOpen() ? projectManager.activeResourcePackId() : directorySelection.activeResourcePackId,
+        projectManager.isProjectOpen() ? projectManager.activeResourcePackEntryKey() : directorySelection.activeResourcePackEntryKey);
     if (!selection.recoveryErrors.isEmpty())
     {
         QMessageBox::critical(
@@ -5759,13 +6085,14 @@ void MainWindow::onExportAndroidExternalResource()
         return;
     }
     if (!selection.isReady() ||
+        EditorAssetPath::comparisonKey(selection.activeRoot) != EditorAssetPath::comparisonKey(activeAssetsPath()) ||
         selection.activePack.rootPath.isEmpty() ||
         !selection.activePack.profile.isValid())
     {
         QMessageBox::information(
             this,
-            tr("没有可导出的活动资源包"),
-            tr("请选择包含根级 game_profile.ini 和非空 Game.Id 的活动资源包后再导出。"));
+            tr("没有可导出的游戏"),
+            tr("请选择含 game_profile.ini 的游戏文件夹，并确认已填写游戏 ID。"));
         return;
     }
 
@@ -5786,8 +6113,8 @@ bool MainWindow::configureProjectAssetMigration(
 
     if (projectManager.sourceAssetsRoot().trimmed().isEmpty())
     {
-        QMessageBox::warning(this, tr("项目未配置原始资源根"),
-            tr("请先在“项目设置”中选择只读原始资源根，再开始项目资源导入/转换。"));
+        QMessageBox::warning(this, tr("未设置原始资源目录"),
+            tr("找不到原始资源目录，无法开始转换。"));
         return false;
     }
 
@@ -5917,8 +6244,8 @@ bool MainWindow::configureProjectAssetMigration(
         });
     if (!configured)
     {
-        QMessageBox::warning(this, tr("项目导入正在进行"),
-            tr("当前转换窗口仍在工作，不能重新绑定项目资源上下文。"));
+        QMessageBox::warning(this, tr("正在导入资源"),
+            tr("正在转换资源，请等待完成后再更换目录。"));
     }
     return configured;
 }
@@ -5936,7 +6263,7 @@ bool MainWindow::beginProjectAssetMigration(
 
     if (projectAssetMigrationInProgress)
     {
-        errorMessage = tr("已有项目资源导入正在进行。");
+        errorMessage = tr("已有资源导入任务正在运行。");
         return false;
     }
     if (!projectManager.isProjectOpen() ||
@@ -5950,26 +6277,26 @@ bool MainWindow::beginProjectAssetMigration(
             context.activeResourcePackEntryKey,
             Qt::CaseInsensitive) != 0)
     {
-        errorMessage = tr("项目、资源根或活动资源包已改变，请重新打开项目导入入口。");
+        errorMessage = tr("游戏或资源目录已变化，请重新打开资源格式转换窗口。");
         return false;
     }
 
     if (!documentRegistry.documents().isEmpty())
     {
-        errorMessage = tr("请先关闭当前项目的全部已打开文档，再开始替换活动内容根。");
+        errorMessage = tr("请先关闭当前游戏的所有文档，再替换游戏资源。");
         return false;
     }
     for (QMdiSubWindow* subWindow : ui->mdiArea->subWindowList())
     {
         if (dynamic_cast<AssetsPathSwitchParticipant*>(subWindow->widget()))
         {
-            errorMessage = tr("请先关闭所有内容或资源编辑窗口，再开始项目资源导入。");
+            errorMessage = tr("请先关闭所有内容或资源编辑窗口，再开始导入资源。");
             return false;
         }
     }
 
     setProjectAssetMigrationInProgress(true);
-    statusLabel->setText(tr("正在导入/转换项目资源，请勿切换项目或打开内容文档"));
+    statusLabel->setText(tr("正在导入并转换资源，请勿切换游戏或打开文件"));
     return true;
 }
 
@@ -5981,7 +6308,7 @@ bool MainWindow::finishProjectAssetMigration(
     setProjectAssetMigrationInProgress(false);
     if (!published)
     {
-        statusLabel->setText(tr("项目资源导入未发布，项目保持不变"));
+        statusLabel->setText(tr("资源尚未导入，原有文件保持不变"));
         return true;
     }
 
@@ -5996,7 +6323,7 @@ bool MainWindow::finishProjectAssetMigration(
         !samePath(projectManager.sourceAssetsRoot(), context.sourceAssetsRoot) ||
         !samePath(projectManager.editableAssetsRoot(), context.editableAssetsRoot))
     {
-        errorMessage = tr("转换期间项目上下文发生变化；输出已保留，但项目没有自动切换。");
+        errorMessage = tr("转换期间游戏或目录已变化。已保留转换结果，仍使用原目录。");
         return false;
     }
 
@@ -6008,11 +6335,11 @@ bool MainWindow::finishProjectAssetMigration(
         context.activeResourcePackEntryKey;
     if (!applyProjectResourceConfiguration(configuration))
     {
-        errorMessage = tr("重新解析转换输出或保存项目资源设置失败。");
+        errorMessage = tr("读取转换结果或保存资源目录失败。");
         return false;
     }
 
-    statusLabel->setText(tr("项目资源已导入并重新加载"));
+    statusLabel->setText(tr("游戏资源已导入并重新加载"));
     return true;
 }
 
@@ -6020,23 +6347,6 @@ void MainWindow::setProjectAssetMigrationInProgress(bool inProgress)
 {
     projectAssetMigrationInProgress = inProgress;
     const bool enabled = !inProgress;
-    ui->newProjectAction->setEnabled(enabled);
-    ui->openProjectAction->setEnabled(enabled);
-    ui->saveProjectAction->setEnabled(enabled);
-    ui->projectSettingsAction->setEnabled(
-        enabled && ProjectManager::instance().isProjectOpen());
-    ui->runtimeConfigurationAction->setEnabled(
-        enabled && ProjectManager::instance().isProjectOpen());
-    ui->openImageEditorAction->setEnabled(enabled);
-    ui->openMapEditorAction->setEnabled(enabled);
-    ui->openMenuEditorAction->setEnabled(enabled);
-    ui->openScriptEditorAction->setEnabled(enabled);
-    ui->openNpcDataEditorAction->setEnabled(enabled);
-    ui->openResourceProfileEditorAction->setEnabled(enabled);
-    ui->exportAndroidExternalResourceAction->setEnabled(enabled);
-    ui->scriptProjectSearchAction->setEnabled(
-        enabled && ProjectManager::instance().isProjectOpen());
-    ui->setAssetsPathAction->setEnabled(enabled);
     if (projectExplorerDock)
         projectExplorerDock->setEnabled(enabled);
     if (desktopRunPanel)
@@ -6078,6 +6388,11 @@ void MainWindow::onOpenImageEditor()
 
 void MainWindow::onOpenMapEditor()
 {
+    if (auto* empty = emptyEditorWindow<MapEditorWindow>(ui->mdiArea))
+    {
+        ui->mdiArea->setActiveSubWindow(empty);
+        return;
+    }
     auto window = new MapEditorWindow(this);
 
     QString assetsPath = activeAssetsPath();
@@ -6120,8 +6435,6 @@ void MainWindow::onOpenMenuEditor()
     QMdiSubWindow* subWindow =
         createMdiSubWindow(window, tr("菜单编辑器"));
     configureMenuDocumentWindow(window, subWindow);
-    if (projectExplorerDock) projectExplorerDock->hide();
-    if (desktopRunDock) desktopRunDock->hide();
     window->show();
     statusLabel->setText(tr("菜单编辑器"));
 }
@@ -6150,6 +6463,11 @@ void MainWindow::onOpenScriptEditor()
 
 void MainWindow::onOpenNpcDataEditor()
 {
+    if (auto* empty = emptyEditorWindow<NpcDataEditorWindow>(ui->mdiArea))
+    {
+        ui->mdiArea->setActiveSubWindow(empty);
+        return;
+    }
     auto window = new NpcDataEditorWindow(this);
 
     QString assetsPath = activeAssetsPath();
@@ -6165,10 +6483,204 @@ void MainWindow::onOpenNpcDataEditor()
     statusLabel->setText(tr("NPC/OBJ/资源编辑器"));
 }
 
+bool MainWindow::confirmDependencyIssues(const QString& operation)
+{
+    if (ProjectManager::instance().isProjectOpen() || !directorySelection.hasActivePack()) return true;
+    const auto manifest = ResourcePackScanner::manifestPath(activeAssetsPath());
+    QFile file(manifest);
+    if (!file.open(QIODevice::ReadOnly))
+    {
+        QMessageBox::warning(this, tr("无法读取游戏设置"), QDir::toNativeSeparators(manifest));
+        return false;
+    }
+    const auto check = ResourcePackScanner::checkDependencies(resourceCollectionRoot(), manifest, file.readAll());
+    const auto issue = check.description();
+    return issue.isEmpty() || QMessageBox::question(this, tr("请检查游戏依赖"),
+        tr("%1\n\n部分资源可能无法加载。仍要%2吗？").arg(issue, operation),
+        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes;
+}
+
+bool MainWindow::prepareDependencyChange(const QByteArray& manifestBytes)
+{
+    dependencyReload = {};
+    if (ProjectManager::instance().isProjectOpen()) return true;
+    const QString root = activeAssetsPath();
+    const QString manifest = ResourcePackScanner::manifestPath(root);
+    const auto check = ResourcePackScanner::checkDependencies(resourceCollectionRoot(), manifest, manifestBytes);
+    if (!check.problems.isEmpty())
+    {
+        QMessageBox::warning(this, tr("请检查游戏依赖"), check.description());
+        return false;
+    }
+    ResourceManifest proposed;
+    if (!proposed.loadFromBuffer(manifestBytes.constData(), static_cast<int>(manifestBytes.size()))) return false;
+    const auto& previous = directorySelection.activePack.profile;
+    if (proposed.dependencyId == previous.dependencyId.toStdString() &&
+        proposed.uiBaseId == previous.uiBaseId.toStdString() && proposed.preferLocalUi == previous.preferLocalUi &&
+        proposed.uiProfile == previous.uiProfile.toStdString() && proposed.id == previous.id.toStdString())
+        return true;
+    if (!check.missing.isEmpty() && QMessageBox::question(this, tr("缺少游戏依赖"),
+        tr("%1\n\n本机无法使用这些资源。仍要保存配置吗？").arg(check.description()),
+        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+        return false;
+
+    // Capture logical document paths while the original dependency chain still exists.
+    const auto oldContext = MenuPageContext::resolve(root);
+    if (!oldContext.recoveryErrors.isEmpty())
+    {
+        QMessageBox::warning(this, tr("无法检查当前依赖"), oldContext.recoveryErrors.join('\n'));
+        return false;
+    }
+    MenuPageContext next;
+    next.contentRoots = check.contentRoots;
+    next.readRoots = check.uiRoots;
+    auto session = captureProjectDocumentSession();
+    const auto changed = [&](const QString& relative)
+    {
+        return !relative.isEmpty() && oldContext.readable(relative) != next.readable(relative);
+    };
+    QStringList pending;
+    for (const auto& page : session.windows)
+    {
+        if (page.primaryPath.compare("game_profile.ini", Qt::CaseInsensitive) == 0) continue;
+        const bool refreshMenu = page.type == ProjectSessionWindowType::Menu &&
+            (oldContext.readRoots != next.readRoots || proposed.uiProfile != previous.uiProfile.toStdString());
+        if (!refreshMenu && !changed(page.primaryPath) && !changed(page.npcListPath) &&
+            !changed(page.objectListPath) && !changed(page.npcResourcePath))
+            continue;
+        const auto owner = documentWindows.value(ProjectDocumentRegistry::documentPathKey(
+            QDir(root).filePath(page.primaryPath)));
+        if (!owner) continue;
+        const auto files = editorDocuments(owner->widget());
+        const auto* map = qobject_cast<MapEditorWindow*>(owner->widget());
+        if ((map && map->hasPendingChanges()) || std::any_of(files.cbegin(), files.cend(),
+                [](const ProjectDocumentState& document) { return document.dirty; }))
+            pending.append(page.primaryPath);
+        else
+            dependencyReload.windows.append(page);
+    }
+    if (!pending.isEmpty())
+    {
+        dependencyReload = {};
+        QMessageBox::warning(this, tr("依赖变更尚未保存"),
+            tr("以下编辑页的资源来源将改变，请先保存修改或关闭对应页面，再保存游戏设置。\n\n%1")
+                .arg(pending.join('\n')));
+        return false;
+    }
+    return true;
+}
+
+void MainWindow::finishDependencyReload()
+{
+    // A cancelled close leaves the original editors alive with a newly saved profile.
+    auto deferred = std::exchange(deferredDependencyReload, std::nullopt);
+    if (deferred) refreshDependencyDocuments(*deferred);
+}
+
+void MainWindow::refreshDependencyDocuments(const ProjectDocumentSessionState& session)
+{
+    if (session.windows.isEmpty()) return;
+    const QPointer<QMdiSubWindow> current = ui->mdiArea->activeSubWindow();
+    for (const auto& page : session.windows)
+    {
+        const auto owner = documentWindows.value(ProjectDocumentRegistry::documentPathKey(
+            QDir(activeAssetsPath()).filePath(page.primaryPath)));
+        if (owner && owner->close() && owner) ui->mdiArea->removeSubWindow(owner);
+    }
+    const int failed = restoreProjectDocumentSession(&session);
+    if (current && ui->mdiArea->subWindowList().contains(current)) ui->mdiArea->setActiveSubWindow(current);
+    if (failed)
+        QMessageBox::information(this, tr("已更新游戏依赖"),
+            tr("新依赖中有 %1 个文件无法重新打开，请在资源栏中检查。").arg(failed));
+}
+
+void MainWindow::refreshGameIdentity()
+{
+    if (ProjectManager::instance().isProjectOpen() || directorySelection.activeRoot.isEmpty())
+        return;
+    auto refreshed = ResourcePackScanner::resolveActivePack(resourceCollectionRoot(), {},
+        directorySelection.activeResourcePackEntryKey);
+    if (!refreshed.hasActivePack() || EditorAssetPath::comparisonKey(refreshed.activeRoot) !=
+        EditorAssetPath::comparisonKey(directorySelection.activeRoot))
+    {
+        refreshed = ResourcePackScanner::resolveActivePack(directorySelection.activeRoot, {});
+        if (!refreshed.isReady() || EditorAssetPath::comparisonKey(refreshed.activeRoot) !=
+            EditorAssetPath::comparisonKey(directorySelection.activeRoot)) return;
+    }
+    resolveDirectoryForPack(refreshed);
+    directorySelection = refreshed;
+    persistGameDirectory(directorySelection);
+    updateResourceProfileEditors();
+    projectExplorerWidget->setContentRoot(directorySelection.activeRoot);
+    const auto reload = std::exchange(dependencyReload, ProjectDocumentSessionState{});
+    if (deferredDependencyReload)
+        *deferredDependencyReload = reload;
+    else
+        refreshDependencyDocuments(reload);
+    updateWindowTitle();
+    refreshDesktopRunProjectContext();
+}
+
 void MainWindow::onOpenResourceProfileEditor()
 {
+    showProfilePage(false);
+}
+
+void MainWindow::openProfileText(const QString& path)
+{
+    if (activateRegisteredDocument(path))
+        return;
+    for (auto* sub : ui->mdiArea->subWindowList())
+    {
+        if (qobject_cast<ResourceProfileEditorWindow*>(sub->widget()) && !sub->close())
+            return;
+    }
+    auto* editor = new ScriptEditorWindow(this, ScriptEditorWindow::EditingMode::GenericText);
+    if (!editor->openFile(path))
+    {
+        delete editor;
+        return;
+    }
+    editor->setSingleFileEditing();
+    editor->setManifestPreflight([this](const QByteArray& bytes) { return prepareDependencyChange(bytes); });
+    auto* sub = createMdiSubWindow(editor, "game_profile.ini");
+    configureScriptDocumentWindow(editor, sub);
+    editor->show();
+    sub->showMaximized();
+}
+
+void MainWindow::showProfilePage(bool publishing, bool exportNow)
+{
+    const auto manifest = ResourcePackScanner::manifestPath(activeAssetsPath());
+    for (auto* sub : ui->mdiArea->subWindowList())
+    {
+        if (auto* text = qobject_cast<ScriptEditorWindow*>(sub->widget()))
+        {
+            if (EditorAssetPath::comparisonKey(text->currentFilePath()) == EditorAssetPath::comparisonKey(manifest) &&
+                !sub->close())
+                return;
+        }
+        if (auto* existing = qobject_cast<ResourceProfileEditorWindow*>(sub->widget()))
+        {
+            ui->mdiArea->setActiveSubWindow(sub);
+            existing->showSettings(publishing);
+            if (exportNow) existing->exportPackage();
+            return;
+        }
+    }
     auto window = new ResourceProfileEditorWindow(this);
-    window->setMinimumSize(600, 700);
+    window->setManifestPreflight([this](const QByteArray& bytes) { return prepareDependencyChange(bytes); });
+    window->setExportPreflight([this, window](const QString& root)
+    {
+        return confirmPendingEdits(root, window) && confirmDependencyIssues(tr("发布"));
+    });
+    window->setMinimumSize(520, 360);
+    connect(window, &QWidget::windowTitleChanged, this, &MainWindow::updateSaveActionStates);
+    connect(window, &ResourceProfileEditorWindow::profileSaved, this, [this](const QString& message)
+    {
+        refreshGameIdentity();
+        ui->statusBar->showMessage(message, 5000);
+    });
     connect(window, &ResourceProfileEditorWindow::activateResourcePackRequested,
         this, [this](
             const QString& resourcePackId,
@@ -6185,6 +6697,11 @@ void MainWindow::onOpenResourceProfileEditor()
             const ProjectManager& projectManager = ProjectManager::instance();
             if (!projectManager.isProjectOpen())
             {
+                if (EditorAssetPath::comparisonKey(activeAssetsPath()) ==
+                    EditorAssetPath::comparisonKey(resourcePackRoot))
+                {
+                    requestActiveResourcePackChange(currentId);
+                }
                 return;
             }
 
@@ -6213,27 +6730,49 @@ void MainWindow::onOpenResourceProfileEditor()
 
     const ProjectManager& projectManager = ProjectManager::instance();
     const QString collectionRoot = resourceCollectionRoot();
+    if (!projectManager.isProjectOpen())
+        window->showSettings(publishing);
+    window->setProjectResourceContext(
+        projectManager.isProjectOpen() ? projectManager.activeResourcePackId() : directorySelection.activeResourcePackId,
+        !collectionRoot.isEmpty(),
+        projectManager.isProjectOpen() ? projectManager.activeResourcePackEntryKey() : directorySelection.activeResourcePackEntryKey);
     if (!collectionRoot.isEmpty() && QDir(collectionRoot).exists())
     {
         window->setAssetsBasePath(collectionRoot);
     }
-    window->setProjectResourceContext(
-        projectManager.activeResourcePackId(),
-        projectManager.isProjectOpen(),
-        projectManager.activeResourcePackEntryKey());
 
-    createMdiSubWindow(window, tr("MOD 发布与资源设置"));
+    auto* sub = createMdiSubWindow(window, window->windowTitle());
     window->show();
-    statusLabel->setText(tr("MOD 发布与资源设置"));
+    sub->showMaximized();
+    statusLabel->setText(window->windowTitle());
+    if (exportNow) window->exportPackage();
 }
 
-void MainWindow::onFindAssetReferences()
+void MainWindow::onCheckAssetReferences()
 {
     const QString contentRoot = activeAssetsPath();
     if (contentRoot.isEmpty() || !QFileInfo(contentRoot).isDir())
     {
-        QMessageBox::information(this, tr("资源引用搜索"),
-            tr("请先打开项目或配置可用的资源目录。"));
+        QMessageBox::information(this, tr("错误资源引用检查"),
+            tr("请先打开要检查的游戏或 MOD。"));
+        return;
+    }
+
+    QProgressDialog progress(
+        tr("正在检查资源引用…"), tr("取消"), 0, 0, this);
+    progress.setObjectName(QStringLiteral("assetReferenceProgressDialog"));
+    progress.setWindowTitle(tr("错误资源引用检查"));
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(0);
+    progress.setAutoClose(false);
+    progress.setAutoReset(false);
+    progress.show();
+    QApplication::processEvents();
+
+    const QString cancelledMessage = tr("资源引用检查已取消");
+    if (progress.wasCanceled())
+    {
+        statusLabel->setText(cancelledMessage);
         return;
     }
 
@@ -6241,23 +6780,12 @@ void MainWindow::onFindAssetReferences()
         ResourcePackScanner::resolveContentRoots(contentRoot);
     if (!resolution.recoveryErrors.isEmpty())
     {
-        QMessageBox::critical(
-            this,
-            tr("文件事务恢复失败"),
-            tr("资源目录中存在未能安全恢复的保存事务，无法枚举资源引用：\n%1")
+        progress.hide();
+        QMessageBox::critical(this, tr("文件事务恢复失败"),
+            tr("资源目录的保存事务恢复失败，无法检查资源引用。\n%1")
                 .arg(resolution.recoveryErrors.join('\n')));
         return;
     }
-    QProgressDialog progress(
-        tr("正在枚举资源引用..."), tr("取消"), 0, 0, this);
-    progress.setObjectName(QStringLiteral("assetReferenceProgressDialog"));
-    progress.setWindowTitle(tr("资源引用搜索"));
-    progress.setWindowModality(Qt::WindowModal);
-    progress.setMinimumDuration(0);
-    progress.setAutoClose(false);
-    progress.setAutoReset(false);
-    progress.show();
-    QApplication::processEvents();
 
     QElapsedTimer eventPumpTimer;
     eventPumpTimer.start();
@@ -6266,10 +6794,9 @@ void MainWindow::onFindAssetReferences()
         [&progress](int current, int total, const QString& currentFile)
         {
             progress.setRange(0, total);
-            progress.setValue(current);
-            progress.setLabelText(tr("正在扫描 %1\n%2 / %3")
+            progress.setLabelText(tr("正在检查 %1\n%2 / %3")
                 .arg(currentFile).arg(current).arg(total));
-            QApplication::processEvents();
+            progress.setValue(current);
         },
         [&progress, &eventPumpTimer]()
         {
@@ -6280,50 +6807,39 @@ void MainWindow::onFindAssetReferences()
             }
             return progress.wasCanceled();
         });
-    progress.close();
+    progress.hide();
 
-    if (report.cancelled)
+    if (report.cancelled || progress.wasCanceled())
     {
-        statusLabel->setText(tr("资源引用搜索已取消；项目和文件均未修改。"));
+        statusLabel->setText(cancelledMessage);
         return;
     }
 
-    for (const QString& missingId : resolution.missingDependencyIds)
-    {
-        AssetReferenceScanIssue issue;
-        issue.message = tr("内容依赖 ID 不可用：%1").arg(missingId);
-        report.issues.append(issue);
-    }
-    for (const QString& missingPath : resolution.missingPaths)
-    {
-        AssetReferenceScanIssue issue;
-        issue.message = tr("内容依赖路径不可用：%1").arg(missingPath);
-        report.issues.append(issue);
-    }
+    for (const QString& id : resolution.missingDependencyIds)
+        report.issues.append({{}, {}, 0, tr("内容依赖 ID 不可用：%1").arg(id)});
+    for (const QString& path : resolution.missingPaths)
+        report.issues.append({{}, {}, 0, tr("内容依赖路径不可用：%1").arg(path)});
 
     AssetReferenceDialog dialog(report, this);
-    if (dialog.exec() == QDialog::Accepted &&
-        !dialog.selectedSourceFile().isEmpty())
+    if (dialog.exec() == QDialog::Accepted && !dialog.selectedSourceFile().isEmpty())
     {
         if (!openFileByType(dialog.selectedSourceFile()))
         {
-            QMessageBox::information(this, tr("资源引用搜索"),
+            QMessageBox::information(this, tr("错误资源引用检查"),
                 tr("来源文件已定位，但当前编辑器没有可用的文件视图：\n%1")
                     .arg(dialog.selectedSourceFile()));
         }
         else if (dialog.selectedLineNumber() > 0)
         {
             const QString sourceKey =
-                ProjectDocumentRegistry::documentPathKey(
-                    dialog.selectedSourceFile());
+                ProjectDocumentRegistry::documentPathKey(dialog.selectedSourceFile());
             for (QMdiSubWindow* subWindow : ui->mdiArea->subWindowList())
             {
                 auto* scriptWindow =
                     qobject_cast<ScriptEditorWindow*>(subWindow->widget());
                 if (scriptWindow &&
                     ProjectDocumentRegistry::documentPathKey(
-                        scriptWindow->currentFilePath()) ==
-                        sourceKey)
+                        scriptWindow->currentFilePath()) == sourceKey)
                 {
                     scriptWindow->goToLine(dialog.selectedLineNumber());
                     break;
@@ -6331,27 +6847,15 @@ void MainWindow::onFindAssetReferences()
             }
         }
     }
-    statusLabel->setText(tr("资源引用搜索完成：静态引用 %1，缺失 %2，问题 %3。")
-        .arg(report.staticReferences)
-        .arg(report.missingReferences)
-        .arg(report.issues.size()));
+    statusLabel->setText(tr("资源引用检查完成"));
 }
 
 void MainWindow::onFindProjectScripts()
 {
-    const ProjectManager& projectManager = ProjectManager::instance();
-    if (!projectManager.isProjectOpen())
-    {
-        QMessageBox::information(this, tr("项目脚本搜索与替换"),
-            tr("请先打开项目；项目脚本搜索不会使用独立的全局资源目录。"));
-        return;
-    }
-
     const QString contentRoot = activeAssetsPath();
     if (contentRoot.isEmpty() || !QFileInfo(contentRoot).isDir())
     {
-        QMessageBox::warning(this, tr("项目脚本搜索与替换"),
-            tr("当前项目的活动内容根不可用。"));
+        QMessageBox::warning(this, tr("脚本搜索与替换"), tr("请先打开游戏或 MOD 目录。"));
         return;
     }
 
@@ -6390,7 +6894,7 @@ void MainWindow::onFindProjectScripts()
                 reloadFailures.append(scriptWindow->currentFilePath());
         }
 
-        QString message = tr("项目脚本事务替换完成：文件 %1，匹配 %2。")
+        QString message = tr("已在 %1 个脚本中替换 %2 处。")
             .arg(result.replacedFiles).arg(result.replacements);
         if (!result.warningMessage.isEmpty())
             message += tr(" 警告：%1").arg(result.warningMessage);
@@ -6412,13 +6916,70 @@ void MainWindow::onSetAssetsPath()
 
     QString path = QFileDialog::getExistingDirectory(
         this,
-        tr("选择游戏资源目录"),
+        tr("选择资源根目录（如 assets）或游戏文件夹（含 game_profile.ini）"),
         currentPath,
         QFileDialog::ShowDirsOnly |
             QFileDialog::DontResolveSymlinks);
 
     if (!path.isEmpty())
         requestAssetsPathChange(path);
+}
+
+void MainWindow::onSelectGame()
+{
+    if (!directorySelection.collectionRoot.isEmpty())
+        manageGames(directorySelection.collectionRoot);
+    else
+        onSetAssetsPath();
+}
+
+bool MainWindow::deleteGame(const ResourcePackSelection& game)
+{
+    QString name = game.activePack.profile.name.trimmed();
+    if (name.isEmpty())
+        name = QFileInfo(game.activeRoot).fileName();
+
+    QMessageBox confirmation(
+        QMessageBox::Warning, tr("删除游戏或 MOD"),
+        tr("将“%1”移入系统回收站？\n\n%2")
+            .arg(name, QDir::toNativeSeparators(game.activeRoot)),
+        QMessageBox::NoButton, this);
+    confirmation.setTextFormat(Qt::PlainText);
+    auto* remove = confirmation.addButton(tr("移入回收站"), QMessageBox::DestructiveRole);
+    auto* cancel = confirmation.addButton(QMessageBox::Cancel);
+    confirmation.setDefaultButton(cancel);
+    confirmation.setEscapeButton(cancel);
+    confirmation.exec();
+    if (confirmation.clickedButton() != remove)
+        return false;
+
+    if (EditorAssetPath::comparisonKey(game.activeRoot) != EditorAssetPath::comparisonKey(activeAssetsPath()))
+    {
+        for (const auto& document : documentRegistry.documents())
+        {
+            if (EditorAssetPath::isInside(game.activeRoot, document.filePath))
+            {
+                QMessageBox::warning(this, tr("无法删除游戏或 MOD"),
+                    tr("请先关闭该游戏的文件。\n%1").arg(QDir::toNativeSeparators(document.filePath)));
+                return false;
+            }
+        }
+        const QString error = trashGameDirectory(game);
+        if (!error.isEmpty())
+        {
+            QMessageBox::warning(this, tr("无法删除游戏或 MOD"), error);
+            return false;
+        }
+        auto settings = createSettings();
+        auto directories = settings.value("recentGameDirectories").toStringList();
+        directories.removeAll(game.activeRoot);
+        EditorSettings::setValueIfChanged(settings, "recentGameDirectories", directories);
+        EditorSettings::synchronize(settings);
+        return true;
+    }
+    ResourcePackSelection remainingDirectory;
+    remainingDirectory.collectionRoot = game.collectionRoot;
+    return switchGameDirectory(remainingDirectory, &game);
 }
 
 void MainWindow::onFileAssociations()
@@ -6449,33 +7010,48 @@ bool MainWindow::requestAssetsPathChange(const QString& path)
         return false;
 
     auto& projectManager = ProjectManager::instance();
-    QString activeContentRoot = path;
-    QString activeResourcePackId;
-    QString activeResourcePackEntryKey;
-    if (projectManager.isProjectOpen())
+    const bool projectOpen = projectManager.isProjectOpen();
+    if (!projectOpen && !path.isEmpty())
     {
-        ResourcePackSelection selection;
-        if (!resolveProjectResourceContext(path,
-                projectManager.activeResourcePackId(),
-                projectManager.activeResourcePackEntryKey(),
-                true,
-                selection))
+        auto directory = ResourcePackScanner::resolveActivePack(path, {});
+        if (directory.status == ResourcePackSelectionStatus::SelectionRequired ||
+            (directory.hasActivePack() && directory.activePack.profile.resourceOnly &&
+                directory.collectionRoot != directory.activeRoot))
+            return manageGames(directory.collectionRoot);
+        if (directory.isReady())
         {
-            return false;
+            resolveDirectoryForPack(directory);
+            if (!directory.hasActivePack())
+            {
+                QDir folder(path);
+                const auto entries = folder.entryList(QDir::AllEntries | QDir::NoDotAndDotDot);
+                if (std::all_of(entries.cbegin(), entries.cend(), [](const QString& entry)
+                    { return entry.startsWith(".") || entry == "resources.ini" || entry == "common" || entry == "engine"; }))
+                    directory.activeRoot.clear();
+            }
+            return recoverFileTransactions(directory.activeRoot) && switchGameDirectory(directory);
         }
-        activeContentRoot = selection.activeRoot;
-        activeResourcePackId = selection.activeResourcePackId;
-        activeResourcePackEntryKey =
-            selection.activeResourcePackEntryKey;
     }
-
-    if (!recoverFileTransactions(activeContentRoot))
+    ResourcePackSelection selection;
+    if (!resolveProjectResourceContext(path,
+            projectOpen ? projectManager.activeResourcePackId() : QString(),
+            projectOpen ? projectManager.activeResourcePackEntryKey() : QString(),
+            true, selection))
+    {
         return false;
+    }
+    if (!projectOpen)
+        resolveDirectoryForPack(selection);
+
+    if (!recoverFileTransactions(selection.activeRoot))
+        return false;
+    if (!projectOpen)
+        return switchGameDirectory(selection);
 
     QList<PreparedAssetsPathSwitch> prepared;
     if (!prepareAssetsPathChange(
-            activeContentRoot,
-            path,
+            selection.activeRoot,
+            selection.collectionRoot,
             prepared))
     {
         return false;
@@ -6493,18 +7069,14 @@ bool MainWindow::requestAssetsPathChange(const QString& path)
         return false;
     }
     commitAssetsPathChange(prepared);
-    if (projectManager.isProjectOpen())
-    {
-        projectManager.setEditableAssetsRoot(path);
-        projectManager.setActiveResourcePackId(activeResourcePackId);
-        projectManager.setActiveResourcePackEntryKey(
-            activeResourcePackEntryKey);
-        updateResourceProfileEditors();
-    }
+    projectManager.setEditableAssetsRoot(path);
+    projectManager.setActiveResourcePackId(selection.activeResourcePackId);
+    projectManager.setActiveResourcePackEntryKey(selection.activeResourcePackEntryKey);
+    updateResourceProfileEditors();
     refreshProjectWorkspace();
     statusLabel->setText(path.isEmpty()
         ? tr("资源目录已清除")
-        : tr("资源目录已设置: %1").arg(path));
+        : tr("已打开 %1").arg(selection.activeRoot));
     return true;
 }
 
@@ -6516,11 +7088,9 @@ bool MainWindow::requestActiveResourcePackChange(
         return false;
 
     auto& projectManager = ProjectManager::instance();
-    if (!projectManager.isProjectOpen())
-        return false;
-
+    const bool projectOpen = projectManager.isProjectOpen();
     ResourcePackSelection selection;
-    if (!resolveProjectResourceContext(projectManager.editableAssetsRoot(),
+    if (!resolveProjectResourceContext(resourceCollectionRoot(),
             resourcePackId,
             resourcePackEntryKey,
             false,
@@ -6531,6 +7101,8 @@ bool MainWindow::requestActiveResourcePackChange(
     }
     if (!recoverFileTransactions(selection.activeRoot))
         return false;
+    if (!projectOpen)
+        return switchGameDirectory(selection);
 
     QList<PreparedAssetsPathSwitch> prepared;
     if (!prepareAssetsPathChange(selection.activeRoot,
@@ -6541,12 +7113,184 @@ bool MainWindow::requestActiveResourcePackChange(
 
     commitAssetsPathChange(prepared);
     projectManager.setActiveResourcePackId(selection.activeResourcePackId);
-    projectManager.setActiveResourcePackEntryKey(
-        selection.activeResourcePackEntryKey);
+    projectManager.setActiveResourcePackEntryKey(selection.activeResourcePackEntryKey);
     updateResourceProfileEditors();
     refreshProjectWorkspace();
-    statusLabel->setText(tr("项目活动资源包已设置: %1")
-        .arg(selection.activeResourcePackId));
+    statusLabel->setText(tr("当前游戏或 MOD：%1")
+        .arg(selection.activePack.profile.name));
+    return true;
+}
+
+QString MainWindow::trashGameDirectory(const ResourcePackSelection& game) const
+{
+    const QFileInfo collection(game.collectionRoot);
+    const QFileInfo target(game.activeRoot);
+    const QString physicalTarget = target.canonicalFilePath();
+    if (physicalTarget.isEmpty() || !target.isDir() || !collection.isDir() ||
+        target.isSymLink() || target.isJunction() ||
+        EditorAssetPath::logicalComparisonKey(target.absolutePath()) !=
+            EditorAssetPath::logicalComparisonKey(collection.absoluteFilePath()) ||
+        EditorAssetPath::comparisonKey(QFileInfo(physicalTarget).absolutePath()) !=
+            EditorAssetPath::comparisonKey(collection.canonicalFilePath()))
+    {
+        return tr("只能删除资源目录下的实际游戏子目录。");
+    }
+    if (projectAssetMigrationInProgress || desktopRunCoordinator->isActive())
+        return tr("试玩或资源转换仍在进行，请稍后再删除。");
+    if (ProjectManager::instance().isProjectOpen() ||
+        (directorySelection.activeRoot == game.activeRoot &&
+         (directorySelection.collectionRoot != game.collectionRoot ||
+          directorySelection.activeResourcePackEntryKey != game.activeResourcePackEntryKey)))
+    {
+        return tr("当前游戏已切换，请重新选择后再删除。");
+    }
+    for (const auto* batch : findChildren<BatchConvertWindow*>())
+    {
+        if (batch->isConversionInProgress())
+            return tr("资源转换尚未结束，请稍后再删除。");
+    }
+
+    QStringList recoveryErrors;
+    const auto lock = DurableFileTransaction::acquireRecoveredReadLock(game.collectionRoot, recoveryErrors);
+    if (!lock)
+        return tr("无法读取当前资源目录。\n%1").arg(recoveryErrors.join('\n'));
+
+    const auto result = RuntimeResource::loadResourceCatalogSnapshot(
+        std::filesystem::u8path(game.collectionRoot.toUtf8().constData()));
+    if (!result.succeeded())
+        return tr("无法读取当前资源目录。\n%1").arg(QString::fromStdString(result.message));
+
+    const auto& catalog = result.snapshot;
+    if (!catalog.commonResourceRoot.empty())
+    {
+        const QString commonRoot = QString::fromStdString(catalog.commonResourceRoot.u8string());
+        if (EditorAssetPath::isLexicallyInside(game.activeRoot, commonRoot) ||
+            EditorAssetPath::isLexicallyInside(physicalTarget, QFileInfo(commonRoot).canonicalFilePath()))
+            return tr("该目录包含多个游戏共用的资源，无法删除。");
+    }
+
+    bool foundTarget = false;
+    QStringList dependents;
+    const QString gameId = game.activeResourcePackId;
+    for (const auto& entry : catalog.entries)
+    {
+        const QString root = QString::fromStdString(entry.root.u8string());
+        if (EditorAssetPath::logicalComparisonKey(root) ==
+            EditorAssetPath::logicalComparisonKey(game.activeRoot))
+        {
+            foundTarget = !entry.manifest.resourceOnly &&
+                QString::fromStdString(entry.manifest.id).compare(gameId, Qt::CaseInsensitive) == 0 &&
+                QString::fromStdString(entry.stableKey) == game.activeResourcePackEntryKey;
+            continue;
+        }
+        const auto dependencies = entry.manifest.getDependencyIds();
+        const bool referencesGame = std::any_of(dependencies.cbegin(), dependencies.cend(),
+            [&gameId](const std::string& id)
+            {
+                return QString::fromStdString(id).compare(gameId, Qt::CaseInsensitive) == 0;
+            });
+        if (referencesGame ||
+            QString::fromStdString(entry.manifest.uiBaseId).compare(gameId, Qt::CaseInsensitive) == 0 ||
+            EditorAssetPath::isLexicallyInside(physicalTarget, QFileInfo(root).canonicalFilePath()))
+        {
+            const QString dependent = QString::fromStdString(entry.manifest.name);
+            dependents.append(dependent.isEmpty() ? QFileInfo(root).fileName() : dependent);
+        }
+    }
+    if (!foundTarget)
+        return tr("选中的游戏资源已改变，请重新选择后再试。");
+    if (!dependents.isEmpty())
+        return tr("以下游戏或 MOD 仍引用该资源，无法删除。\n%1").arg(dependents.join('\n'));
+
+    if (!QFile::moveToTrash(game.activeRoot))
+        return tr("无法将目录移入系统回收站。\n%1").arg(QDir::toNativeSeparators(game.activeRoot));
+    return {};
+}
+
+bool MainWindow::switchGameDirectory(
+    const ResourcePackSelection& selection,
+    const ResourcePackSelection* gameToTrash)
+{
+    const bool changedDirectory =
+        EditorAssetPath::comparisonKey(directorySelection.activeRoot) !=
+        EditorAssetPath::comparisonKey(selection.activeRoot);
+    // Keep participants alive until all close decisions have been committed or cancelled.
+    if (changedDirectory) deferredDependencyReload.emplace();
+    const auto finishReload = qScopeGuard([this]() { finishDependencyReload(); });
+    QList<PreparedEditorClose> closingEditors;
+    if (changedDirectory && !directorySelection.activeRoot.isEmpty() &&
+        !prepareEditorCloseTransaction(closingEditors, selection.hasActivePack()))
+        return false;
+
+    QList<PreparedAssetsPathSwitch> prepared;
+    if (!prepareAssetsPathChange(selection.activeRoot, selection.collectionRoot, prepared, closingEditors))
+        return false;
+    if (!persistGameDirectory(selection))
+    {
+        if (storyGraphWindow)
+        {
+            refreshStoryGraphAnalysis(false);
+            synchronizeStoryGraphRuntimeTraceSession();
+        }
+        return false;
+    }
+    if (gameToTrash)
+    {
+        const QString error = trashGameDirectory(*gameToTrash);
+        if (!error.isEmpty())
+        {
+            persistGameDirectory(directorySelection);
+            if (storyGraphWindow)
+            {
+                refreshStoryGraphAnalysis(false);
+                synchronizeStoryGraphRuntimeTraceSession();
+            }
+            QMessageBox::warning(this, tr("无法删除游戏或 MOD"), error);
+            return false;
+        }
+    }
+    if (changedDirectory)
+        rememberDirectoryDocuments();
+    commitAssetsPathChange(prepared);
+    commitEditorCloseTransaction(closingEditors);
+    for (const PreparedEditorClose& item : closingEditors)
+        if (item.subWindow && item.subWindow->close() && item.subWindow)
+            ui->mdiArea->removeSubWindow(item.subWindow);
+
+    deferredDependencyReload.reset();
+    directorySelection = selection;
+    recentFiles = createSettings().value(recentFilesSettingsKey()).toStringList();
+    updateWindowTitle();
+    if (!selection.activeRoot.isEmpty())
+        projectExplorerDock->show();
+    if (selection.hasActivePack() || gameToTrash)
+    {
+        auto settings = createSettings();
+        auto directories = settings.value("recentGameDirectories").toStringList();
+        if (gameToTrash)
+        {
+            directories.removeAll(gameToTrash->activeRoot);
+        }
+        else
+        {
+            directories.removeAll(selection.activeRoot);
+            directories.prepend(selection.activeRoot);
+        }
+        while (directories.size() > maxRecentFiles)
+            directories.removeLast();
+        EditorSettings::setValueIfChanged(settings, "recentGameDirectories", directories);
+        EditorSettings::synchronize(settings);
+    }
+    updateResourceProfileEditors();
+    refreshProjectWorkspace();
+    if (changedDirectory)
+        restoreProjectDocumentSession();
+    if (gameToTrash)
+        statusLabel->setText(tr("已移入系统回收站 %1").arg(gameToTrash->activeRoot));
+    else
+        statusLabel->setText(selection.collectionRoot.isEmpty()
+            ? tr("已关闭资源目录") : tr("已打开 %1").arg(selection.activeRoot.isEmpty()
+                ? selection.collectionRoot : selection.activeRoot));
     return true;
 }
 
@@ -6583,7 +7327,7 @@ bool MainWindow::resolveProjectResourceContext(
     if (selection.status == ResourcePackSelectionStatus::InvalidAssetsRoot)
     {
         QMessageBox::warning(this, tr("资源目录无效"),
-            tr("可编辑资源目录不存在或不可访问：\n%1").arg(collectionRoot));
+            tr("找不到资源目录，或无法打开。\n%1").arg(collectionRoot));
         return false;
     }
     if (selection.status == ResourcePackSelectionStatus::RecoveryFailed)
@@ -6592,7 +7336,7 @@ bool MainWindow::resolveProjectResourceContext(
             this,
             tr("文件事务恢复失败"),
             tr("资源目录中存在未能安全恢复的保存事务。为避免覆盖可恢复数据，"
-               "项目资源上下文不会切换：\n%1")
+               "仍使用原资源目录：\n%1")
                 .arg(selection.recoveryErrors.join('\n')));
         return false;
     }
@@ -6602,28 +7346,33 @@ bool MainWindow::resolveProjectResourceContext(
         QMessageBox::warning(
             this,
             tr("资源 ID 冲突"),
-            tr("当前资源集合存在重复 Game.Id。请先修改其中一个资源的 ID，"
-               "再进入或编辑该资源。"));
+            tr("资源根目录下有重复的游戏 ID。请先修改其中一个游戏的 ID，"
+               "再打开游戏。"));
         return false;
     }
     if (!allowUserSelection)
     {
-        QMessageBox::warning(this, tr("活动资源包无效"),
-            tr("项目无法按 ID“%1”定位活动资源包。")
+        QMessageBox::warning(this, tr("找不到游戏"),
+            tr("无法找到 ID 为“%1”的游戏。")
                 .arg(requestedResourcePackId));
         return false;
     }
 
     if (selection.status == ResourcePackSelectionStatus::ActivePackNotFound)
     {
-        QMessageBox::information(this, tr("重新选择活动资源包"),
-            tr("项目记录的活动资源包“%1”已不在当前集合中，请明确选择替代包。")
+        QMessageBox::information(this, tr("重新选择游戏"),
+            tr("当前资源目录中已找不到“%1”，请重新选择游戏。")
                 .arg(requestedResourcePackId));
     }
 
     QStringList labels;
+    int currentIndex = 0;
     for (const ResourcePackInfo& pack : selection.availablePacks)
     {
+        if (EditorAssetPath::logicalComparisonKey(collectionRoot) ==
+                EditorAssetPath::logicalComparisonKey(directorySelection.collectionRoot) &&
+            pack.stableEntryKey == directorySelection.activeResourcePackEntryKey)
+            currentIndex = labels.size();
         const QString name = pack.profile.name.trimmed().isEmpty()
             ? QFileInfo(pack.rootPath).fileName() : pack.profile.name.trimmed();
         labels.append(tr("%1 — %2 [%3]")
@@ -6635,9 +7384,9 @@ bool MainWindow::resolveProjectResourceContext(
 
     bool accepted = false;
     const QString chosenLabel = QInputDialog::getItem(this,
-        tr("选择项目活动资源包"),
-        tr("内容编辑器将从所选资源包根加载和保存文件："),
-        labels, 0, false, &accepted);
+        tr("选择游戏或 MOD"),
+        tr("选择你要编辑的游戏或 MOD"),
+        labels, currentIndex, false, &accepted);
     if (!accepted)
         return false;
 
@@ -6691,8 +7440,8 @@ bool MainWindow::validateProjectResourceConfiguration(
             resolvedConfiguration.sourceAssetsRoot);
         if (!sourceInfo.isDir() || !sourceInfo.isReadable())
         {
-            QMessageBox::warning(this, tr("项目设置无效"),
-                tr("原始资源根不存在或不可读取：\n%1")
+            QMessageBox::warning(this, tr("资源目录设置无效"),
+                tr("原始资源目录不存在或不可读取：\n%1")
                     .arg(resolvedConfiguration.sourceAssetsRoot));
             return false;
         }
@@ -6703,7 +7452,7 @@ bool MainWindow::validateProjectResourceConfiguration(
     if (resolvedConfiguration.editableAssetsRoot.isEmpty() ||
         !editableInfo.isDir() || !editableInfo.isReadable())
     {
-        QMessageBox::warning(this, tr("项目设置无效"),
+        QMessageBox::warning(this, tr("资源目录设置无效"),
             tr("可编辑资源根不存在或不可读取：\n%1")
                 .arg(resolvedConfiguration.editableAssetsRoot));
         return false;
@@ -6715,7 +7464,7 @@ bool MainWindow::validateProjectResourceConfiguration(
         EditorAssetPath::comparisonKey(
             resolvedConfiguration.editableAssetsRoot))
     {
-        QMessageBox::warning(this, tr("项目设置无效"),
+        QMessageBox::warning(this, tr("资源目录设置无效"),
             tr("原始资源根与可编辑资源根必须分离，不能选择同一目录。"));
         return false;
     }
@@ -6738,9 +7487,9 @@ void MainWindow::updateResourceProfileEditors()
         if (resourceProfileEditor)
         {
             resourceProfileEditor->setProjectResourceContext(
-                projectManager.activeResourcePackId(),
-                projectManager.isProjectOpen(),
-                projectManager.activeResourcePackEntryKey());
+                projectManager.isProjectOpen() ? projectManager.activeResourcePackId() : directorySelection.activeResourcePackId,
+                !resourceCollectionRoot().isEmpty(),
+                projectManager.isProjectOpen() ? projectManager.activeResourcePackEntryKey() : directorySelection.activeResourcePackEntryKey);
         }
     }
 }
@@ -6748,7 +7497,8 @@ void MainWindow::updateResourceProfileEditors()
 bool MainWindow::prepareAssetsPathChange(
     const QString& activeContentRoot,
     const QString& resourceCollectionRoot,
-    QList<PreparedAssetsPathSwitch>& prepared)
+    QList<PreparedAssetsPathSwitch>& prepared,
+    const QList<PreparedEditorClose>& closingEditors)
 {
     prepared.clear();
     QList<AssetsPathSwitchParticipant*> participants;
@@ -6756,6 +7506,9 @@ bool MainWindow::prepareAssetsPathChange(
         nullptr;
     for (QMdiSubWindow* subWindow : ui->mdiArea->subWindowList())
     {
+        if (std::any_of(closingEditors.cbegin(), closingEditors.cend(),
+                [subWindow](const PreparedEditorClose& item) { return item.subWindow == subWindow; }))
+            continue;
         auto* participant =
             dynamic_cast<AssetsPathSwitchParticipant*>(
                 subWindow->widget());
@@ -6802,18 +7555,37 @@ bool MainWindow::prepareAssetsPathChange(
     return true;
 }
 
-bool MainWindow::persistAssetsPathSetting(const QString& path)
+bool MainWindow::persistGameDirectory(const ResourcePackSelection& selection)
+{
+    return persistAssetsPathSetting(selection.collectionRoot, {
+        {QStringLiteral("collectionRoot"), selection.collectionRoot},
+        {QStringLiteral("activeRoot"), selection.activeRoot},
+        {QStringLiteral("gameId"), selection.activeResourcePackId},
+        {QStringLiteral("entryKey"), selection.activeResourcePackEntryKey}});
+}
+
+bool MainWindow::persistAssetsPathSetting(const QString& path, const QVariantMap& gameSelection)
 {
     QSettings settings = createSettings();
     const bool hadPreviousPath = settings.contains("assetsPath");
     const QVariant previousPath = settings.value("assetsPath");
+    const QVariant previousGame = settings.value("gameDirectorySelection");
     EditorSettings::setValueIfChanged(settings, "assetsPath", path);
+    if (!gameSelection.isEmpty())
+        EditorSettings::setValueIfChanged(settings, "gameDirectorySelection", gameSelection);
     if (!EditorSettings::synchronize(settings).succeeded())
     {
         if (hadPreviousPath)
             EditorSettings::setValueIfChanged(settings, "assetsPath", previousPath);
         else
             settings.remove("assetsPath");
+        if (!gameSelection.isEmpty())
+        {
+            if (previousGame.isValid())
+                EditorSettings::setValueIfChanged(settings, "gameDirectorySelection", previousGame);
+            else
+                settings.remove("gameDirectorySelection");
+        }
         EditorSettings::synchronize(settings);
         QMessageBox::warning(this, tr("设置失败"),
             tr("无法保存资源目录设置，所有编辑器仍使用原目录。"));
@@ -7027,17 +7799,73 @@ void MainWindow::executeActiveDocumentEditCommand(
     updateEditActionStates();
 }
 
+void MainWindow::updateSaveActionStates()
+{
+    bool canSave = false;
+    bool canSaveAs = false;
+    bool pending = false;
+    const auto* active = ui->mdiArea->activeSubWindow();
+    for (auto* sub : ui->mdiArea->subWindowList())
+    {
+        auto* editor = sub->widget();
+        if (!editor) continue;
+        const bool current = sub == active;
+        if (auto* script = qobject_cast<ScriptEditorWindow*>(editor))
+        {
+            pending |= script->hasUnsavedChanges();
+            if (current)
+            {
+                canSave = !script->isEmptyEditor();
+                canSaveAs = canSave && !script->isSingleFileEditing();
+            }
+        }
+        else if (auto* map = qobject_cast<MapEditorWindow*>(editor))
+        {
+            pending |= map->hasPendingChanges();
+            if (current) canSave = canSaveAs = map->getMapEditor().isLoaded();
+        }
+        else if (auto* npc = qobject_cast<NpcDataEditorWindow*>(editor))
+        {
+            pending |= npc->hasPendingChanges();
+            if (current) canSave = canSaveAs = npc->hasCurrentDocument();
+        }
+        else if (auto* image = qobject_cast<ImageEditorWindow*>(editor))
+        {
+            pending |= image->hasPendingChanges();
+            if (current) canSave = canSaveAs = !image->isEmptyEditor();
+        }
+        else if (auto* profile = qobject_cast<ResourceProfileEditorWindow*>(editor))
+        {
+            pending |= profile->hasPendingChanges();
+            if (current) canSave = canSaveAs = !profile->currentPackRoot().isEmpty();
+        }
+        else if (auto* menu = qobject_cast<MenuEditorWindow*>(editor))
+        {
+            pending |= menu->hasPendingChanges();
+            if (current) canSave = menu->canEditPage();
+        }
+        else
+        {
+            // These editors already include pending form input in their local Save action.
+            QAction* save = nullptr;
+            if (qobject_cast<MagicEditorWindow*>(editor)) save = editor->findChild<QAction*>("magicSaveAction");
+            else if (qobject_cast<GoodsShopEditorWindow*>(editor)) save = editor->findChild<QAction*>("goodsShopSaveAction");
+            else if (qobject_cast<DialogueEditorWindow*>(editor)) save = editor->findChild<QAction*>("dialogueSaveAction");
+            if (save && save->isEnabled())
+            {
+                pending = true;
+                if (current) canSave = true;
+            }
+        }
+    }
+    if (auto* save = findChild<QAction*>("saveCurrentContentAction"))
+        save->setEnabled(!projectAssetMigrationInProgress && canSave);
+    ui->saveAsAction->setEnabled(!projectAssetMigrationInProgress && canSaveAs);
+    ui->saveAllAction->setEnabled(!projectAssetMigrationInProgress && pending);
+}
+
 void MainWindow::updateEditActionStates()
 {
-    if (auto* save = findChild<QAction*>("saveCurrentContentAction"))
-    {
-        auto* sub = ui->mdiArea->activeSubWindow();
-        auto* widget = sub ? sub->widget() : nullptr;
-        save->setEnabled(widget && (qobject_cast<MenuEditorWindow*>(widget) || qobject_cast<MagicEditorWindow*>(widget)
-            || qobject_cast<GoodsShopEditorWindow*>(widget) || qobject_cast<DialogueEditorWindow*>(widget)
-            || widget->metaObject()->indexOfMethod("onSave()") >= 0 || widget->metaObject()->indexOfMethod("onSaveFile()") >= 0
-            || widget->metaObject()->indexOfMethod("onSaveMap()") >= 0));
-    }
     ui->undoAction->setEnabled(
         canExecuteActiveDocumentEditCommand(true));
     ui->redoAction->setEnabled(
@@ -7110,6 +7938,7 @@ void MainWindow::onSubWindowActivated(QMdiSubWindow* window)
     {
         statusLabel->setText(window->windowTitle());
         QWidget* documentWidget = window->widget();
+        if (!restoringProjectDocumentSession) rememberCatalogSelection(documentWidget);
         if (!lastDocumentFocusWidget ||
             (lastDocumentFocusWidget != documentWidget &&
              !documentWidget->isAncestorOf(
@@ -7144,10 +7973,24 @@ void MainWindow::onOpenRecentFile()
     if (action)
     {
         QString fileName = action->data().toString();
-        if (!fileName.isEmpty())
+        if (fileName.isEmpty() || !recentFiles.contains(fileName))
+            return;
+        if (!ProjectManager::instance().isProjectOpen() && directorySelection.hasActivePack() &&
+            ContentAuthoring::owningGameRoot(fileName).isEmpty() &&
+            !EditorAssetPath::isLexicallyInside(directorySelection.activeRoot, fileName))
         {
-            openFileByType(fileName);
+            const auto context = MenuPageContext::resolve(directorySelection.activeRoot);
+            const auto roots = context.allReadRoots();
+            if (std::none_of(roots.cbegin(), roots.cend(), [&](const QString& root)
+                { return EditorAssetPath::isLexicallyInside(root, fileName); }))
+            {
+                if (QMessageBox::question(this, tr("打开外部文件"),
+                    tr("此文件不属于当前游戏。仍要打开吗？\n%1").arg(QDir::toNativeSeparators(fileName)),
+                    QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+                    return;
+            }
         }
+        openFileByType(fileName);
     }
 }
 
@@ -7155,9 +7998,10 @@ void MainWindow::onClearRecentFiles()
 {
     recentFiles.clear();
     QSettings settings = createSettings();
-    EditorSettings::setValueIfChanged(settings, "recentFiles", recentFiles);
+    EditorSettings::setValueIfChanged(settings, recentFilesSettingsKey(), recentFiles);
     EditorSettings::synchronize(settings);
     updateRecentFileActions();
+    updateWorkspaceHome();
     if (ProjectManager::instance().isProjectOpen())
     {
         ProjectManager::instance().clearRecentFiles();
@@ -7176,6 +8020,8 @@ void MainWindow::onLightTheme()
 
 void MainWindow::onThemeChanged(ThemeManager::Theme theme)
 {
+    desktopRunAction->setIcon(playtestIcon(false, theme));
+    desktopRunStopAction->setIcon(playtestIcon(true, theme));
     ui->darkThemeAction->setChecked(theme == ThemeManager::Theme::Dark);
     ui->lightThemeAction->setChecked(theme == ThemeManager::Theme::Light);
 
@@ -7202,46 +8048,6 @@ void MainWindow::onThemeChanged(ThemeManager::Theme theme)
             subWindow->widget()->update();
         }
     }
-}
-
-void MainWindow::onNewProject()
-{
-    if (projectAssetMigrationInProgress)
-        return;
-
-    QString filePath = QFileDialog::getSaveFileName(this,
-        tr("新建项目"), QString(),
-        tr("剑侠情缘项目文件 (*.jxqyproj);;所有文件 (*)"));
-
-    if (filePath.isEmpty())
-        return;
-
-    if (!filePath.endsWith(".jxqyproj", Qt::CaseInsensitive))
-        filePath += ".jxqyproj";
-
-    const ProjectManager& projectManager = ProjectManager::instance();
-    ProjectResourceConfiguration initialConfiguration;
-    if (projectManager.isProjectOpen())
-    {
-        initialConfiguration.sourceAssetsRoot =
-            projectManager.sourceAssetsRoot();
-        initialConfiguration.editableAssetsRoot =
-            projectManager.editableAssetsRoot();
-        initialConfiguration.activeResourcePackId =
-            projectManager.activeResourcePackId();
-        initialConfiguration.activeResourcePackEntryKey =
-            projectManager.activeResourcePackEntryKey();
-    }
-    else
-    {
-        initialConfiguration.editableAssetsRoot = resourceCollectionRoot();
-    }
-
-    ProjectSettingsDialog dialog(
-        ProjectSettingsDialog::Mode::CreateProject,
-        filePath, initialConfiguration, this);
-    if (dialog.exec() == QDialog::Accepted)
-        createProject(filePath, dialog.configuration());
 }
 
 bool MainWindow::createProject(const QString& filePath)
@@ -7320,7 +8126,7 @@ bool MainWindow::createProjectInternal(
         QSettings settings = createSettings();
         EditorSettings::setValueIfChanged(settings, "lastProject", filePath);
         EditorSettings::synchronize(settings);
-        statusLabel->setText(tr("项目已创建: %1").arg(filePath));
+        statusLabel->setText(tr("已创建配置文件 %1").arg(filePath));
         return true;
     }
     else
@@ -7332,35 +8138,9 @@ bool MainWindow::createProjectInternal(
             synchronizeStoryGraphRuntimeTraceSession();
         }
         QMessageBox::warning(this, tr("创建失败"),
-            tr("无法创建项目文件: %1").arg(filePath));
+            tr("无法创建配置文件 %1").arg(filePath));
         return false;
     }
-}
-
-void MainWindow::onProjectSettings()
-{
-    if (projectAssetMigrationInProgress)
-        return;
-
-    const ProjectManager& projectManager = ProjectManager::instance();
-    if (!projectManager.isProjectOpen())
-        return;
-
-    ProjectResourceConfiguration initialConfiguration;
-    initialConfiguration.sourceAssetsRoot =
-        projectManager.sourceAssetsRoot();
-    initialConfiguration.editableAssetsRoot =
-        projectManager.editableAssetsRoot();
-    initialConfiguration.activeResourcePackId =
-        projectManager.activeResourcePackId();
-    initialConfiguration.activeResourcePackEntryKey =
-        projectManager.activeResourcePackEntryKey();
-
-    ProjectSettingsDialog dialog(
-        ProjectSettingsDialog::Mode::EditProject,
-        projectManager.projectFilePath(), initialConfiguration, this);
-    if (dialog.exec() == QDialog::Accepted)
-        applyProjectResourceConfiguration(dialog.configuration());
 }
 
 void MainWindow::onProjectRuntimeConfiguration()
@@ -7369,37 +8149,62 @@ void MainWindow::onProjectRuntimeConfiguration()
         return;
 
     ProjectManager& projectManager = ProjectManager::instance();
-    if (!projectManager.isProjectOpen())
+    const QString root = activeAssetsPath();
+    if (root.isEmpty())
     {
-        QMessageBox::information(this, tr("试玩设置"), tr("请先打开或新建项目，试玩场景会保存在该项目中。"));
+        QMessageBox::information(this, tr("试玩设置"), tr("请先打开游戏或 MOD 目录。"));
         return;
     }
 
     ProjectRuntimeConfigurationDialog dialog(
-        projectManager.runtimeConfiguration(), activeAssetsPath(), this);
+        playtestConfiguration(), root, this);
     if (dialog.exec() != QDialog::Accepted)
         return;
 
     ProjectRuntimeConfigurationValidationResult validationResult;
-    if (!projectManager.saveRuntimeConfiguration(
-            dialog.configuration(), &validationResult))
+    bool saved = false;
+    if (projectManager.isProjectOpen())
+        saved = projectManager.saveRuntimeConfiguration(dialog.configuration(), &validationResult);
+    else
+    {
+        auto configuration = dialog.configuration();
+        bool repaired = false;
+        if (normalizeProjectRuntimeConfiguration(configuration, repaired, &validationResult))
+        {
+            const QJsonDocument json(QJsonObject{
+                {QStringLiteral("runtimeConfiguration"), projectRuntimeConfigurationToJson(configuration)}});
+            auto settings = createSettings();
+            const QString key = directorySettingsKey() + "/playtest";
+            const QVariant previous = settings.value(key);
+            EditorSettings::setValueIfChanged(settings, key, json.toJson(QJsonDocument::Compact));
+            saved = EditorSettings::synchronize(settings).succeeded();
+            if (!saved)
+            {
+                if (previous.isValid())
+                    settings.setValue(key, previous);
+                else
+                    settings.remove(key);
+            }
+        }
+    }
+    if (!saved)
     {
         if (validationResult.isValid())
         {
             QMessageBox::warning(
                 this,
-                tr("保存运行配置失败"),
-                tr("无法写入项目文件，请检查文件或目录是否可写。"));
+                tr("保存试玩设置失败"),
+                tr("无法写入试玩设置，请检查保存位置是否可写。"));
         }
         else
         {
             const QString sceneDescription =
                 validationResult.sceneIndex >= 0
                 ? tr("场景 %1").arg(validationResult.sceneIndex + 1)
-                : tr("项目配置");
+                : tr("试玩设置");
             QMessageBox::warning(
                 this,
-                tr("运行配置无效"),
+                tr("试玩设置无效"),
                 tr("%1 的字段“%2”未通过校验。")
                     .arg(sceneDescription, validationResult.fieldName));
         }
@@ -7407,7 +8212,7 @@ void MainWindow::onProjectRuntimeConfiguration()
     }
 
     refreshDesktopRunProjectContext();
-    statusLabel->setText(tr("试玩设置已保存，可以回到脚本点击“试玩当前脚本”。"));
+    statusLabel->setText(tr("试玩设置已保存"));
 }
 
 bool MainWindow::applyProjectResourceConfiguration(
@@ -7463,34 +8268,15 @@ bool MainWindow::applyProjectResourceConfiguration(
             synchronizeStoryGraphRuntimeTraceSession();
         }
         QMessageBox::warning(this, tr("保存失败"),
-            tr("无法保存项目资源设置，所有编辑器仍使用原目录。"));
+            tr("无法保存资源目录设置，所有编辑器仍使用原目录。"));
         return false;
     }
 
     commitAssetsPathChange(prepared);
     updateResourceProfileEditors();
     refreshProjectWorkspace();
-    statusLabel->setText(tr("项目资源设置已保存"));
+    statusLabel->setText(tr("资源目录设置已保存"));
     return true;
-}
-
-void MainWindow::onOpenProject()
-{
-    if (projectAssetMigrationInProgress)
-        return;
-
-    QString filePath = QFileDialog::getOpenFileName(
-        this,
-        tr("打开项目"),
-        QString(),
-        tr("剑侠情缘项目文件 (*.jxqyproj);;所有文件 (*)"),
-        nullptr,
-        QFileDialog::DontResolveSymlinks);
-
-    if (filePath.isEmpty())
-        return;
-
-    openProject(filePath);
 }
 
 bool MainWindow::openProject(const QString& filePath)
@@ -7525,7 +8311,7 @@ bool MainWindow::openProject(const QString& filePath)
                  &candidateResourcePackEntryKey))
     {
         QMessageBox::warning(this, tr("打开失败"),
-            tr("无法打开项目文件: %1").arg(filePath));
+            tr("无法打开配置文件 %1").arg(filePath));
         return false;
     }
 
@@ -7575,7 +8361,7 @@ bool MainWindow::openProject(const QString& filePath)
         if (lastProjectDocumentRestoreFailureCount == 0)
         {
             ui->statusBar->clearMessage();
-            statusLabel->setText(tr("项目已打开: %1").arg(filePath));
+            statusLabel->setText(tr("已打开配置文件 %1").arg(filePath));
         }
         return true;
     }
@@ -7588,40 +8374,8 @@ bool MainWindow::openProject(const QString& filePath)
             synchronizeStoryGraphRuntimeTraceSession();
         }
         QMessageBox::warning(this, tr("打开失败"),
-            tr("无法打开项目文件: %1").arg(filePath));
+            tr("无法打开配置文件 %1").arg(filePath));
         return false;
-    }
-}
-
-void MainWindow::onSaveProject()
-{
-    if (projectAssetMigrationInProgress)
-        return;
-
-    if (!ProjectManager::instance().isProjectOpen())
-    {
-        onNewProject();
-        return;
-    }
-
-    auto& pm = ProjectManager::instance();
-    pm.setEditableAssetsRoot(resourceCollectionRoot());
-    pm.setTheme(ThemeManager::instance().currentThemeName());
-    captureProjectWindowPlacement();
-    pm.setDocumentSession(captureProjectDocumentSession());
-    pm.setRecentFiles(recentFiles);
-
-    if (pm.saveProject())
-    {
-        QSettings settings = createSettings();
-        EditorSettings::setValueIfChanged(settings, "lastProject", pm.projectFilePath());
-        EditorSettings::synchronize(settings);
-        statusLabel->setText(tr("项目已保存: %1").arg(pm.projectFilePath()));
-    }
-    else
-    {
-        QMessageBox::warning(this, tr("保存失败"),
-            tr("无法保存项目文件。"));
     }
 }
 
@@ -7661,6 +8415,8 @@ void MainWindow::closeEvent(QCloseEvent* event)
             stopDesktopRunOnAcceptedClose = true;
     }
 
+    deferredDependencyReload.emplace();
+    const auto finishReload = qScopeGuard([this]() { finishDependencyReload(); });
     QList<PreparedEditorClose> preparedEditors;
     if (!prepareEditorCloseTransaction(preparedEditors))
     {
@@ -7679,7 +8435,7 @@ void MainWindow::closeEvent(QCloseEvent* event)
         if (!pm.saveProject())
         {
             if (QMessageBox::warning(this, tr("保存失败"),
-                    tr("无法保存项目文件，关闭将导致未保存的项目设置丢失。是否仍要关闭？"),
+                    tr("无法保存配置文件。仍要关闭并放弃未保存的设置吗？"),
                     QMessageBox::Yes | QMessageBox::No) == QMessageBox::No)
             {
                 event->ignore();
@@ -7688,12 +8444,15 @@ void MainWindow::closeEvent(QCloseEvent* event)
             abandonProjectAfterSaveFailure = true;
         }
     }
+    else
+        rememberDirectoryDocuments();
 
     closingApplication = true;
     commitEditorCloseTransaction(preparedEditors);
 
     for (QMdiSubWindow* subWindow : ui->mdiArea->subWindowList())
     {
+        if (subWindow->property("jxqyDocumentClosed").toBool()) continue;
         if (!subWindow->close())
         {
             closingApplication = false;
@@ -7702,6 +8461,7 @@ void MainWindow::closeEvent(QCloseEvent* event)
         }
     }
 
+    deferredDependencyReload.reset();
     if (pm.isProjectOpen() && !abandonProjectAfterSaveFailure)
     {
         pm.closeProject();
@@ -7720,11 +8480,14 @@ void MainWindow::closeEvent(QCloseEvent* event)
 }
 
 bool MainWindow::prepareEditorCloseTransaction(
-    QList<PreparedEditorClose>& prepared)
+    QList<PreparedEditorClose>& prepared, bool keepResourceProfileEditors)
 {
     prepared.clear();
     for (QMdiSubWindow* subWindow : ui->mdiArea->subWindowList())
     {
+        if (subWindow->property("jxqyDocumentClosed").toBool()) continue;
+        if (keepResourceProfileEditors && qobject_cast<ResourceProfileEditorWindow*>(subWindow->widget()))
+            continue;
         auto* participant =
             dynamic_cast<CloseTransactionParticipant*>(subWindow->widget());
         if (!participant)
@@ -7733,7 +8496,7 @@ bool MainWindow::prepareEditorCloseTransaction(
         ClosePlan plan = participant->prepareCloseTransaction();
         if (plan.isCancelled())
             return false;
-        prepared.append({participant, plan});
+        prepared.append({participant, plan, subWindow});
     }
 
     for (const PreparedEditorClose& item : prepared)
@@ -7870,7 +8633,7 @@ QString MainWindow::activeAssetsPath() const
                 projectManager.activeResourcePackEntryKey());
         return selection.isReady() ? selection.activeRoot : QString();
     }
-    return resourceCollectionRoot();
+    return directorySelection.activeRoot;
 }
 
 QString MainWindow::resourceCollectionRoot() const
@@ -7878,19 +8641,30 @@ QString MainWindow::resourceCollectionRoot() const
     const ProjectManager& projectManager = ProjectManager::instance();
     if (projectManager.isProjectOpen())
         return projectManager.editableAssetsRoot();
-    QSettings settings = createSettings();
-    return settings.value("assetsPath").toString();
+    return directorySelection.collectionRoot;
+}
+
+void MainWindow::resolveDirectoryForPack(ResourcePackSelection& selection) const
+{
+    if (!selection.hasActivePack() || selection.collectionRoot != selection.activeRoot)
+        return;
+
+    const auto context = ResourcePackScanner::resolveContentRoots(selection.activeRoot);
+    for (const auto& pack : context.availablePacks)
+    {
+        if (EditorAssetPath::comparisonKey(pack.rootPath) !=
+            EditorAssetPath::comparisonKey(selection.activeRoot))
+            continue;
+        selection.collectionRoot = context.collectionRoot;
+        selection.availablePacks = context.availablePacks;
+        selection.activeResourcePackEntryKey = pack.stableEntryKey;
+        break;
+    }
 }
 
 void MainWindow::updateWindowTitle()
 {
     auto& pm = ProjectManager::instance();
-    ui->projectSettingsAction->setEnabled(
-        pm.isProjectOpen() && !projectAssetMigrationInProgress);
-    ui->runtimeConfigurationAction->setEnabled(
-        pm.isProjectOpen() && !projectAssetMigrationInProgress);
-    ui->scriptProjectSearchAction->setEnabled(
-        pm.isProjectOpen() && !projectAssetMigrationInProgress);
     if (pm.isProjectOpen())
     {
         QString projectName = QFileInfo(pm.projectFilePath()).fileName();
@@ -7898,7 +8672,8 @@ void MainWindow::updateWindowTitle()
     }
     else
     {
-        setWindowTitle(tr("UPEdit-JXQY"));
+        const QString name = gameName();
+        setWindowTitle(name.isEmpty() ? tr("UPEdit-JXQY") : tr("UPEdit-JXQY - %1").arg(name));
     }
     updateDesktopRunActionStates();
 }

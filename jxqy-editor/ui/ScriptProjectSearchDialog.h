@@ -59,10 +59,12 @@ private:
     QLabel* m_afterLabel = nullptr;
     QLineEdit* m_queryEdit = nullptr;
     QLineEdit* m_replacementEdit = nullptr;
+    QCheckBox* m_includeDependencies = nullptr;
     QCheckBox* m_caseSensitiveCheckBox = nullptr;
     QCheckBox* m_wholeWordsCheckBox = nullptr;
     QCheckBox* m_regularExpressionCheckBox = nullptr;
     QPushButton* m_searchButton = nullptr;
+    QPushButton* m_closeButton = nullptr;
     QPushButton* m_publishButton = nullptr;
     QPushButton* m_cancelConfirmationButton = nullptr;
     QTableWidget* m_resultTable = nullptr;

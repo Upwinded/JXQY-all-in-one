@@ -42,10 +42,10 @@ int main()
 		&& oddView.source.y * 2 + oddView.source.h == 501
 		&& std::abs(recoveredPoint.x - sample.x) < 0.001f && std::abs(recoveredPoint.y - sample.y) < 0.001f,
 		"world projection uses the actual crop and round-trips subpixel positions in an odd-sized viewport") && ok;
-	ok = check(Camera::clampHorizontalWorldPosition(3000.0f, 20, 120,
-			WorldViewport::centered(1519, 500, 125).source.w) == 640.5f
-		&& Camera::clampHorizontalWorldPosition(3000.0f, 20, 120,
-			WorldViewport::centered(1520, 500, 125).source.w) == 640.0f,
+	ok = check(Camera::clampHorizontalWorldPosition(3000.0f, 21,
+			WorldViewport::centered(1599, 500, 125).source.w) == 640.5f
+		&& Camera::clampHorizontalWorldPosition(3000.0f, 21,
+			WorldViewport::centered(1600, 500, 125).source.w) == 640.0f,
 		"map centering reaches its fit threshold at the zoomed world width") && ok;
 	ok = check(GameSpeedMapping::fromPosition(1, 0, 2) == static_cast<float>(SPEED_TIME_DEFAULT)
 		&& GameSpeedMapping::fromPosition(43, 0, 100) == static_cast<float>(SPEED_TIME_DEFAULT)
@@ -63,24 +63,24 @@ int main()
 			"all persisted percentage values remain monotonic and survive a round trip") && ok;
 		previousSpeed = speed;
 	}
-	ok = check(Camera::clampHorizontalWorldPosition(0.0f, 20, 120, 1366) == 640.0f
-		&& Camera::clampHorizontalWorldPosition(2000.0f, 20, 120, 1280) == 640.0f,
-		"narrow multi-row maps center their half-tile-inset terrain width") && ok;
-	ok = check(Camera::clampHorizontalWorldPosition(0.0f, 11, 62, 960, 0, 1) == 320.0f
-		&& Camera::clampHorizontalWorldPosition(900.0f, 11, 62, 960, 1, 0) == 384.0f,
-		"narrow maps center their content when either side has a blank column") && ok;
-	ok = check(Camera::clampHorizontalWorldPosition(900.0f, 11, 62, 575, 0, 1) == 320.5f
-		&& Camera::clampHorizontalWorldPosition(900.0f, 11, 62, 576, 0, 1) == 320.0f,
+	ok = check(Camera::clampHorizontalWorldPosition(0.0f, 21, 1366) == 640.0f
+		&& Camera::clampHorizontalWorldPosition(2000.0f, 21, 1280) == 640.0f,
+		"narrow maps center using one fewer column than the file width") && ok;
+	ok = check(Camera::clampHorizontalWorldPosition(0.0f, 11, 960) == 320.0f
+		&& Camera::clampHorizontalWorldPosition(900.0f, 11, 960) == 320.0f,
+		"all eleven-column maps use the same centered position") && ok;
+	ok = check(Camera::clampHorizontalWorldPosition(900.0f, 11, 639) == 320.5f
+		&& Camera::clampHorizontalWorldPosition(900.0f, 11, 640) == 320.0f,
 		"camera bounds transition continuously to centering at the usable width") && ok;
-	ok = check(Camera::clampHorizontalWorldPosition(-100.0f, 40, 120, 1280) == 672.0f
-		&& Camera::clampHorizontalWorldPosition(3000.0f, 40, 120, 1280) == 1888.0f,
-		"wide maps leave half a tile inside both horizontal pixel edges") && ok;
-	ok = check(Camera::clampHorizontalWorldPosition(900.25f, 40, 120, 1365) == 900.25f
-		&& Camera::clampHorizontalWorldPosition(-100.0f, 40, 120, 1365) == 714.5f,
+	ok = check(Camera::clampHorizontalWorldPosition(-100.0f, 40, 1280) == 640.0f
+		&& Camera::clampHorizontalWorldPosition(3000.0f, 40, 1280) == 1856.0f,
+		"wide maps scroll to both edges of the original horizontal extent") && ok;
+	ok = check(Camera::clampHorizontalWorldPosition(900.25f, 40, 1365) == 900.25f
+		&& Camera::clampHorizontalWorldPosition(-100.0f, 40, 1365) == 682.5f,
 		"odd viewport widths retain subpixel bounds and unconstrained movement") && ok;
-	ok = check(Camera::clampHorizontalWorldPosition(3000.0f, 20, 120, 1215) == 640.5f
-		&& Camera::clampHorizontalWorldPosition(3000.0f, 20, 1, 1366) == 608.0f,
-		"near-fit maps still scroll and single-row maps remain centered by columns") && ok;
+	ok = check(Camera::clampHorizontalWorldPosition(3000.0f, 21, 1279) == 640.5f
+		&& Camera::clampHorizontalWorldPosition(3000.0f, 1, 1366) == 0.0f,
+		"near-fit maps still scroll and a single-column map has a stable center") && ok;
 	ok = check(Camera::clampVerticalWorldPosition(-100.0f, 120, 720) == 376.0f
 		&& Camera::clampVerticalWorldPosition(3000.0f, 120, 720) == 1528.0f,
 		"720-pixel viewport leaves half a tile inside the top and bottom edges") && ok;

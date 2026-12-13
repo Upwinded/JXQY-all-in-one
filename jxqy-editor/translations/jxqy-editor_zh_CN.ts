@@ -276,6 +276,136 @@
         <source>正在准备当前列表，包括未保存的修改…</source>
         <translation>正在准备当前列表，包括未保存的修改…</translation>
     </message>
+    <message>
+        <source>资源</source>
+        <translation>资源</translation>
+    </message>
+    <message>
+        <source>打开资源目录…</source>
+        <translation>打开资源目录…</translation>
+    </message>
+    <message>
+        <source>选择包含游戏或 MOD 文件夹的目录（例如 assets）</source>
+        <translation>选择包含游戏或 MOD 文件夹的目录（例如 assets）</translation>
+    </message>
+    <message>
+        <source>先选存放游戏或 MOD 文件夹的目录（例如 assets）。有多个游戏或 MOD 时，再从列表选择。</source>
+        <translation>先选存放游戏或 MOD 文件夹的目录（例如 assets）。有多个游戏或 MOD 时，再从列表选择。</translation>
+    </message>
+    <message>
+        <source>当前游戏或 MOD：%1</source>
+        <translation>当前游戏或 MOD：%1</translation>
+    </message>
+    <message>
+        <source>选择游戏或 MOD</source>
+        <translation>选择游戏或 MOD</translation>
+    </message>
+    <message>
+        <source>选择你要编辑的游戏或 MOD</source>
+        <translation>选择你要编辑的游戏或 MOD</translation>
+    </message>
+    <message>
+        <source>已打开 %1</source>
+        <translation>已打开 %1</translation>
+    </message>
+    <message>
+        <source>找不到资源目录，或无法打开。
+%1</source>
+        <translation>找不到资源目录，或无法打开。
+%1</translation>
+    </message>
+    <message>
+        <source>选择游戏或 MOD…</source>
+        <translation>选择游戏或 MOD…</translation>
+    </message>
+    <message>
+        <source>在当前资源目录中选择或切换游戏</source>
+        <translation>在当前资源目录中选择或切换游戏</translation>
+    </message>
+    <message>
+        <source>删除当前游戏或 MOD…</source>
+        <translation>删除当前游戏或 MOD…</translation>
+    </message>
+    <message>
+        <source>确认后将当前游戏或 MOD 目录移入系统回收站</source>
+        <translation>确认后将当前游戏或 MOD 目录移入系统回收站</translation>
+    </message>
+    <message>
+        <source>资源目录 %1
+请选择要编辑的游戏或 MOD。</source>
+        <translation>资源目录 %1
+请选择要编辑的游戏或 MOD。</translation>
+    </message>
+    <message>
+        <source>资源目录 %1</source>
+        <translation>资源目录 %1</translation>
+    </message>
+    <message>
+        <source>删除游戏或 MOD</source>
+        <translation>删除游戏或 MOD</translation>
+    </message>
+    <message>
+        <source>将“%1”移入系统回收站？
+
+%2</source>
+        <translation>将“%1”移入系统回收站？
+
+%2</translation>
+    </message>
+    <message>
+        <source>移入回收站</source>
+        <translation>移入回收站</translation>
+    </message>
+    <message>
+        <source>只能删除资源目录下的实际游戏子目录。</source>
+        <translation>只能删除资源目录下的实际游戏子目录。</translation>
+    </message>
+    <message>
+        <source>试玩或资源转换仍在进行，请稍后再删除。</source>
+        <translation>试玩或资源转换仍在进行，请稍后再删除。</translation>
+    </message>
+    <message>
+        <source>当前游戏已切换，请重新选择后再删除。</source>
+        <translation>当前游戏已切换，请重新选择后再删除。</translation>
+    </message>
+    <message>
+        <source>资源转换尚未结束，请稍后再删除。</source>
+        <translation>资源转换尚未结束，请稍后再删除。</translation>
+    </message>
+    <message>
+        <source>无法读取当前资源目录。
+%1</source>
+        <translation>无法读取当前资源目录。
+%1</translation>
+    </message>
+    <message>
+        <source>该目录包含资源集合的公共资源，无法删除。</source>
+        <translation>该目录包含资源集合的公共资源，无法删除。</translation>
+    </message>
+    <message>
+        <source>选中的游戏资源已改变，请重新选择后再试。</source>
+        <translation>选中的游戏资源已改变，请重新选择后再试。</translation>
+    </message>
+    <message>
+        <source>以下游戏或 MOD 仍引用该资源，无法删除。
+%1</source>
+        <translation>以下游戏或 MOD 仍引用该资源，无法删除。
+%1</translation>
+    </message>
+    <message>
+        <source>无法将目录移入系统回收站。
+%1</source>
+        <translation>无法将目录移入系统回收站。
+%1</translation>
+    </message>
+    <message>
+        <source>无法删除游戏或 MOD</source>
+        <translation>无法删除游戏或 MOD</translation>
+    </message>
+    <message>
+        <source>已移入系统回收站 %1</source>
+        <translation>已移入系统回收站 %1</translation>
+    </message>
 </context>
   <context>
     <name>ProjectExplorerWidget</name>
@@ -284,7 +414,15 @@
       <source>文本</source>
       <translation>文本</translation>
     </message>
-  </context>
+      <message>
+        <source>文件</source>
+        <translation>文件</translation>
+    </message>
+    <message>
+        <source>打开资源目录，选一个游戏或 MOD。</source>
+        <translation>打开资源目录，选一个游戏或 MOD。</translation>
+    </message>
+</context>
   <context>
     <name>ScriptEditorWindow</name>
     <message>
@@ -704,6 +842,30 @@
     <message><source>无法解析有效值</source><translation>无法解析有效值</translation></message>
     <message><source>有效值 %1；来源：%2</source><translation>有效值 %1；来源：%2</translation></message>
     <message><source>通用默认</source><translation>通用默认</translation></message>
+    <message>
+        <source>依赖的游戏或 MOD（ID）</source>
+        <translation>依赖的游戏或 MOD（ID）</translation>
+    </message>
+    <message>
+        <source>当前游戏或 MOD</source>
+        <translation>当前游戏或 MOD</translation>
+    </message>
+    <message>
+        <source>在所选目录中创建 game_profile.ini</source>
+        <translation>在所选目录中创建 game_profile.ini</translation>
+    </message>
+    <message>
+        <source>编辑这个游戏或 MOD</source>
+        <translation>编辑这个游戏或 MOD</translation>
+    </message>
+    <message>
+        <source>在左侧显示这个游戏或 MOD 的文件</source>
+        <translation>在左侧显示这个游戏或 MOD 的文件</translation>
+    </message>
+    <message>
+        <source>（未打开资源目录）</source>
+        <translation>（未打开资源目录）</translation>
+    </message>
 </context>
 
 <context>
@@ -4397,6 +4559,10 @@ NPC 数据将保存到运行时模板/编辑目标:
         <source>预览已就绪。</source>
         <translation>预览已就绪。</translation>
     </message>
+    <message>
+        <source>对白头像</source>
+        <translation>对白头像</translation>
+    </message>
 </context>
 <context>
     <name>FilePickerHelper</name>
@@ -4435,6 +4601,18 @@ NPC 数据将保存到运行时模板/编辑目标:
         <translation>查找资源</translation>
     </message>
     <message>
+        <source>对白头像</source>
+        <translation>对白头像</translation>
+    </message>
+    <message>
+        <source>编号 %1</source>
+        <translation>编号 %1</translation>
+    </message>
+    <message>
+        <source>无编号</source>
+        <translation>无编号</translation>
+    </message>
+    <message>
         <source>没有匹配的资源，请换一个文件名或路径。</source>
         <translation>没有匹配的资源，请换一个文件名或路径。</translation>
     </message>
@@ -4457,6 +4635,14 @@ NPC 数据将保存到运行时模板/编辑目标:
     <message>
         <source>输入文件名或路径。项目和基础内容一起查找，同名文件只显示当前生效版本。</source>
         <translation>输入文件名或路径。项目和基础内容一起查找，同名文件只显示当前生效版本。</translation>
+    </message>
+    <message>
+        <source>图下的编号可以直接用在对白脚本里。</source>
+        <translation>图下的编号可以直接用在对白脚本里。</translation>
+    </message>
+    <message>
+        <source>按文件名或路径查找。</source>
+        <translation>按文件名或路径查找。</translation>
     </message>
 </context>
 <context>
@@ -4508,6 +4694,53 @@ NPC 数据将保存到运行时模板/编辑目标:
     <message>
         <source>选择…</source>
         <translation>选择…</translation>
+    </message>
+</context>
+<context>
+    <name>ProjectSettingsDialog</name>
+    <message>
+        <source>导入素材的目录（可选）</source>
+        <translation>导入素材的目录（可选）</translation>
+    </message>
+    <message>
+        <source>资源目录</source>
+        <translation>资源目录</translation>
+    </message>
+    <message>
+        <source>当前游戏或 MOD</source>
+        <translation>当前游戏或 MOD</translation>
+    </message>
+    <message>
+        <source>需要转换素材时，再填写导入目录。</source>
+        <translation>需要转换素材时，再填写导入目录。</translation>
+    </message>
+    <message>
+        <source>资源目录不存在或无法打开。</source>
+        <translation>资源目录不存在或无法打开。</translation>
+    </message>
+    <message>
+        <source>请选择要编辑的游戏或 MOD。</source>
+        <translation>请选择要编辑的游戏或 MOD。</translation>
+    </message>
+    <message>
+        <source>导入目录不存在或无法读取。</source>
+        <translation>导入目录不存在或无法读取。</translation>
+    </message>
+    <message>
+        <source>请选择资源目录。</source>
+        <translation>请选择资源目录。</translation>
+    </message>
+    <message>
+        <source>资源目录不存在或无法读取。</source>
+        <translation>资源目录不存在或无法读取。</translation>
+    </message>
+    <message>
+        <source>导入目录和资源目录需要分开。</source>
+        <translation>导入目录和资源目录需要分开。</translation>
+    </message>
+    <message>
+        <source>请从目录中选择要编辑的游戏或 MOD。</source>
+        <translation>请从目录中选择要编辑的游戏或 MOD。</translation>
     </message>
 </context>
 </TS>

@@ -12,6 +12,7 @@
 #include "../Component/ItemTouchPolicy.h"
 #include "../Engine/Engine.h"
 #include "../Game/GameManager/GameManager.h"
+#include "../Game/Menu/Menu.h"
 #include "../File/File.h"
 #include "../Input/PhysicalInputManager.h"
 #include "../Resource/ResourceManager.h"

@@ -16,6 +16,7 @@ public:
     static EditorFileState newFile(const QString& targetPath);
     EditorFileState forSave(const QString& targetPath) const;
     bool isReadable() const;
+    QString sourcePath() const { return source.path; }
     bool prepareWrite(DurableFileTransaction& transaction,
                       const QString& targetPath, const QString& temporaryPath,
                       EditorFileState& savedState, QString& errorMessage,

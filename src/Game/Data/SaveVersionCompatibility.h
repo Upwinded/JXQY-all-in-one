@@ -27,7 +27,7 @@ inline bool validateEngineVersion(const std::string& version,
 	if (ModRelease::compareSemanticVersionPrecedence(saved.version, minimum.version) < 0)
 	{
 		failureMessage = initialTemplate ? u8"资源包版本过旧，请更新资源包后重开游戏"
-			: u8"抱歉，之前有严重bug，旧存档不兼容，需要重开，请谅解！";
+			: u8"抱歉，之前有严重bug，旧存档不兼容，需要重开，请谅解";
 		return false;
 	}
 	const auto reader = ModRelease::parseSemanticVersion(minimumReaderVersion);
@@ -84,7 +84,7 @@ inline bool validateResourceVersion(
 	if (ModRelease::compareSemanticVersionPrecedence(
 			saved.version, minimum.version) < 0)
 	{
-		failureMessage = u8"抱歉，存档的资源版本过旧，与当前资源包不兼容，需要重开，请谅解！";
+		failureMessage = u8"抱歉，存档的资源版本过旧，与当前资源包不兼容，需要重开，请谅解";
 		return false;
 	}
 	if (ModRelease::compareSemanticVersionPrecedence(

@@ -1,4 +1,5 @@
 #include "../Engine/Engine.h"
+#include "../Game/Config/Config.h"
 #include "../Game/GameManager/GameManager.h"
 #include "../Game/Data/ProjectedMovement.h"
 #include "../Game/Data/NPCAction/NPCActionManager.h"
@@ -181,16 +182,17 @@ bool checkWorldZoomRendering()
 			"150 percent preserves ground selection and the opaque and transparent NPC and Object masks") && ok;
 
 		const Point edgeTile = { 1, 20 };
-		game.player->setPosition(edgeTile, false);
-		game.scriptAPI.setPlayerScn();
 		const auto cameraCenter = [&]() { return displacement(*game.camera, { 0, 0 }); };
+		const Point rightEdgeTile = { game.map->data->head.width - 1, 20 };
 		for (const int zoom : { 100, 125, 150 })
 		{
+			game.player->setPosition(edgeTile, false);
+			game.scriptAPI.setPlayerScn();
 			Config::worldZoomPercent = zoom;
 			draw();
 			const Point viewport = game.worldViewportSize();
 			const PointEx center = cameraCenter();
-			ok = check(std::abs(center.x - (TILE_WIDTH + viewport.x) / 2.0f) < 0.02f,
+			ok = check(std::abs(center.x - viewport.x / 2.0f) < 0.02f,
 				"the follow camera starts at the left edge of the selected crop") && ok;
 			game.camera->setFlyTo(2, 10, 1);
 			draw();
@@ -214,6 +216,17 @@ bool checkWorldZoomRendering()
 			ok = check(game.camera->followPlayer && near(cameraCenter(), center)
 				&& game.worldViewportSize() == viewport,
 				"resuming follow at the edge keeps the same viewport and center") && ok;
+
+			game.player->setPosition(rightEdgeTile, false);
+			game.scriptAPI.setPlayerScn();
+			draw();
+			const Point rightTileCenter = Map::getTileCenter(
+				rightEdgeTile, game.camera->position, { 550, 250 }, game.camera->offset);
+			const PointEx edgePointer = game.worldCanvasToScreen(
+				{ static_cast<float>(rightTileCenter.x - TILE_WIDTH / 4), static_cast<float>(rightTileCenter.y) });
+			ok = check(edgePointer.x >= 0.0f && edgePointer.x < 1100.0f &&
+				game.getMousePoint(static_cast<int>(edgePointer.x), static_cast<int>(edgePointer.y)) == rightEdgeTile,
+				"the last column has selectable ground at the right edge of the viewport") && ok;
 		}
 	}
 	Config::worldZoomPercent = previousZoom;

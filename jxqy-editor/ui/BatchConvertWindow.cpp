@@ -323,9 +323,9 @@ void BatchConvertWindow::updateProjectMigrationContextText()
             ? tr("普通 loose 资源根（转换后重新解析 Game.Id）")
             : projectMigrationContext.activeResourcePackId;
     ui->projectContextLabel->setText(
-        tr("项目：%1\n原始资源根（只读）：%2\n可编辑资源集合根：%3\n"
-           "活动资源包：%4\n最终转换输出（活动内容根）：%5\n"
-           "输出必须为空目录或既有转换输出；资源集合根不会被当作单包输出。")
+        tr("配置文件：%1\n原始资源目录（只读）：%2\n资源根目录：%3\n"
+           "当前游戏：%4\n输出目录：%5\n"
+           "请选择空目录或上次转换的输出目录，不能使用包含多个游戏的资源根目录。")
             .arg(projectMigrationContext.projectFilePath,
                  projectMigrationContext.sourceAssetsRoot,
                  projectMigrationContext.editableAssetsRoot,
@@ -549,8 +549,8 @@ void BatchConvertWindow::onStartConvert()
              projectMigrationContext.activeContentRoot),
              pathCaseSensitivity) != 0))
     {
-        QMessageBox::critical(this, tr("项目导入配置已失效"),
-            tr("项目导入的源目录或活动内容根已被改变。请关闭窗口并重新打开项目导入入口。"));
+        QMessageBox::critical(this, tr("导入设置已失效"),
+            tr("源目录或输出目录已变化，请关闭并重新打开资源格式转换窗口。"));
         return;
     }
 
@@ -646,8 +646,8 @@ void BatchConvertWindow::onStartConvert()
             return;
 
         const auto answer = QMessageBox::warning(this,
-            tr("确认项目资源导入/转换"),
-            tr("即将只读扫描：\n%1\n\n并把完整转换结果原子发布到当前活动内容根：\n%2\n\n"
+            tr("确认导入并转换资源"),
+            tr("即将只读扫描：\n%1\n\n并用完整转换结果替换以下目录中的内容：\n%2\n\n"
                "现有输出仅在它为空或属于既有转换结果时才会被替换。是否继续？")
                 .arg(projectMigrationContext.sourceAssetsRoot,
                      projectMigrationContext.activeContentRoot),
@@ -660,9 +660,9 @@ void BatchConvertWindow::onStartConvert()
         if (projectMigrationBeginCallback &&
             !projectMigrationBeginCallback(beginError))
         {
-            QMessageBox::warning(this, tr("无法开始项目导入"),
+            QMessageBox::warning(this, tr("无法开始导入"),
                 beginError.isEmpty()
-                    ? tr("当前项目状态不允许开始资源导入。")
+                    ? tr("当前无法开始导入资源。")
                     : beginError);
             return;
         }
@@ -683,7 +683,7 @@ void BatchConvertWindow::onStartConvert()
             tr("无法开始资源转换"),
             finishError.isEmpty()
             ? tr("资源目录正在进行其他写入；请稍后重试。")
-            : tr("资源目录当前不可写，且项目导入状态恢复失败：%1")
+            : tr("资源目录当前不可写，且无法恢复导入状态：%1")
                   .arg(finishError));
         return;
     }
@@ -887,11 +887,11 @@ void BatchConvertWindow::finishConversion(
     if (migrationPublished && !projectFinishOk)
     {
         projectFinishSuffix = tr(
-            "\n\n转换输出已经完整发布，但项目上下文未切换：%1")
+            "\n\n转换结果已保存，但未切换到新目录：%1")
                 .arg(projectFinishError.isEmpty()
-                    ? tr("请重新打开项目设置并选择该输出。")
+                    ? tr("请从“游戏”菜单重新选择输出目录。")
                     : projectFinishError);
-        appendLog(tr("[项目] 输出已发布，但项目上下文更新失败：%1")
+        appendLog(tr("[导入] 输出已保存，但更新资源目录失败：%1")
             .arg(projectFinishError));
     }
 

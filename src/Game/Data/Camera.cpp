@@ -2,6 +2,7 @@
 #include "../../Engine/Engine.h"
 #include "Map.h"
 #include "../GameManager/GameManager.h"
+#include "../Config/Config.h"
 
 Camera::Camera()
 {
@@ -211,8 +212,7 @@ void Camera::clampToMapBounds()
 	position.y = clampInt((int)round(cameraWorldPosition.y / ((float)TILE_HEIGHT / 2.0f)), 0, maph > 0 ? maph - 1 : 0);
 	offset.y = cameraWorldPosition.y - (float)position.y * ((float)TILE_HEIGHT / 2.0f);
 
-	cameraWorldPosition.x = clampHorizontalWorldPosition(cameraWorldPosition.x, mapw, maph, viewportSize.x,
-		gm->map->data->leftEmptyColumns, gm->map->data->rightEmptyColumns);
+	cameraWorldPosition.x = clampHorizontalWorldPosition(cameraWorldPosition.x, mapw, viewportSize.x);
 	int line = std::abs(position.y) % 2;
 	if (line == 0)
 	{

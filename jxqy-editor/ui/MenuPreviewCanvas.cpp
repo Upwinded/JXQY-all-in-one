@@ -883,16 +883,19 @@ void MenuPreviewCanvas::drawComponent(QPainter& painter, const PreviewComponent&
         const QPoint pointer = canvasToMenu(mapFromGlobal(QCursor::pos())) - coordinateOffset;
         const int previewState = component.rawValues.value("editorbuttonstate", "-1").toInt();
         const bool hovered = previewState >= 0 ? previewState > 0 : component.rect.contains(pointer);
-        const QString backgroundKey = previewState == 2 || (previewState < 0 && hovered && QApplication::mouseButtons().testFlag(Qt::LeftButton))
-            ? "pressedbackgroundcolor" : (hovered ? "hoverbackgroundcolor" : "backgroundcolor");
-        const int visual = qBound(0, previewState >= 0 ? previewState : hovered ? 1 : 0, 2);
+        const bool pressed = previewState == 2 || (previewState < 0 && hovered && QApplication::mouseButtons().testFlag(Qt::LeftButton));
+        const int visual = pressed ? 2 : hovered ? 1 : 0;
         // FlatTextButtonStyle paints its border before the one-pixel inset background.
+        const char* borderKeys[] = {"bordercolor", "hoverbordercolor", "pressedbordercolor"};
+        const char* backgroundKeys[] = {"backgroundcolor", "hoverbackgroundcolor", "pressedbackgroundcolor"};
         const unsigned int borders[] = {0x91B09258, 0xBEDAB66C, 0xDCEECC82};
         const unsigned int backgrounds[] = {0xE6201914, 0xE6362219, 0xE64E2C20};
         const unsigned int disabledBorders[] = {0x9B5C5C5C, 0xB98C7858, 0xD2A5875C};
-        painter.fillRect(component.rect, QColor::fromRgba(enabled("optionunavailable") ? disabledBorders[visual] : borders[visual]));
+        const auto border = enabled("optionunavailable") ? disabledBorders[visual]
+            : component.rawValues.value(borderKeys[visual], QString::number(borders[visual])).toUInt(nullptr, 0);
+        painter.fillRect(component.rect, QColor::fromRgba(border));
         painter.fillRect(component.rect.adjusted(1, 1, -1, -1), QColor::fromRgba(
-            component.rawValues.value(backgroundKey, QString::number(backgrounds[visual])).toUInt(nullptr, 0)));
+            component.rawValues.value(backgroundKeys[visual], QString::number(backgrounds[visual])).toUInt(nullptr, 0)));
         if (!component.image.isNull())
         {
             if (component.stretch) painter.drawPixmap(component.rect, component.image);

@@ -2,6 +2,7 @@
 
 #include "MpcPreviewLabel.h"
 #include "../core/AssetPreviewLoader.h"
+#include "FilePickerHelper.h"
 #include "../core/EditorAssetPath.h"
 #include "../core/DurableFileTransaction.h"
 #include "../core/GameProfile.h"
@@ -22,6 +23,7 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QSplitter>
@@ -99,7 +101,8 @@ bool DialogueEditorWindow::isDialogueFilePath(const QString& path)
 }
 
 bool DialogueEditorWindow::openFile(const QString& requestedPath,
-                                    const QString& section)
+                                     const QString& section,
+                                     bool allowNewDialogue)
 {
     if (requestedPath.trimmed().isEmpty())
         return false;
@@ -108,7 +111,10 @@ bool DialogueEditorWindow::openFile(const QString& requestedPath,
     const QString name = ContentAuthoring::referenceName(ContentKind::Dialogue, assetsBasePath, normalized);
     const QString logicalPath = name.isEmpty() ? normalized : QDir(assetsBasePath).filePath("script/map/" + name);
     QString sourcePath = name.isEmpty() ? normalized : ContentAuthoring::resolve(assetsBasePath, "script/map/" + name);
-    if (sourcePath.isEmpty()) sourcePath = normalized;
+    const bool newDialogue = allowNewDialogue && !name.isEmpty() &&
+        sourcePath.isEmpty() && !QFileInfo::exists(logicalPath);
+    if (sourcePath.isEmpty() && !newDialogue)
+        sourcePath = normalized;
     if (!isDialogueFilePath(normalized) ||
         (documentPathValidator &&
          !documentPathValidator(filePath, logicalPath)) ||
@@ -119,7 +125,10 @@ bool DialogueEditorWindow::openFile(const QString& requestedPath,
 
     DialogueDocument candidate;
     QString error;
-    if (!candidate.openFile(sourcePath, &error))
+    const bool loaded = newDialogue
+        ? candidate.load(ContentAuthoring::newDocument(ContentKind::Dialogue, {}), &error)
+        : candidate.openFile(sourcePath, &error);
+    if (!loaded)
     {
         QMessageBox::warning(
             this, tr("无法打开对话"),
@@ -131,7 +140,7 @@ bool DialogueEditorWindow::openFile(const QString& requestedPath,
     filePath = logicalPath;
     loadedSourcePath = sourcePath;
     QFile input(sourcePath);
-    loadedBytes = input.open(QIODevice::ReadOnly) ? input.readAll() : QByteArray();
+    loadedBytes = !newDialogue && input.open(QIODevice::ReadOnly) ? input.readAll() : QByteArray();
     selectedSection.clear();
     selectedLineRow = -1;
     undoStack->clear();
@@ -179,6 +188,8 @@ bool DialogueEditorWindow::saveFile()
     if (filePath.isEmpty())
         return false;
     commitPendingLineEditors();
+    if (loadedSourcePath != filePath && !hasUnsavedChanges())
+        return true;
     QString error;
     if (!writeDocument(document.serializedBytes(), error))
     {
@@ -320,8 +331,8 @@ DialogueEditorWindow::prepareAssetsPathSwitch(const QString& path) const
         return Decision::Ready;
     const QMessageBox::StandardButton choice = QMessageBox::question(
         const_cast<DialogueEditorWindow*>(this),
-        tr("切换项目资源"),
-        tr("当前对话已修改。切换项目资源前是否保存？"),
+        tr("切换游戏或资源目录"),
+        tr("当前对话已修改。切换游戏或资源目录前是否保存？"),
         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
     return choice == QMessageBox::Save ? Decision::Save :
         choice == QMessageBox::Discard ? Decision::Discard :
@@ -437,7 +448,29 @@ void DialogueEditorWindow::setupUi()
     form->addRow(QString(), speakerEdit);
     form->addRow(QString(), textEdit);
     form->addRow(QString(), portraitModeCombo);
-    form->addRow(QString(), portraitReferenceCombo);
+    auto* portraitRow = new QWidget(editGroup);
+    portraitRow->setObjectName("dialoguePortraitFileRow");
+    auto* portraitTools = new QHBoxLayout(portraitRow);
+    portraitTools->setContentsMargins(0, 0, 0, 0);
+    portraitTools->addWidget(portraitReferenceCombo, 1);
+    auto* browsePortrait = new QPushButton(tr("选择头像…"), portraitRow);
+    browsePortrait->setObjectName("dialogueBrowsePortraitButton");
+    portraitTools->addWidget(browsePortrait);
+    form->addRow(QString(), portraitRow);
+    connect(browsePortrait, &QPushButton::clicked, this, [this]()
+    {
+        QString path;
+        if (FilePickerHelper::chooseResourceFile(this, assetsBasePath,
+                {"asf/portrait", "mpc/portrait"},
+                {"*.asf", "*.mpc", "*.img", "*.imp", "*.png"}, {}, &path).isEmpty())
+            return;
+        const QSignalBlocker blockMode(portraitModeCombo);
+        portraitModeCombo->setCurrentIndex(portraitModeCombo->findData(
+            static_cast<int>(DialoguePortraitMode::Reference)));
+        portraitReferenceCombo->setEnabled(true);
+        portraitReferenceCombo->setCurrentText(path);
+        commitPendingLineEditors();
+    });
 
     auto* previewGroup = new QGroupBox(editorPanel);
     previewGroup->setObjectName(QStringLiteral("dialoguePortraitPreviewGroup"));
@@ -545,6 +578,7 @@ void DialogueEditorWindow::setupConnections()
             refreshLineList();
             updateWindowTitle();
             updateActionStates();
+            emit currentSectionChanged();
         });
     connect(lineList, &QListWidget::currentRowChanged, this,
         [this](int row)
@@ -617,7 +651,7 @@ void DialogueEditorWindow::retranslateDynamicUi()
                     form->labelForField(portraitModeCombo)))
                 label->setText(tr("头像"));
             if (QLabel* label = qobject_cast<QLabel*>(
-                    form->labelForField(portraitReferenceCombo)))
+                    form->labelForField(portraitReferenceCombo->parentWidget())))
                 label->setText(tr("头像文件"));
         }
     }
@@ -742,6 +776,7 @@ void DialogueEditorWindow::refreshSectionList()
         selectedLineRow = -1;
         refreshLineList();
     }
+    emit currentSectionChanged();
 }
 
 void DialogueEditorWindow::refreshLineList()
@@ -791,6 +826,7 @@ void DialogueEditorWindow::refreshLineEditor()
     speakerEdit->setEnabled(available);
     textEdit->setEnabled(available);
     portraitModeCombo->setEnabled(available);
+    portraitReferenceCombo->parentWidget()->setEnabled(available);
     portraitReferenceCombo->setEnabled(available &&
         value.portraitMode == DialoguePortraitMode::Reference);
     speakerEdit->setText(value.speaker);
@@ -936,8 +972,8 @@ void DialogueEditorWindow::updateActionStates()
     }
     callerHintLabel->setText(hasCaller()
         ? tr("完成后可返回打开这段对话的脚本位置。")
-        : tr("地图：%1。可在“更多操作”中创建调用脚本；脚本须在这张地图运行。")
-            .arg(QFileInfo(filePath).dir().dirName()));
+        : opened ? tr("地图：%1").arg(QFileInfo(filePath).dir().dirName())
+                 : QString());
 }
 
 bool DialogueEditorWindow::confirmSaveIfModified()

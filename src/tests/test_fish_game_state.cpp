@@ -71,7 +71,7 @@ int main()
 	events = state.update(1, random);
 	ok = check((events & FishGameState::EventStruggleEnded) != 0
 		&& state.showPullButton() && state.showReelButton()
-		&& state.tip() == "继续拉线~~~",
+		&& state.tip() == "继续拉线",
 		"doing nothing during struggle resumes pulling without hiding the available reel") && ok;
 	events = state.reel();
 	ok = check((events & FishGameState::EventCaught) != 0

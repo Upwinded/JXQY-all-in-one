@@ -6,6 +6,10 @@
 #include "../../libconvert/libconvert.h"
 #include "../../File/log.h"
 #include "../GameManager/GameManager.h"
+#include "../Menu/BottomMenu.h"
+#include "../Menu/EquipMenu.h"
+#include "../Menu/MagicMenu.h"
+#include "../Menu/PracticeMenu.h"
 #include "../GameManager/SaveFileManager.h"
 #include "../../File/File.h"
 
@@ -254,6 +258,18 @@ MagicInfo makeReplacementMagicInfo(const std::string& magicName)
 	info.lastIndexWhenHide = 0;
 	info.remainColdMilliseconds = 0;
 	return info;
+}
+
+void showMagicLevelUpMessage(GameManager* gameManager, const Magic& magic)
+{
+	if (gameManager == nullptr)
+	{
+		return;
+	}
+	const std::string playerName = gameManager->player != nullptr
+		? gameManager->player->getDisplayName() : std::string{};
+	const std::string owner = playerName.empty() ? std::string{} : playerName + "的";
+	gameManager->showMessage(owner + "“" + magic.name + "”等级提升了");
 }
 }
 
@@ -883,7 +899,7 @@ void MagicManager::addPracticeExp(int addexp)
 			refreshPlayerMagicAttributes();
 			gm->menu->practiceMenu->updateExp();
 			gm->menu->practiceMenu->updateLevel();
-			gm->showMessage(convert::formatString("%s的等级提升了！", magicList[index].magic->name.c_str(), magicList[index].level));
+			showMagicLevelUpMessage(gm, *magicList[index].magic);
 		}
 	}
 }
@@ -963,10 +979,7 @@ void MagicManager::addUseExperience(MagicInfo& info, int addexp, int maximumLeve
 			gm->menu->practiceMenu->updateExp();
 			gm->menu->practiceMenu->updateLevel();
 		}
-		if (gm != nullptr)
-		{
-			gm->showMessage(convert::formatString("%s的等级提升了！", info.magic->name.c_str(), info.level));
-		}
+		showMagicLevelUpMessage(gm, *info.magic);
 	}
 }
 
@@ -1274,7 +1287,9 @@ MagicInfo* MagicManager::addPrimaryMagic(const std::string& magicName, bool show
 	}
 	if (showMessage && gm != nullptr && info.magic != nullptr)
 	{
-		gm->showMessage(convert::formatString("学会了%s！", info.magic->name.c_str()));
+		const std::string learnerName = gm->player != nullptr
+			? gm->player->getDisplayName() : std::string{};
+		gm->showMessage(learnerName + "学会了“" + info.magic->name + "”");
 	}
 	return &info;
 }

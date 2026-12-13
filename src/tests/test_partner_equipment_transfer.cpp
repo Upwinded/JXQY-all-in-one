@@ -145,7 +145,7 @@ bool testFullInventoryMessages(GameManager& game, const std::filesystem::path& r
 	auto& manager = game.goodsManager;
 	const int previousListType = game.global.goodsLayout.listType;
 	const int bagIndex = manager.storeBegin();
-	const std::string fullMessage = u8"物品栏已满！！";
+	const std::string fullMessage = u8"物品栏已满";
 	const auto resetMessage = [&]()
 	{
 		messages->currentMessage = "unchanged";
@@ -162,6 +162,19 @@ bool testFullInventoryMessages(GameManager& game, const std::filesystem::path& r
 	bool ok = check(!manager.addItem("head_a.ini", 1) && reportsFull()
 		&& hasSameGoodsState(fullInventory, manager.goodsList),
 		"a full stacking inventory reports an ordinary message and preserves its contents");
+	const bool previousQingyu = game.global.feature.qingyuUi;
+	const int previousMoney = game.player->money;
+	game.global.feature.qingyuUi = true;
+	game.player->money = 1000;
+	resetMessage();
+	ok = check(!manager.buyItem("random_capacity.ini", 1) && reportsFull()
+		&& game.player->money == 1000 && hasSameGoodsState(fullInventory, manager.goodsList),
+		"a failed purchase keeps the inventory and balance and reports capacity once") && ok;
+	messages->setTime(messages->beginTime + messages->showinUTime + 1);
+	messages->onUpdate();
+	ok = check(!messages->showed && !messages->visible,
+		"a full purchase leaves no second notice in the Qingyu queue") && ok;
+	game.global.feature.qingyuUi = previousQingyu;
 	game.varList.ensureInitialized();
 	game.varList.setInteger("AfterFullInventory", 0);
 	const std::string script = "addgoods('head_a.ini'); assign('AfterFullInventory',1);";
@@ -177,10 +190,11 @@ bool testFullInventoryMessages(GameManager& game, const std::filesystem::path& r
 		&& messages->currentMessage == "unchanged" && !messages->visible,
 		"invalid goods are not reported as a full inventory") && ok;
 	setPlayerGoods(manager.goodsList[bagIndex], "head_a.ini", 4);
+	const std::string stackName = manager.goodsList[bagIndex].goods->name;
 	resetMessage();
 	ok = check(manager.addItem("head_a.ini", 2) && manager.goodsList[bagIndex].number == 6
-		&& messages->currentMessage != fullMessage,
-		"an existing stack grows without a full message even when no empty slot remains") && ok;
+		&& messages->currentMessage == u8"得到“" + stackName + u8"”",
+		"a stack grows in a full inventory and reports the quoted item name") && ok;
 	game.global.goodsLayout.listType = 1;
 	fillPlayerCarryDomains(manager);
 	resetMessage();
@@ -216,7 +230,22 @@ bool testFullInventoryMessages(GameManager& game, const std::filesystem::path& r
 		&& messages->currentMessage == "unchanged" && !messages->visible
 		&& hasSameGoodsState(randomInventory, manager.goodsList),
 		"random instance write failures do not masquerade as capacity failures") && ok;
+	resetMessage();
+	ok = check(!manager.buyItem("random_capacity.ini", 1, bagIndex)
+		&& messages->currentMessage == u8"无法保存随机装备" && game.player->money == 1000
+		&& hasSameGoodsState(randomInventory, manager.goodsList),
+		"a random purchase write failure has its own notice and does not charge the buyer") && ok;
 	std::filesystem::remove(generatedPath, errorCode);
+	manager.clearItem();
+	setPlayerGoods(manager.goodsList[bagIndex], "head_a.ini", 1);
+	const auto original = manager.goodsList[bagIndex].goods;
+	const int destination = bagIndex + 4;
+	ok = check(manager.buyItem("random_capacity.ini", 1, destination)
+		&& manager.goodsList[bagIndex].goods == original && !manager.goodsListExists(bagIndex + 1)
+		&& manager.goodsList[destination].iniFile == generatedPath.filename().u8string()
+		&& manager.goodsListExists(destination) && game.player->money == 980,
+		"the generated equipment instance goes directly to the selected empty slot") && ok;
+	game.player->money = previousMoney;
 	manager.clearItem();
 	game.global.goodsLayout.listType = previousListType;
 	game.menu->messageBox = previousMessageBox;
@@ -782,7 +811,7 @@ bool runPartnerEquipmentTransferTests()
 		&& partner->getEquipmentFileByPartIndex(0) == "head_a.ini"
 		&& hasSameGoodsState(
 			fullBagBefore, gameManager.goodsManager.goodsList)
-		&& !message.empty(),
+		&& message == u8"物品栏位置已满",
 		"direct unequip leaves a full item-per-slot bag unchanged") && ok;
 
 	gameManager.global.goodsLayout.listType = 0;

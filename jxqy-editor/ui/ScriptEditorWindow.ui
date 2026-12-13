@@ -38,7 +38,7 @@
       </widget>
      </item>
      <item>
-      <widget class="Line">
+      <widget class="Line" name="fileActionsSeparator">
        <property name="orientation">
         <enum>Qt::Vertical</enum>
        </property>
@@ -58,6 +58,16 @@
        </property>
        <property name="toolTip">
         <string>直接浏览当前游戏指令，查看说明与示例并插入；可按名称或中文用途搜索</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QToolButton" name="outlineToggleButton">
+       <property name="text">
+        <string>函数大纲</string>
+       </property>
+       <property name="checkable">
+        <bool>true</bool>
        </property>
       </widget>
      </item>
@@ -127,7 +137,7 @@
       <item>
        <widget class="QLabel" name="outlineEmptyLabel">
         <property name="text">
-         <string>未找到普通 function 或 local function</string>
+         <string>当前脚本没有命名函数。</string>
         </property>
         <property name="alignment">
          <set>Qt::AlignCenter</set>

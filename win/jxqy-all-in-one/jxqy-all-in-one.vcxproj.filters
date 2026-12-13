@@ -601,7 +601,13 @@
     <ClCompile Include="..\..\src\Game\Data\NPCAction\NPCActionWalk.cpp">
       <Filter>Src\Game\Data\NPCAction</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\src\Game\Data\NPCAction\NPCActionMove.cpp">
+      <Filter>Src\Game\Data\NPCAction</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\src\Game\Script\ScriptAPI.cpp">
+      <Filter>Src\Game\Script</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\Game\Script\ScriptAPILoad.cpp">
       <Filter>Src\Game\Script</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\Game\Menu\ChooseMenu.cpp">
@@ -668,6 +674,9 @@
       <Filter>Src\Resource</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\Resource\ResourceSelectSceneSaveTransfer.cpp">
+      <Filter>Src\Resource</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\Resource\ResourceSelectSceneDialog.cpp">
       <Filter>Src\Resource</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\Update\OnlineUpdateCatalog.cpp">
@@ -1300,7 +1309,13 @@
     <ClInclude Include="..\..\src\Game\Data\NPCAction\NPCActionWalk.h">
       <Filter>Src\Game\Data\NPCAction</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\src\Game\Data\NPCAction\NPCActionMove.h">
+      <Filter>Src\Game\Data\NPCAction</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\src\Game\Script\ScriptAPI.h">
+      <Filter>Src\Game\Script</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\Game\Script\ScriptRuntimeSupport.h">
       <Filter>Src\Game\Script</Filter>
     </ClInclude>
     <ClInclude Include="..\..\src\Game\Data\TalkTextList.h">
@@ -1358,6 +1373,9 @@
       <Filter>Src\Resource</Filter>
     </ClInclude>
     <ClInclude Include="..\..\src\Resource\ResourceSelectScene.h">
+      <Filter>Src\Resource</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\Resource\ResourceDisplayText.h">
       <Filter>Src\Resource</Filter>
     </ClInclude>
     <ClInclude Include="..\..\src\Update\OnlineUpdateCatalog.h">

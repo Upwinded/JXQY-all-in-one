@@ -49,11 +49,13 @@ public:
 
 signals:
     void frameClicked(int index);
+    void frameDoubleClicked(int index);
     void frameRightClicked(int index, const QPoint& globalPos);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
 
 private:
@@ -90,9 +92,12 @@ public:
 
     bool openFile(const QString& fileName);
     bool saveFileAs(const QString& fileName);
+    bool hasPendingChanges() const { return isModified; }
+    bool saveChanges() { onSaveFile(); return !isModified; }
     bool createImageDocument(const QList<QImage>& images, QString* errorMessage = nullptr);
     bool setAssetsBasePath(const QString& path);
     QString currentFilePath() const;
+    bool isEmptyEditor() const { return currentPicType == PicType::None && !isModified; }
     QList<ProjectDocumentState> currentProjectDocuments() const;
 
     using DocumentPathValidator =
@@ -163,6 +168,7 @@ private:
     void updateFrameInfo();
     void retranslateDynamicUi();
     void loadFromPicEditor();
+    QString defaultImageSavePath(const QString& source, QString* problem = nullptr) const;
     QString normalizedSavePath(const QString& fileName,
                                bool replaceExtension) const;
     bool saveToNormalizedPath(const QString& targetPath);
@@ -205,7 +211,9 @@ private:
         const QString& commandText);
     void openBatchImportDialog(
         ImageBatchImportInsertionMode defaultInsertionMode);
-    void markModifiedOutsideImageHistory();
+    void replaceCurrentFrame(const QImage& image, const QPoint& offset,
+                             const QString& commandText);
+    void refreshAnimationSettings();
     void resetDocumentEditState();
     void synchronizeModifiedStateFromUndoStack();
     void setAdvancedFrameToolsVisible(bool visible);
@@ -241,6 +249,7 @@ private:
     QAction* redoShortcutAction;
     QToolButton* advancedFrameToolsButton = nullptr;
     QLabel* frameNumberHint = nullptr;
+    QLabel* imageReferenceHint = nullptr;
 
     QUndoStack* imageUndoStack;
     bool imageHistoryBaseModified = false;

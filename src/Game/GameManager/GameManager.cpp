@@ -1,5 +1,10 @@
 #include "../../GameplayAutomation/GameplayAutomationSession.h"
 #include "GameManager.h"
+#include "../Menu/Option.h"
+#include "../Menu/SaveLoad.h"
+#include "../Menu/System.h"
+#include "../Menu/TimerMenu.h"
+#include "../Config/Config.h"
 #include "../Game.h"
 #include "../../Engine/Engine.h"
 #include "ScriptRuntimeState.h"
@@ -765,6 +770,59 @@ EditorRun::SceneApplicationResult GameManager::applyEditorRunSceneTarget()
 			return result;
 		};
 	EditorRun::SceneApplicationResult result;
+	const auto setStageError = [&]()
+	{
+		switch (applicationStage)
+		{
+		case ApplicationStage::IntegerVariable:
+			result.error =
+				EditorRun::SceneApplicationError::
+					IntegerVariableFailed;
+			result.diagnosticCode =
+				"editor_run.target.variable_exception";
+			result.fieldPath = "variables";
+			break;
+		case ApplicationStage::Map:
+			result.error =
+				EditorRun::SceneApplicationError::MapLoadFailed;
+			result.diagnosticCode =
+				"editor_run.target.map_exception";
+			result.fieldPath = "target.map";
+			break;
+		case ApplicationStage::Npc:
+			result.error =
+				EditorRun::SceneApplicationError::NpcLoadFailed;
+			result.diagnosticCode =
+				"editor_run.target.npc_exception";
+			result.fieldPath = "target.npc";
+			break;
+		case ApplicationStage::Object:
+			result.error =
+				EditorRun::SceneApplicationError::
+					ObjectLoadFailed;
+			result.diagnosticCode =
+				"editor_run.target.object_exception";
+			result.fieldPath = "target.object";
+			break;
+		case ApplicationStage::PlayerPosition:
+			result.error =
+				EditorRun::SceneApplicationError::
+					PlayerPositionFailed;
+			result.diagnosticCode =
+				"editor_run.target.position_exception";
+			result.fieldPath = "target.player";
+			break;
+		case ApplicationStage::EntryScript:
+		default:
+			result.error =
+				EditorRun::SceneApplicationError::
+					EntryScriptRuntimeFailed;
+			result.diagnosticCode =
+				"editor_run.target.entry_script_exception";
+			result.fieldPath = "target.entry_script";
+			break;
+		}
+	};
 	try
 	{
 		result = EditorRun::applyEditorRunScene(
@@ -774,56 +832,7 @@ EditorRun::SceneApplicationResult GameManager::applyEditorRunSceneTarget()
 	}
 	catch (const std::exception& error)
 	{
-		switch (applicationStage)
-		{
-		case ApplicationStage::IntegerVariable:
-			result.error =
-				EditorRun::SceneApplicationError::
-					IntegerVariableFailed;
-			result.diagnosticCode =
-				"editor_run.target.variable_exception";
-			result.fieldPath = "variables";
-			break;
-		case ApplicationStage::Map:
-			result.error =
-				EditorRun::SceneApplicationError::MapLoadFailed;
-			result.diagnosticCode =
-				"editor_run.target.map_exception";
-			result.fieldPath = "target.map";
-			break;
-		case ApplicationStage::Npc:
-			result.error =
-				EditorRun::SceneApplicationError::NpcLoadFailed;
-			result.diagnosticCode =
-				"editor_run.target.npc_exception";
-			result.fieldPath = "target.npc";
-			break;
-		case ApplicationStage::Object:
-			result.error =
-				EditorRun::SceneApplicationError::
-					ObjectLoadFailed;
-			result.diagnosticCode =
-				"editor_run.target.object_exception";
-			result.fieldPath = "target.object";
-			break;
-		case ApplicationStage::PlayerPosition:
-			result.error =
-				EditorRun::SceneApplicationError::
-					PlayerPositionFailed;
-			result.diagnosticCode =
-				"editor_run.target.position_exception";
-			result.fieldPath = "target.player";
-			break;
-		case ApplicationStage::EntryScript:
-		default:
-			result.error =
-				EditorRun::SceneApplicationError::
-					EntryScriptRuntimeFailed;
-			result.diagnosticCode =
-				"editor_run.target.entry_script_exception";
-			result.fieldPath = "target.entry_script";
-			break;
-		}
+		setStageError();
 		result.message =
 			std::string(
 				"Editor-run scene callback threw: ") +
@@ -831,56 +840,7 @@ EditorRun::SceneApplicationResult GameManager::applyEditorRunSceneTarget()
 	}
 	catch (...)
 	{
-		switch (applicationStage)
-		{
-		case ApplicationStage::IntegerVariable:
-			result.error =
-				EditorRun::SceneApplicationError::
-					IntegerVariableFailed;
-			result.diagnosticCode =
-				"editor_run.target.variable_exception";
-			result.fieldPath = "variables";
-			break;
-		case ApplicationStage::Map:
-			result.error =
-				EditorRun::SceneApplicationError::MapLoadFailed;
-			result.diagnosticCode =
-				"editor_run.target.map_exception";
-			result.fieldPath = "target.map";
-			break;
-		case ApplicationStage::Npc:
-			result.error =
-				EditorRun::SceneApplicationError::NpcLoadFailed;
-			result.diagnosticCode =
-				"editor_run.target.npc_exception";
-			result.fieldPath = "target.npc";
-			break;
-		case ApplicationStage::Object:
-			result.error =
-				EditorRun::SceneApplicationError::
-					ObjectLoadFailed;
-			result.diagnosticCode =
-				"editor_run.target.object_exception";
-			result.fieldPath = "target.object";
-			break;
-		case ApplicationStage::PlayerPosition:
-			result.error =
-				EditorRun::SceneApplicationError::
-					PlayerPositionFailed;
-			result.diagnosticCode =
-				"editor_run.target.position_exception";
-			result.fieldPath = "target.player";
-			break;
-		case ApplicationStage::EntryScript:
-		default:
-			result.error =
-				EditorRun::SceneApplicationError::
-					EntryScriptRuntimeFailed;
-			result.diagnosticCode =
-				"editor_run.target.entry_script_exception";
-			result.fieldPath = "target.entry_script";
-			break;
-		}
+		setStageError();
 		result.message =
 			"Editor-run scene callback threw an unknown exception";
 	}
@@ -1090,8 +1050,7 @@ void GameManager::handleSystemResult(unsigned int systemResult, int selectedSave
 						std::string(u8"读档失败：") +
 							(lastLoadFailureMessage.empty()
 								? std::string(u8"未提供详细原因")
-								: lastLoadFailureMessage) +
-							u8"。",
+								: lastLoadFailureMessage),
 						15000);
 				}
 				clearLastLoadFailureMessage();
@@ -3193,19 +3152,21 @@ GameManager::CheatOperationResult GameManager::performCheatAction(
 		if (practiceMagic.level >= MAGIC_MAX_LEVEL)
 		{
 			return completeCheatOperation(false,
-				convert::formatString("%s已达到最高等级",
-					practiceMagic.magic->name.c_str()));
+				"“" + practiceMagic.magic->name + "”已达到最高等级");
 		}
 		if (!applyCheatPracticeMagicLevelIncrease())
 		{
 			return completeCheatOperation(false,
 				"当前修炼武功无法继续提升");
 		}
+		const std::string playerName = player->getDisplayName();
+		const std::string owner = playerName.empty() ? std::string{} : playerName + "的";
 		return completeCheatOperation(true,
-			convert::formatString("%s已提升至%d级",
-				practiceMagic.magic->name.c_str(), practiceMagic.level));
+			owner + "“" + practiceMagic.magic->name + "”已提升至"
+				+ std::to_string(practiceMagic.level) + "级");
 	}
 	case CheatAction::IncreasePlayerLevel:
+	{
 		if (player->level >= static_cast<int>(player->levelList.size()))
 		{
 			return completeCheatOperation(false, "角色已达到最高等级");
@@ -3214,8 +3175,11 @@ GameManager::CheatOperationResult GameManager::performCheatAction(
 		{
 			return completeCheatOperation(false, "当前角色无法继续提升");
 		}
+		const std::string playerName = player->getDisplayName();
 		return completeCheatOperation(true,
-			convert::formatString("角色已提升至%d级", player->level));
+			(playerName.empty() ? "角色" : playerName)
+				+ "已提升至" + std::to_string(player->level) + "级");
+	}
 	case CheatAction::AddMoney:
 	{
 		const int previousMoney = player->money;

@@ -4,7 +4,6 @@
 #include "../GameManager/GameManager.h"
 #include "../GameManager/GameController.h"
 #include "../../File/INIReader.h"
-#include <cmath>
 
 NpcInfoPanel::NpcInfoPanel()
 {
@@ -64,15 +63,6 @@ void NpcInfoPanel::onDraw()
 	int topY = lifeBarTopAdjust;
 
 	drawLifeBar(selectedNPC, screenCenterX, topY);
-	if (friendlyTarget != nullptr)
-	{
-		const Point anchor = friendlyTarget->getScreenPosition(gm->camera->position, gm->camera->offset);
-		const PointEx screen = gm->worldCanvasToScreen({ static_cast<float>(anchor.x), static_cast<float>(anchor.y) });
-		const int x = static_cast<int>(std::lround(screen.x));
-		const int y = static_cast<int>(std::lround(screen.y));
-		engine->fillRect(x - 10, y - 1, 20, 2, 80, 255, 100, 230);
-		engine->fillRect(x - 1, y - 6, 2, 12, 80, 255, 100, 230);
-	}
 }
 
 void NpcInfoPanel::drawLifeBar(NPC* npc, int screenCenterX, int topY)
@@ -135,13 +125,7 @@ void NpcInfoPanel::drawLifeBar(NPC* npc, int screenCenterX, int topY)
 		engine->fillRect(topLeftX, topY, lifeWidth, lifeBarHeight, lifeR, lifeG, lifeB, 230);
 	}
 
-	std::string displayName = npc->getDisplayName();
-	if (displayName.empty())
-	{
-		return;
-	}
-
-	_shared_image textImage = engine->createText(displayName, 12, 0xD0FFFFFF);
+	const auto& textImage = nameTexture.get(engine, npc->getDisplayName(), 12, 0xD0FFFFFF);
 	if (textImage != nullptr)
 	{
 		int textW = 0, textH = 0;

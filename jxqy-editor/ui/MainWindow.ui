@@ -64,17 +64,33 @@
      </property>
      <addaction name="clearRecentAction"/>
     </widget>
-    <addaction name="newProjectAction"/>
-    <addaction name="openProjectAction"/>
-    <addaction name="saveProjectAction"/>
-    <addaction name="projectSettingsAction"/>
-    <addaction name="runtimeConfigurationAction"/>
-    <addaction name="separator"/>
-    <addaction name="separator"/>
+    <addaction name="openDocumentAction"/>
     <addaction name="recentFilesMenu"/>
+    <addaction name="separator"/>
+    <addaction name="saveAsAction"/>
+    <addaction name="saveAllAction"/>
     <addaction name="separator"/>
     <addaction name="closeCurrentAction"/>
     <addaction name="exitAction"/>
+   </widget>
+   <widget class="QMenu" name="gameMenu">
+    <property name="title"><string>游戏(&amp;G)</string></property>
+    <addaction name="setAssetsPathAction"/>
+    <addaction name="selectGameAction"/>
+    <addaction name="newGameAction"/>
+    <addaction name="importGameAction"/>
+    <addaction name="separator"/>
+    <addaction name="openResourceProfileEditorAction"/>
+    <addaction name="editProfileTextAction"/>
+   </widget>
+   <widget class="QMenu" name="playtestMenu">
+    <property name="title"><string>试玩(&amp;P)</string></property>
+    <widget class="QMenu" name="sceneMenu">
+     <property name="title"><string>试玩指定场景</string></property>
+    </widget>
+    <addaction name="sceneMenu"/>
+    <addaction name="runtimeConfigurationAction"/>
+    <addaction name="runHistoryAction"/>
    </widget>
    <widget class="QMenu" name="contentMenu">
     <property name="title"><string>内容编辑(&amp;E)</string></property>
@@ -91,24 +107,18 @@
     <property name="title">
      <string>工具(&amp;T)</string>
     </property>
-    <widget class="QMenu" name="advancedToolsMenu">
-     <property name="title">
-      <string>查找</string>
-     </property>
-     <addaction name="assetReferenceSearchAction"/>
-     <addaction name="scriptProjectSearchAction"/>
-    </widget>
     <addaction name="batchConvertAction"/>
-    <addaction name="advancedToolsMenu"/>
+    <addaction name="scriptProjectSearchAction"/>
+    <addaction name="assetReferenceCheckAction"/>
     <addaction name="separator"/>
-    <addaction name="setAssetsPathAction"/>
     <addaction name="fileAssociationAction"/>
    </widget>
    <widget class="QMenu" name="publishMenu">
     <property name="title">
      <string>发布(&amp;R)</string>
     </property>
-    <addaction name="openResourceProfileEditorAction"/>
+    <addaction name="publishInfoAction"/>
+    <addaction name="publishPackageAction"/>
     <addaction name="exportAndroidExternalResourceAction"/>
    </widget>
    <widget class="QMenu" name="windowMenu">
@@ -127,14 +137,16 @@
     <property name="title">
      <string>帮助(&amp;H)</string>
     </property>
+    <addaction name="usageAction"/>
     <addaction name="aboutAction"/>
    </widget>
    <addaction name="fileMenu"/>
+   <addaction name="gameMenu"/>
    <addaction name="contentMenu"/>
+   <addaction name="playtestMenu"/>
    <addaction name="toolMenu"/>
    <addaction name="publishMenu"/>
    <addaction name="windowMenu"/>
-   <addaction name="themeMenu"/>
    <addaction name="helpMenu"/>
   </widget>
   <widget class="QToolBar" name="mainToolBar">
@@ -150,46 +162,47 @@
    <attribute name="toolBarBreak">
     <bool>false</bool>
    </attribute>
-   <addaction name="newProjectAction"/>
-   <addaction name="openProjectAction"/>
-   <addaction name="saveProjectAction"/>
+   <addaction name="openResourceProfileEditorAction"/>
    <addaction name="separator"/>
+   <addaction name="saveAllAction"/>
    <addaction name="undoAction"/>
    <addaction name="redoAction"/>
     </widget>
   <widget class="QStatusBar" name="statusBar"/>
-  <action name="newProjectAction">
-   <property name="text">
-    <string>新建项目</string>
-   </property>
-   <property name="shortcut">
-    <string>Ctrl+Shift+N</string>
-   </property>
-   <property name="statusTip">
-    <string>创建新的编辑器项目文件</string>
-   </property>
+  <action name="newGameAction">
+   <property name="text"><string>新建游戏或 MOD…</string></property>
   </action>
-  <action name="openProjectAction">
-   <property name="text">
-    <string>打开项目</string>
-   </property>
-   <property name="shortcut">
-    <string>Ctrl+Shift+O</string>
-   </property>
-   <property name="statusTip">
-    <string>打开已有的编辑器项目文件</string>
-   </property>
+  <action name="importGameAction">
+   <property name="text"><string>导入已有游戏…</string></property>
   </action>
-  <action name="saveProjectAction">
-   <property name="text">
-    <string>保存项目设置</string>
-   </property>
-   <property name="shortcut">
-    <string>Ctrl+Shift+S</string>
-   </property>
-   <property name="statusTip">
-    <string>保存当前项目配置</string>
-   </property>
+  <action name="openDocumentAction">
+   <property name="text"><string>打开文件…</string></property>
+   <property name="shortcut"><string>Ctrl+O</string></property>
+  </action>
+  <action name="saveAsAction">
+   <property name="text"><string>另存为…</string></property>
+  </action>
+  <action name="saveAllAction">
+   <property name="text"><string>保存全部</string></property>
+   <property name="shortcut"><string>Ctrl+Shift+S</string></property>
+  </action>
+  <action name="editProfileTextAction">
+   <property name="text"><string>编辑游戏配置原文…</string></property>
+  </action>
+  <action name="publishInfoAction">
+   <property name="text"><string>发布设置</string></property>
+  </action>
+  <action name="publishPackageAction">
+   <property name="text"><string>生成资源包…</string></property>
+  </action>
+  <action name="runHistoryAction">
+   <property name="text"><string>运行记录</string></property>
+  </action>
+  <action name="usageAction">
+   <property name="text"><string>使用说明</string></property>
+  </action>
+  <action name="restoreLayoutAction">
+   <property name="text"><string>恢复默认布局</string></property>
   </action>
   <action name="undoAction">
    <property name="enabled">
@@ -213,17 +226,6 @@
     <string>重做当前文档中已撤销的编辑</string>
    </property>
   </action>
-  <action name="projectSettingsAction">
-   <property name="enabled">
-    <bool>false</bool>
-   </property>
-   <property name="text">
-    <string>项目设置</string>
-   </property>
-   <property name="statusTip">
-    <string>设置原始资源根、可编辑资源根和活动资源包</string>
-   </property>
-  </action>
   <action name="runtimeConfigurationAction">
    <property name="enabled">
     <bool>false</bool>
@@ -232,7 +234,7 @@
     <string>试玩设置…</string>
    </property>
    <property name="statusTip">
-    <string>管理项目场景和默认运行场景</string>
+    <string>设置试玩地图、玩家起点和默认场景</string>
    </property>
   </action>
   <action name="batchConvertAction">
@@ -251,7 +253,7 @@
     <string>导出 Android 外部资源</string>
    </property>
    <property name="statusTip">
-    <string>把当前活动资源包导出为 Android 公共 Download 目录结构</string>
+    <string>将当前游戏导出到 Android 的 Download 目录结构</string>
    </property>
   </action>
   <action name="openImageEditorAction">
@@ -312,7 +314,7 @@
   </action>
   <action name="openNpcDataEditorAction">
    <property name="text">
-    <string>NPC/OBJ/资源编辑器</string>
+    <string>NPC 与物体</string>
    </property>
    <property name="shortcut">
     <string>Ctrl+Shift+D</string>
@@ -323,21 +325,21 @@
   </action>
   <action name="openResourceProfileEditorAction">
    <property name="text">
-    <string>MOD 发布与资源设置...</string>
+    <string>游戏设置</string>
    </property>
    <property name="shortcut">
     <string>Ctrl+Shift+R</string>
    </property>
    <property name="statusTip">
-    <string>设置 MOD 名称、版本、封面、简介和资源关系</string>
+    <string>设置当前游戏的基本信息、资源依赖和运行规则</string>
    </property>
   </action>
-  <action name="assetReferenceSearchAction">
+  <action name="assetReferenceCheckAction">
    <property name="text">
-    <string>资源引用搜索...</string>
+    <string>错误资源引用检查…</string>
    </property>
    <property name="statusTip">
-    <string>扫描当前活动内容根中的已知资源引用</string>
+    <string>找出当前游戏中缺失或无效的资源引用</string>
    </property>
   </action>
   <action name="scriptProjectSearchAction">
@@ -345,18 +347,26 @@
     <bool>false</bool>
    </property>
    <property name="text">
-    <string>项目脚本搜索与替换...</string>
+     <string>脚本搜索与替换...</string>
    </property>
    <property name="statusTip">
-    <string>在当前项目活动内容根中搜索脚本，预览并事务替换所选文件</string>
+    <string>查找游戏脚本，可包含依赖资源。仅能替换当前游戏中的脚本</string>
    </property>
   </action>
   <action name="setAssetsPathAction">
    <property name="text">
-    <string>临时打开资源目录…</string>
+    <string>选择资源目录…</string>
    </property>
    <property name="statusTip">
-    <string>设置游戏资源文件夹路径，编辑器将从此目录加载图片和INI等资源</string>
+    <string>选择资源根目录（如 assets）或游戏文件夹（含 game_profile.ini）</string>
+   </property>
+  </action>
+  <action name="selectGameAction">
+   <property name="text">
+    <string>游戏管理与切换…</string>
+   </property>
+   <property name="statusTip">
+    <string>在当前资源目录中选择或切换游戏</string>
    </property>
   </action>
   <action name="fileAssociationAction">

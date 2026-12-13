@@ -38,7 +38,7 @@ FileAssociationDialog::FileAssociationDialog(
     }
 
     auto* introductionLabel = new QLabel(
-        tr("选择要由 UPEdit-JXQY 打开的工程文件类型。应用只修改当前 Windows 用户；取消或直接关闭不会写入注册表。"),
+        tr("选择要用 UPEdit-JXQY 打开的文件类型。仅对当前 Windows 用户生效。关闭窗口不会自动应用更改。"),
         this);
     introductionLabel->setObjectName(
         QStringLiteral("associationIntroductionLabel"));

@@ -589,6 +589,72 @@ void testResourcePlanning()
 		"planner rejects an overflowing dependency download total");
 }
 
+void testInstalledResourceUpdates()
+{
+	auto parsed = OnlineUpdate::parseCatalog(validCatalog());
+	expect(parsed.succeeded(), "installed updates catalog parses");
+	if (!parsed.succeeded()) return;
+	auto& packages = parsed.catalog.resourcePackages;
+	auto& base = packages.at("jxqy2");
+	auto& mod = packages.at("yycs");
+	auto& second = packages.at("story_mod");
+	base.resourceOnly = true;
+	mod.versionText = "1.03";
+	second.dependencyGameIds = {"JXQY2"};
+	auto extra = base;
+	extra.gameId = "UNUSED_SHARED";
+	packages.emplace("unused_shared", extra);
+	extra.gameId = "ONLINE_GAME";
+	extra.resourceOnly = false;
+	packages.emplace("online_game", extra);
+	extra.gameId = "NEEDS_ENGINE";
+	extra.minimumEngineVersion = ModRelease::parseSemanticVersion("3.0.0").version;
+	packages.emplace("needs_engine", extra);
+
+	using Profile = OnlineUpdate::InstalledResourceProfile;
+	std::vector<Profile> local = {{"yycs", "1.03"}, {"story_mod", "1.0"}, {"needs_engine", "1.0"},
+		{"unused_shared", "1.0", true}};
+	OnlineUpdate::InstalledResourceArtifactMap receipts;
+	receipts["yycs"] = {mod.crc32Hex, "", true};
+	const auto plan = [&]()
+	{
+		return OnlineUpdate::planInstalledResourceUpdates(parsed.catalog, "2.0.0", local, receipts);
+	};
+	auto batch = plan();
+	std::vector<std::string> ids;
+	for (const auto& item : batch.resources.downloadOrder) ids.push_back(item.package->gameId);
+	expect(batch.hasInstalledGame && batch.resources.succeeded() &&
+		ids == std::vector<std::string>({"JXQY2", "STORY_MOD", "YYCS"}) &&
+		batch.resources.totalDownloadBytes == 420 &&
+		batch.resources.downloadOrder.back().artifactKind == OnlineUpdate::ResourceDownloadPlan::ArtifactKind::Incremental,
+		"two installed roots share one needed pack and include a same-version patch without fetching unrelated packs");
+	expect(batch.requiresNewerEngine == std::vector<std::string>({"needs_engine"}),
+		"one incompatible game is reported without blocking other updates");
+	local.push_back({"jxqy2", "1.0", true});
+	receipts["jxqy2"] = {base.crc32Hex, "", true};
+	receipts["story_mod"] = {second.crc32Hex, "", true};
+	batch = plan();
+	expect(batch.resources.downloadOrder.size() == 1 && batch.resources.downloadOrder.front().package == &mod &&
+		batch.resources.totalDownloadBytes == 20, "retry only plans unfinished downloads");
+	receipts["yycs"].incrementalArtifactCrc32 = mod.incrementalPackage->crc32Hex;
+	expect(plan().resources.downloadOrder.empty(), "a completed batch has no remaining artifacts");
+	receipts.clear();
+	local = {{"yycs", "1.10", false, {"JXQY2"}}, {"jxqy2", "2.0", true}};
+	expect(plan().resources.downloadOrder.empty(), "higher legacy versions remain installed even as dependencies");
+	local = {{"LOCAL_MOD", "1.0", false, {"JXQY2"}}};
+	batch = plan();
+	expect(batch.resources.downloadOrder.size() == 1 && batch.resources.downloadOrder.front().package == &base,
+		"local-only mods still update their own declared public resources");
+	local = {{"LOCAL_MOD", "1.0", false, {"ONLINE_GAME"}}};
+	batch = plan();
+	expect(batch.resources.downloadOrder.empty() && batch.unavailableDependencies == std::vector<std::string>({"LOCAL_MOD"}),
+		"a missing playable game is never installed by the batch");
+	local = {{"unused_shared", "1.0", true}};
+	batch = plan();
+	expect(!batch.hasInstalledGame && batch.resources.downloadOrder.empty(),
+		"orphan shared packs alone do not trigger any updates");
+}
+
 void testIncrementalChainPlanning()
 {
 	using namespace OnlineUpdate;
@@ -845,6 +911,7 @@ int main()
 	testCommonVersionMarker();
 	testCatalogLimits();
 	testResourcePlanning();
+	testInstalledResourceUpdates();
 	testIncrementalChainPlanning();
 	testProgramUpdateCheck();
 	testArtifactHashing();

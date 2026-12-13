@@ -452,6 +452,11 @@ bool testGoodsShopEditorMinimumLoop()
                "add a searched goods entry to the current shop") && ok;
     limited->click();
     QApplication::processEvents();
+    duplicatedPath.clear();
+    QMetaObject::invokeMethod(table, "cellDoubleClicked", Q_ARG(int, 0), Q_ARG(int, 3));
+    ok = check(duplicatedPath.isEmpty(), "double-clicking stock does not open the goods editor") && ok;
+    QMetaObject::invokeMethod(table, "cellDoubleClicked", Q_ARG(int, 0), Q_ARG(int, 1));
+    ok = check(duplicatedPath == firstGoodsPath, "the item name still opens its goods document") && ok;
     table->item(1, 3)->setText(QStringLiteral("5"));
     QApplication::processEvents();
     table->selectRow(1);

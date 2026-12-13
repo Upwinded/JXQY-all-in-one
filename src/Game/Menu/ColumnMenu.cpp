@@ -8,10 +8,10 @@ ColumnMenu::ColumnMenu()
 	name = "ColumnMenu";
 	visible = true;
 	needEvents = false;
-	// Independent ColumnMenu (YYCS/XJXQY) needs higher draw priority than BottomMenu
+	// Keep the status column over the bottom bar and below the virtual controls.
 	if (GameManager::getInstance()->global.feature.topButtonsLayout)
 	{
-		setPriority(epImage - 1);
+		setPriority(epMin - 1);
 	}
 	init();
 }

@@ -17,6 +17,8 @@ enum class ResourcePlanStatus
 	InvalidCurrentEngineVersion,
 	DependencyCycle,
 	RequiresNewerEngine,
+	MissingInstalledGame,
+	AmbiguousInstallation,
 	TotalSizeOverflow
 };
 
@@ -63,6 +65,27 @@ struct InstalledResourceArtifacts
 // the planner; malformed or conflicting entries are treated conservatively.
 using InstalledResourceArtifactMap =
 	std::map<std::string, InstalledResourceArtifacts>;
+
+struct InstalledResourceProfile
+{
+	std::string gameId;
+	std::string version;
+	bool resourceOnly = false;
+	std::vector<std::string> dependencyGameIds;
+};
+
+struct InstalledResourceUpdatePlan
+{
+	ResourceDownloadPlan resources;
+	bool hasInstalledGame = false;
+	std::vector<std::string> requiresNewerEngine;
+	std::vector<std::string> unavailableDependencies;
+};
+
+InstalledResourceUpdatePlan planInstalledResourceUpdates(
+	const Catalog& catalog, const std::string& currentEngineVersion,
+	const std::vector<InstalledResourceProfile>& profiles,
+	const InstalledResourceArtifactMap& installedArtifacts);
 
 enum class RequestedResourceDownloadMode
 {

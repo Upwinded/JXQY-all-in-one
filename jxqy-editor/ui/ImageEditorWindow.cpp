@@ -7,7 +7,7 @@
 #include "ImageEditDialog.h"
 #include "../core/DurableFileTransaction.h"
 #include "../core/EditorAssetPath.h"
-#include "../core/ContentAuthoring.h"
+#include "../core/MenuPageContext.h"
 #include "../core/ImageFrameBatchExchange.h"
 #include "Image/ImageAnimationPlayback.h"
 
@@ -45,6 +45,29 @@ QByteArray imageToPngByteArray(const QImage& image)
     image.save(&buffer, "PNG");
     return byteArray;
 }
+
+template<typename Value>
+class ImageValueCommand final : public QUndoCommand
+{
+public:
+    ImageValueCommand(Value before, Value after,
+                      std::function<void(const Value&)> applyValue,
+                      const QString& text)
+        : QUndoCommand(text)
+        , oldValue(std::move(before))
+        , newValue(std::move(after))
+        , apply(std::move(applyValue))
+    {
+    }
+
+    void undo() override { apply(oldValue); }
+    void redo() override { apply(newValue); }
+
+private:
+    Value oldValue;
+    Value newValue;
+    std::function<void(const Value&)> apply;
+};
 
 class ImageFrameOffsetBatchCommand final : public QUndoCommand
 {
@@ -453,6 +476,18 @@ void ImageListCanvas::keyPressEvent(QKeyEvent* event)
     QWidget::keyPressEvent(event);
 }
 
+void ImageListCanvas::mouseDoubleClickEvent(QMouseEvent* event)
+{
+    const int index = frameAtPos(event->pos());
+    if (event->button() == Qt::LeftButton && index >= 0)
+    {
+        setSelectedIndex(index);
+        emit frameDoubleClicked(index);
+        return;
+    }
+    QWidget::mouseDoubleClickEvent(event);
+}
+
 // ========== ImageEditorWindow 实现 ==========
 
 ImageEditorWindow::ImageEditorWindow(QWidget* parent)
@@ -480,6 +515,13 @@ ImageEditorWindow::ImageEditorWindow(QWidget* parent)
     }
     frameActions->addStretch();
     ui->mainLayout->insertLayout(1, frameActions);
+    imageReferenceHint = new QLabel(this);
+    imageReferenceHint->setObjectName("imageReferenceHint");
+    imageReferenceHint->setTextFormat(Qt::PlainText);
+    imageReferenceHint->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    imageReferenceHint->setWordWrap(true);
+    imageReferenceHint->hide();
+    ui->mainLayout->insertWidget(1, imageReferenceHint);
 
     advancedFrameToolsButton = new QToolButton(this);
     advancedFrameToolsButton->setObjectName(
@@ -562,6 +604,10 @@ ImageEditorWindow::ImageEditorWindow(QWidget* parent)
     contextMenu = new QMenu(this);
     editAction = contextMenu->addAction(tr("编辑当前帧"));
     editAction->setObjectName(QStringLiteral("imageEditFrameAction"));
+    auto* editButton = new QToolButton(this);
+    editButton->setDefaultAction(editAction);
+    editButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    frameActions->insertWidget(1, editButton);
     exportAction = contextMenu->addAction(tr("导出当前帧"));
     exportAction->setObjectName(QStringLiteral("imageExportFrameAction"));
     importAction = contextMenu->addAction(tr("替换当前帧"));
@@ -598,6 +644,11 @@ ImageEditorWindow::ImageEditorWindow(QWidget* parent)
     deleteAction->setObjectName(QStringLiteral("imageDeleteFrameAction"));
 
     connect(editAction, &QAction::triggered, this, &ImageEditorWindow::onEditFrame);
+    connect(canvas, &ImageListCanvas::frameDoubleClicked, this, [this](int index)
+    {
+        onFrameClicked(index);
+        onEditFrame();
+    });
     connect(exportAction, &QAction::triggered, this, &ImageEditorWindow::onExportFrame);
     connect(importAction, &QAction::triggered, this, &ImageEditorWindow::onImportFrame);
     connect(batchExportAction, &QAction::triggered,
@@ -922,7 +973,22 @@ void ImageEditorWindow::updateFrameStructureControls()
         }
     }
 
+    ui->saveButton->setEnabled(hasDocument);
+    ui->saveAsButton->setEnabled(hasDocument);
+    ui->intervalSpinBox->setEnabled(hasDocument);
+    ui->directionSpinBox->setEnabled(hasDocument);
+    const bool hasFrame = hasDocument && currentFrameIndex >= 0;
+    ui->addFrameButton->setEnabled(hasFrame);
+    ui->deleteFrameButton->setEnabled(hasSelection);
+    ui->importFrameButton->setEnabled(hasFrame);
+    ui->exportFrameButton->setEnabled(hasFrame);
+    addAction->setEnabled(hasFrame);
+    insertAction->setEnabled(hasFrame);
+    deleteAction->setEnabled(hasSelection);
+    exportAction->setEnabled(hasFrame);
+    importAction->setEnabled(hasFrame);
     const bool canPaste = hasSelection && !frameClipboard.empty();
+    editAction->setEnabled(hasSelection);
     copyFramesAction->setEnabled(hasSelection);
     pasteFramesAction->setEnabled(canPaste);
     duplicateFramesAction->setEnabled(hasSelection);
@@ -1510,17 +1576,9 @@ void ImageEditorWindow::applyFrameOffsetChanges(
     updateFrameInfo();
 }
 
-void ImageEditorWindow::markModifiedOutsideImageHistory()
-{
-    suppressUndoStateSynchronization = true;
-    imageHistoryBaseModified = true;
-    imageUndoStack->clear();
-    suppressUndoStateSynchronization = false;
-    synchronizeModifiedStateFromUndoStack();
-}
-
 void ImageEditorWindow::resetDocumentEditState()
 {
+    imageReferenceHint->hide();
     suppressUndoStateSynchronization = true;
     imageHistoryBaseModified = false;
     imageUndoStack->clear();
@@ -1549,13 +1607,16 @@ void ImageEditorWindow::loadFromPicEditor()
     currentFrameIndex = 0;
     updateCanvas();
 
-    ui->intervalSpinBox->blockSignals(true);
-    ui->directionSpinBox->blockSignals(true);
-    ui->intervalSpinBox->setValue(picEditor.getInterval());
-    ui->directionSpinBox->setValue(picEditor.getDirection());
-    ui->intervalSpinBox->blockSignals(false);
-    ui->directionSpinBox->blockSignals(false);
+    refreshAnimationSettings();
     resetAnimationPlaybackForOpenedDocument();
+}
+
+void ImageEditorWindow::refreshAnimationSettings()
+{
+    const QSignalBlocker blockInterval(ui->intervalSpinBox);
+    const QSignalBlocker blockDirection(ui->directionSpinBox);
+    ui->intervalSpinBox->setValue(animationInterval());
+    ui->directionSpinBox->setValue(animationDirectionCount());
 }
 
 ClosePlan ImageEditorWindow::prepareCloseTransaction() const
@@ -1664,7 +1725,7 @@ bool ImageEditorWindow::openFile(const QString& fileName)
         return false;
 
     const EditorFileState openedState = EditorFileState::read(normalizedFileName,
-        normalizedSavePath(ContentAuthoring::projectPath(assetsBasePath, normalizedFileName), true));
+        defaultImageSavePath(normalizedFileName));
     if (!openedState.isReadable())
         return false;
     std::string fileNameStr = normalizedFileName.toUtf8().toStdString();
@@ -1794,8 +1855,17 @@ void ImageEditorWindow::onSaveFile()
         return;
     }
 
-    const QString targetPath = normalizedSavePath(
-        ContentAuthoring::projectPath(assetsBasePath, QString::fromUtf8(currentFileName)), true);
+    QString problem;
+    const QString targetPath = defaultImageSavePath(QString::fromUtf8(currentFileName), &problem);
+    if (!problem.isEmpty())
+    {
+        QMessageBox::warning(this, tr("保存失败"), problem);
+        return;
+    }
+    if (!isModified && !assetsBasePath.isEmpty() &&
+        !EditorAssetPath::isLexicallyInside(assetsBasePath, currentFilePath()) &&
+        EditorAssetPath::isLexicallyInside(assetsBasePath, targetPath))
+        return;
     saveToNormalizedPath(targetPath);
 }
 
@@ -1809,7 +1879,7 @@ void ImageEditorWindow::onSaveAs()
     }
 
     const QString initialPath = currentFileName.empty() ? QDir(assetsBasePath).filePath("asf/new-image.img")
-        : normalizedSavePath(ContentAuthoring::projectPath(assetsBasePath, QString::fromUtf8(currentFileName)), true);
+        : defaultImageSavePath(QString::fromUtf8(currentFileName));
     if (!QDir().mkpath(QFileInfo(initialPath).path())) return;
     QString fileName = QFileDialog::getSaveFileName(this,
         tr("保存图片文件"), initialPath,
@@ -1819,6 +1889,40 @@ void ImageEditorWindow::onSaveAs()
         return;
 
     saveFileAs(fileName);
+}
+
+QString ImageEditorWindow::defaultImageSavePath(const QString& source, QString* problem) const
+{
+    if (assetsBasePath.isEmpty() || EditorAssetPath::isLexicallyInside(assetsBasePath, source))
+        return normalizedSavePath(source, true);
+
+    // A UI fallback may be independent of the content dependency chain.
+    const auto context = MenuPageContext::resolve(assetsBasePath);
+    if (problem && !context.recoveryErrors.isEmpty())
+        *problem = context.recoveryErrors.join('\n');
+    for (const QString& root : context.allReadRoots())
+    {
+        if (!EditorAssetPath::isLexicallyInside(root, source)) continue;
+        const QString relative = QDir(root).relativeFilePath(source);
+        if (problem && MenuPageContext::isUiResource(relative) && !context.readRoots.isEmpty() &&
+            EditorAssetPath::logicalComparisonKey(context.readRoots.first()) !=
+                EditorAssetPath::logicalComparisonKey(assetsBasePath))
+            *problem = tr("当前游戏优先使用依赖包的界面，无法直接覆盖这张图片。请检查界面设置或使用另存为。");
+        return normalizedSavePath(QDir(assetsBasePath).filePath(relative), true);
+    }
+    if (problem && problem->isEmpty())
+    {
+        auto folder = QFileInfo(source).absoluteDir();
+        do
+        {
+            if (folder.exists("game_profile.ini"))
+            {
+                *problem = tr("这张图片属于其他游戏，请切换游戏或使用另存为。");
+                break;
+            }
+        } while (folder.cdUp());
+    }
+    return normalizedSavePath(source, true);
 }
 
 QString ImageEditorWindow::normalizedSavePath(
@@ -1849,13 +1953,14 @@ bool ImageEditorWindow::saveFileAs(const QString& fileName)
 
 bool ImageEditorWindow::saveToNormalizedPath(const QString& targetPath)
 {
+    if (!canAdoptDocumentPath(targetPath) ||
+        !EditorSaveConfirmation::checkTarget(this, assetsBasePath, targetPath))
+        return false;
+
     auto mutationLease =
         AuthoringMutationGate::instance().
             acquireMutationLeaseForPath(targetPath);
     if (!mutationLease)
-        return false;
-
-    if (!canAdoptDocumentPath(targetPath))
         return false;
 
     const EditorFileState expectedState = fileState.forSave(targetPath);
@@ -1897,6 +2002,16 @@ bool ImageEditorWindow::saveToNormalizedPath(const QString& targetPath)
         return false;
     }
 
+    const QString previous = currentFilePath();
+    if (previous != targetPath)
+    {
+        QString relative;
+        const bool converted = !previous.isEmpty() && !previous.endsWith(".img", Qt::CaseInsensitive) &&
+            EditorAssetPath::makeLogicalResourceRelativePath(assetsBasePath, targetPath, relative);
+        imageReferenceHint->setVisible(converted);
+        if (converted)
+            imageReferenceHint->setText(tr("已保存为 IMG。要在游戏中使用新图，请把原图片引用改为 %1").arg(relative));
+    }
     currentFileName = targetPath.toUtf8().toStdString();
     fileState = savedState;
     suppressUndoStateSynchronization = true;
@@ -1964,6 +2079,8 @@ bool ImageEditorWindow::createImageDocument(const QList<QImage>& images, QString
     resetDocumentEditState();
     imageHistoryBaseModified = true;
     updateCanvas();
+    refreshAnimationSettings();
+    resetAnimationPlaybackForOpenedDocument();
     synchronizeModifiedStateFromUndoStack();
     updateWindowTitle();
     emit documentStatesChanged();
@@ -2003,40 +2120,8 @@ void ImageEditorWindow::onEditFrame()
 
     ImageEditDialog dialog(frameImage, xOffset, yOffset, this);
     if (dialog.exec() == QDialog::Accepted)
-    {
-        QImage editedImage = dialog.getEditedImage();
-        int newXOffset = dialog.getXOffset();
-        int newYOffset = dialog.getYOffset();
-
-        if (currentPicType == PicType::Imp)
-        {
-            QByteArray byteArray = imageToPngByteArray(editedImage);
-
-            impFile.setFrame(currentFrameIndex,
-                reinterpret_cast<const uint8_t*>(byteArray.constData()),
-                byteArray.size(), newXOffset, newYOffset);
-        }
-        else
-        {
-            if (!picEditor.ensureFrameOffsetsEditable())
-            {
-                QMessageBox::warning(this, tr("编辑失败"),
-                    tr("无法准备旧图片的逐帧偏移数据。"));
-                return;
-            }
-            picEditor.setFrameImage(currentFrameIndex, editedImage);
-            if (!picEditor.setFrameOffset(
-                    currentFrameIndex, newXOffset, newYOffset))
-            {
-                QMessageBox::warning(this, tr("编辑失败"),
-                    tr("无法更新帧偏移。"));
-                return;
-            }
-        }
-
-        updateCanvas();
-        markModifiedOutsideImageHistory();
-    }
+        replaceCurrentFrame(dialog.getEditedImage(),
+            QPoint(dialog.getXOffset(), dialog.getYOffset()), tr("编辑当前帧"));
 }
 
 void ImageEditorWindow::onExportFrame()
@@ -2265,23 +2350,73 @@ void ImageEditorWindow::onImportFrame()
         return;
     }
 
-    image = image.convertToFormat(QImage::Format_ARGB32);
+    int xOffset = 0;
+    int yOffset = 0;
+    frameOffset(currentFrameIndex, &xOffset, &yOffset);
+    replaceCurrentFrame(image.convertToFormat(QImage::Format_ARGB32),
+        QPoint(xOffset, yOffset), tr("替换当前帧"));
+}
+
+void ImageEditorWindow::replaceCurrentFrame(
+    const QImage& image, const QPoint& offset, const QString& commandText)
+{
+    const int index = currentFrameIndex;
+    if (index < 0 || index >= frameCount() || image.isNull())
+        return;
+
+    ImageFrameData before;
+    before.decodedImage = animationFrameImage(index);
+    frameOffset(index, &before.xOffset, &before.yOffset);
+    if (before.decodedImage == image && before.xOffset == offset.x() &&
+        before.yOffset == offset.y())
+        return;
 
     if (currentPicType == PicType::Imp)
     {
-        QByteArray byteArray = imageToPngByteArray(image);
-
-        impFile.setFrameData(currentFrameIndex,
-            reinterpret_cast<const uint8_t*>(byteArray.constData()),
-            byteArray.size());
+        const uint8_t* data = nullptr;
+        int length = 0;
+        if (!impFile.getFrameData(index, &data, &length))
+            return;
+        if (data && length > 0)
+            before.encodedImage = QByteArray(
+                reinterpret_cast<const char*>(data), length);
     }
-    else
+    else if (!picEditor.ensureFrameOffsetsEditable())
     {
-        picEditor.setFrameImage(currentFrameIndex, image);
+        QMessageBox::warning(this, tr("编辑失败"), tr("无法读取原来的帧偏移。"));
+        return;
     }
 
-    updateCanvas();
-    markModifiedOutsideImageHistory();
+    ImageFrameData after;
+    after.decodedImage = image;
+    after.xOffset = offset.x();
+    after.yOffset = offset.y();
+    if (currentPicType == PicType::Imp)
+    {
+        after.encodedImage = before.decodedImage == image
+            ? before.encodedImage : imageToPngByteArray(image);
+        if (after.encodedImage.isEmpty())
+        {
+            QMessageBox::warning(this, tr("编辑失败"), tr("无法保存修改后的图片帧。"));
+            return;
+        }
+    }
+
+    imageUndoStack->push(new ImageValueCommand<ImageFrameData>(
+        std::move(before), std::move(after),
+        [this, index](const ImageFrameData& frame)
+        {
+            if (currentPicType == PicType::Imp)
+                impFile.setFrame(index,
+                    reinterpret_cast<const uint8_t*>(frame.encodedImage.constData()),
+                    static_cast<int>(frame.encodedImage.size()), frame.xOffset, frame.yOffset);
+            else
+            {
+                picEditor.setFrameImage(index, frame.decodedImage);
+                picEditor.setFrameOffset(index, frame.xOffset, frame.yOffset);
+            }
+            updateCanvas();
+        }, commandText));
 }
 
 void ImageEditorWindow::onFrameClicked(int index)
@@ -2529,34 +2664,34 @@ void ImageEditorWindow::onFlipFramesVertically()
 
 void ImageEditorWindow::onIntervalChanged(int value)
 {
-    if (currentPicType == PicType::None)
+    const int oldValue = animationInterval();
+    if (currentPicType == PicType::None || oldValue == value)
         return;
-
-    if (currentPicType == PicType::Imp)
-    {
-        impFile.setInterval(value);
-    }
-    else if (currentPicType != PicType::None)
-    {
-        picEditor.setInterval(value);
-    }
-    markModifiedOutsideImageHistory();
-    resetAnimationPlayback();
+    imageUndoStack->push(new ImageValueCommand<int>(oldValue, value,
+        [this](int interval)
+        {
+            if (currentPicType == PicType::Imp)
+                impFile.setInterval(interval);
+            else
+                picEditor.setInterval(interval);
+            refreshAnimationSettings();
+            resetAnimationPlayback();
+        }, tr("修改帧间隔")));
 }
 
 void ImageEditorWindow::onDirectionChanged(int value)
 {
-    if (currentPicType == PicType::None)
+    const int oldValue = animationDirectionCount();
+    if (currentPicType == PicType::None || oldValue == value)
         return;
-
-    if (currentPicType == PicType::Imp)
-    {
-        impFile.setDirection(value);
-    }
-    else if (currentPicType != PicType::None)
-    {
-        picEditor.setDirection(value);
-    }
-    markModifiedOutsideImageHistory();
-    resetAnimationPlayback();
+    imageUndoStack->push(new ImageValueCommand<int>(oldValue, value,
+        [this](int direction)
+        {
+            if (currentPicType == PicType::Imp)
+                impFile.setDirection(direction);
+            else
+                picEditor.setDirection(direction);
+            refreshAnimationSettings();
+            resetAnimationPlayback();
+        }, tr("修改动画方向")));
 }

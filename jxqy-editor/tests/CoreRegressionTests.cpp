@@ -907,6 +907,16 @@ bool testEntityResourceReferenceCrossEditorRoundTrip()
 
 bool testUndoRedoDomainSavepointsAndBranches()
 {
+    int changes = 0;
+    {
+        UndoRedoManager closing;
+        QObject::connect(&closing, &UndoRedoManager::undoStackChanged, [&changes]() { ++changes; });
+        closing.clear();
+        if (!check(changes == 1, "explicit undo history reset refreshes the editor")) return false;
+    }
+    if (!check(changes == 1, "destroying undo history cannot call back into closing editor windows"))
+        return false;
+
     UndoRedoManager manager;
     std::vector<MapEntityData> npcList(1);
     std::vector<MapEntityData> objectList;
@@ -1077,6 +1087,9 @@ bool testGameProfileDependencyAndSaveNamespaceRoundTrip()
             profile.releaseMetadata.installedArtifactCrc32.empty() &&
             profile.releaseMetadata.installedIncrementalArtifactCrc32.empty() &&
             profile.releaseMetadata.installedIncrementalChainCrc32s.empty() &&
+            !profile.levelUpMessageDefined &&
+            profile.levelUpMessage ==
+                QString::fromUtf8("{name}的等级得到提升") &&
             profile.levelUpRandomEffects.isEmpty() &&
             profile.levelUpMaleEffect.isEmpty() &&
             profile.levelUpFemaleEffect.isEmpty() &&
@@ -2729,7 +2742,10 @@ bool testActionReleaseFrameRatioAuthoring()
     ok = check(!source.save() && readRawFile(manifestPath) == originalBytes,
         "invalid numeric release fraction cannot overwrite a manifest") && ok;
 
+    int saveReports = 0;
     TestableResourceProfileEditorWindow window;
+    QObject::connect(&window, &ResourceProfileEditorWindow::profileSaved,
+        &window, [&saveReports]() { ++saveReports; });
     window.setAttribute(Qt::WA_DontShowOnScreen, true);
     window.setAssetsBasePath(root.path());
     auto* attackMode = window.findChild<QComboBox*>("attackReleaseFrameRatioMode");
@@ -2779,7 +2795,8 @@ bool testActionReleaseFrameRatioAuthoring()
     {
         ModalDialogAutoCloser closer;
         QMetaObject::invokeMethod(&window, "onSave", Qt::DirectConnection);
-        ok = check(closer.dismissedCount == 1, "save the release timing UI selection") && ok;
+        ok = check(saveReports == 1 && closer.dismissedCount == 0,
+            "saving the release timing UI selection reports once without a dialog") && ok;
     }
     GameProfile saved;
     ok = check(saved.loadFromFile(manifestPath) && !saved.attackReleaseFrameRatioDefined &&
@@ -2889,7 +2906,10 @@ bool testResourceProfileEditorUsesManifestAsSingleAuthority()
     if (!ok)
         return false;
 
+    int saveReports = 0;
     TestableResourceProfileEditorWindow window;
+    QObject::connect(&window, &ResourceProfileEditorWindow::profileSaved,
+        &window, [&saveReports]() { ++saveReports; });
     window.setAttribute(Qt::WA_DontShowOnScreen, true);
     window.setAssetsBasePath(tempDir.path());
     QCheckBox* ignoreRunDisabledCheck = window.findChild<QCheckBox*>("ignoreRunDisabledCheck");
@@ -3378,6 +3398,7 @@ bool testResourceProfileEditorUsesManifestAsSingleAuthority()
     minimumMagicDamageSpin->setValue(9);
     {
         ModalDialogAutoCloser modalCloser;
+        const int previousSaveReports = saveReports;
         window.show();
         QApplication::processEvents();
         ok = check(
@@ -3385,7 +3406,7 @@ bool testResourceProfileEditorUsesManifestAsSingleAuthority()
                 &window, "onSave", Qt::DirectConnection),
             "invoke ResourceProfileEditor save") && ok;
         QApplication::processEvents();
-        ok = check(modalCloser.dismissedCount == 1,
+        ok = check(saveReports == previousSaveReports + 1 && modalCloser.dismissedCount == 0,
                    "successful ResourceProfileEditor save reports once") && ok;
     }
 
@@ -3693,12 +3714,13 @@ bool testResourceProfileEditorUsesManifestAsSingleAuthority()
     releaseDescriptionFileEdit->setText("alternate-description.txt");
     {
         ModalDialogAutoCloser alternatePathSaveCloser;
+        const int previousSaveReports = saveReports;
         ok = check(
             QMetaObject::invokeMethod(
                 &window, "onSave", Qt::DirectConnection),
             "save manually changed auxiliary paths") && ok;
         QApplication::processEvents();
-        ok = check(alternatePathSaveCloser.dismissedCount == 1,
+        ok = check(saveReports == previousSaveReports + 1 && alternatePathSaveCloser.dismissedCount == 0,
                    "manual auxiliary path save reports once") && ok;
     }
     ResourceProfileEditorWindow alternateReloadedWindow;
@@ -3732,12 +3754,13 @@ bool testResourceProfileEditorUsesManifestAsSingleAuthority()
     partnerMedicineSharing->setCurrentIndex(0);
     {
         ModalDialogAutoCloser clearPathSaveCloser;
+        const int previousSaveReports = saveReports;
         ok = check(
             QMetaObject::invokeMethod(
                 &window, "onSave", Qt::DirectConnection),
             "save cleared auxiliary paths") && ok;
         QApplication::processEvents();
-        ok = check(clearPathSaveCloser.dismissedCount == 1,
+        ok = check(saveReports == previousSaveReports + 1 && clearPathSaveCloser.dismissedCount == 0,
                    "cleared auxiliary path save reports once") && ok;
     }
     ok = check(teamInfoTextEdit->toPlainText().isEmpty() &&
@@ -3748,12 +3771,13 @@ bool testResourceProfileEditorUsesManifestAsSingleAuthority()
     releaseDescriptionTextEdit->setPlainText(QStringLiteral("\t"));
     {
         ModalDialogAutoCloser whitespaceSaveCloser;
+        const int previousSaveReports = saveReports;
         ok = check(
             QMetaObject::invokeMethod(
                 &window, "onSave", Qt::DirectConnection),
             "save whitespace-only auxiliary text without paths") && ok;
         QApplication::processEvents();
-        ok = check(whitespaceSaveCloser.dismissedCount == 1,
+        ok = check(saveReports == previousSaveReports + 1 && whitespaceSaveCloser.dismissedCount == 0,
                    "whitespace-only auxiliary save reports once") && ok;
     }
     ResourceProfileEditorWindow clearedReloadedWindow;
@@ -5452,7 +5476,7 @@ bool testAssetReferenceDialog()
     report.scannedFiles = 2;
     report.iniFiles = 1;
     report.scriptFiles = 1;
-    report.staticReferences = 2;
+    report.staticReferences = 3;
     report.missingReferences = 1;
     report.luaCandidates = 1;
     report.elapsedMilliseconds = 12;
@@ -5471,6 +5495,9 @@ bool testAssetReferenceDialog()
     missing.field = QStringLiteral("MagicIni");
     missing.reference = QStringLiteral("missing-magic.ini");
     missing.resolvedFilePath.clear();
+    AssetReferenceOccurrence invalid = missing;
+    invalid.status = AssetReferenceStatus::Invalid;
+    invalid.reference = QStringLiteral("../outside.ini");
     AssetReferenceOccurrence literal = resolved;
     literal.kind = AssetReferenceKind::LuaLiteral;
     literal.status = AssetReferenceStatus::Candidate;
@@ -5479,46 +5506,37 @@ bool testAssetReferenceDialog()
     literal.field = QStringLiteral("Lua string");
     literal.reference = QStringLiteral("mpc/ui/icon.mpc");
     literal.resolvedFilePath.clear();
-    report.occurrences = {resolved, missing, literal};
+    report.occurrences = {resolved, missing, invalid, literal};
+    report.issues.append({{}, {}, 0, QStringLiteral("Missing dependency")});
 
     AssetReferenceDialog dialog(report);
     dialog.setAttribute(Qt::WA_DontShowOnScreen, true);
     QLineEdit* searchEdit = dialog.findChild<QLineEdit*>(
         QStringLiteral("assetReferenceSearchEdit"));
-    QCheckBox* missingOnly = dialog.findChild<QCheckBox*>(
-        QStringLiteral("assetReferenceMissingOnlyCheckBox"));
+    QCheckBox* issuesOnly = dialog.findChild<QCheckBox*>(
+        QStringLiteral("assetReferenceIssuesOnlyCheckBox"));
     QTableWidget* table = dialog.findChild<QTableWidget*>(
         QStringLiteral("assetReferenceTable"));
     QLabel* summary = dialog.findChild<QLabel*>(
         QStringLiteral("assetReferenceSummaryLabel"));
-    bool ok = check(searchEdit && missingOnly && table && summary &&
-                        table->rowCount() == 3 &&
-                        summary->text().contains(QString::fromUtf8("不代表项目完整性")),
-        "asset reference dialog exposes scoped results and disclaimer") ;
+    bool ok = check(searchEdit && issuesOnly && table && summary &&
+                        table->rowCount() == 5 &&
+                        summary->text().contains(QStringLiteral("缺失引用 1，路径无效 1，其他问题 1")) &&
+                        summary->text().contains(QStringLiteral("Lua 字符串作为候选显示")),
+        "asset reference dialog summarizes the checked fields and issues");
     if (!ok)
         return false;
 
-    missingOnly->setChecked(true);
-    QApplication::processEvents();
-    int visibleRows = 0;
-    int missingRow = -1;
-    for (int row = 0; row < table->rowCount(); ++row)
-    {
-        if (!table->isRowHidden(row))
-        {
-            ++visibleRows;
-            missingRow = row;
-        }
-    }
-    ok = check(visibleRows == 1 &&
-                   table->item(missingRow, 4)->text() ==
-                       QStringLiteral("missing-magic.ini"),
-        "missing-only filter hides resolved and Lua candidate rows") && ok;
+    ok = check(issuesOnly->isChecked() &&
+                   table->isRowHidden(0) && !table->isRowHidden(1) &&
+                   !table->isRowHidden(2) && table->isRowHidden(3) &&
+                   !table->isRowHidden(4),
+        "results default to missing references, invalid paths and scan issues") && ok;
 
-    missingOnly->setChecked(false);
+    issuesOnly->setChecked(false);
     searchEdit->setText(QStringLiteral("icon.mpc"));
     QApplication::processEvents();
-    visibleRows = 0;
+    int visibleRows = 0;
     int literalRow = -1;
     for (int row = 0; row < table->rowCount(); ++row)
     {
@@ -5556,12 +5574,15 @@ bool testAssetReferenceDialog()
     bulkDialog.setAttribute(Qt::WA_DontShowOnScreen, true);
     QLineEdit* bulkSearchEdit = bulkDialog.findChild<QLineEdit*>(
         QStringLiteral("assetReferenceSearchEdit"));
+    QCheckBox* bulkIssuesOnly = bulkDialog.findChild<QCheckBox*>(
+        QStringLiteral("assetReferenceIssuesOnlyCheckBox"));
     QTableWidget* bulkTable = bulkDialog.findChild<QTableWidget*>(
         QStringLiteral("assetReferenceTable"));
-    ok = check(bulkSearchEdit && bulkTable,
+    ok = check(bulkSearchEdit && bulkIssuesOnly && bulkTable,
         "bulk asset reference dialog exposes filter controls") && ok;
-    if (!bulkSearchEdit || !bulkTable)
+    if (!bulkSearchEdit || !bulkIssuesOnly || !bulkTable)
         return false;
+    bulkIssuesOnly->setChecked(false);
     QElapsedTimer filterTimer;
     filterTimer.start();
     bulkSearchEdit->setText(QStringLiteral("target_1199.mpc"));
@@ -8404,6 +8425,7 @@ bool testProjectDocumentRegistryTracksNormalizedUniqueState()
             QStringLiteral("script/shared.lua"));
     QString aliasError;
     const bool aliasAReady =
+        QDir().mkpath(QFileInfo(sharedTargetPath).path()) &&
         writeUtf8TextFile(
             sharedTargetPath,
             "Print('shared target')\n") &&
@@ -9798,7 +9820,7 @@ bool testProjectRuntimeConfigurationGuiWorkflow()
                        caseDistinctScene.id &&
                    mainStatusLabel &&
                    mainStatusLabel->text() ==
-                       QString::fromUtf8("试玩设置已保存，可以回到脚本点击“试玩当前脚本”。"),
+                       QString::fromUtf8("试玩设置已保存"),
                "MainWindow accepts and atomically saves the runtime configuration candidate") &&
         ok;
 
@@ -9958,7 +9980,7 @@ bool testProjectRuntimeConfigurationGuiWorkflow()
     ok = check(failedSaveRuntimeDialogHandled &&
                    failedSaveWarningHandled &&
                    failedSaveWarningText.contains(
-                       QString::fromUtf8("保存运行配置失败")),
+                       QString::fromUtf8("保存试玩设置失败")),
                "MainWindow reports the intended runtime configuration write failure") &&
         ok;
     ok = check(projectManager.runtimeConfiguration() ==
@@ -10150,6 +10172,11 @@ bool testDesktopRunOverlaysDirtyCommonScriptBuffer()
         scene.entryScriptPath =
             QStringLiteral("script/shared.txt");
         runtimeConfiguration.scenes.append(scene);
+        ProjectScene alternate = scene;
+        alternate.id = QStringLiteral("alternate");
+        alternate.name = QStringLiteral("Other scene");
+        alternate.entryScriptPath.clear();
+        runtimeConfiguration.scenes.append(alternate);
         runtimeConfiguration.defaultSceneId =
             scene.id;
 
@@ -10194,10 +10221,12 @@ bool testDesktopRunOverlaysDirtyCommonScriptBuffer()
                      initialTargetValueLabel &&
                      initialTargetValueLabel->text().contains(
                          QString::fromUtf8(
-                             "请选择地图、脚本")) &&
+                             "试玩设置中指定默认场景")) &&
                      noTargetDialogText.contains(
                          QString::fromUtf8(
-                             "请打开地图或脚本文档")),
+                             "打开要试玩的地图、脚本")) &&
+                     noTargetDialogText.contains(
+                         QString::fromUtf8("指定默认场景")),
                  "a project without a playable target explains what the author should select") &&
             ok;
         ok = check(
@@ -10278,12 +10307,6 @@ bool testDesktopRunOverlaysDirtyCommonScriptBuffer()
             window.findChild<QAction*>(
                 QStringLiteral(
                     "desktopRunStopAction"));
-        QPushButton* currentScriptRunButton =
-            scriptWindow
-            ? scriptWindow->findChild<QPushButton*>(
-                  QStringLiteral(
-                      "desktopRunCurrentScriptButton"))
-            : nullptr;
         QLabel* sessionValueLabel =
             window.findChild<QLabel*>(
                 QStringLiteral(
@@ -10307,15 +10330,11 @@ bool testDesktopRunOverlaysDirtyCommonScriptBuffer()
                      !capturedBufferBytes.isEmpty() &&
                      runAction &&
                      runAction->isEnabled() &&
-                     runAction->text() ==
-                         QString::fromUtf8("试玩") &&
-                     currentScriptRunButton &&
-                     currentScriptRunButton->text() ==
-                         QString::fromUtf8(
-                             "试玩当前脚本") &&
-                     scriptWindow->findChild<QPushButton*>("scriptRunSetupButton") &&
-                     scriptWindow->findChild<QLabel*>("scriptRunGuideLabel") &&
-                     scriptWindow->findChild<QLabel*>("scriptRunGuideLabel")->text().contains(QString::fromUtf8("尚未保存的修改")) &&
+                     runAction->text() == QString::fromUtf8("试玩当前脚本") &&
+                     runAction->toolTip().contains(QString::fromUtf8("尚未保存的修改")) &&
+                     !scriptWindow->findChild<QPushButton*>("desktopRunCurrentScriptButton") &&
+                     !scriptWindow->findChild<QPushButton*>("scriptRunSetupButton") &&
+                     !scriptWindow->findChild<QLabel*>("scriptRunGuideLabel") &&
                      targetValueLabel &&
                      targetValueLabel->text().contains(
                          QString::fromUtf8(
@@ -10710,6 +10729,7 @@ bool testDesktopRunOverlaysDirtyCommonScriptBuffer()
                      mdiArea->currentSubWindow() &&
                      mdiArea->currentSubWindow()->widget() ==
                          genericTextWindow &&
+                     runAction && runAction->text() == QString::fromUtf8("试玩默认场景") &&
                      targetValueLabel &&
                      targetValueLabel->text() ==
                          QString::fromUtf8(
@@ -10953,6 +10973,48 @@ bool testDesktopRunOverlaysDirtyCommonScriptBuffer()
                      formalScriptBytes),
                  "restore the clean formal entry-script fixture") &&
             ok;
+
+        auto* playButton = window.findChild<QToolButton*>("playtestToolButton");
+        auto* scenePicker = window.findChild<QComboBox*>("desktopRunSceneComboBox");
+        auto* menu = playButton ? playButton->menu() : nullptr;
+        auto launchesAlternateScene = [&](QAction* action)
+        {
+            if (!action || !coordinator || !action->isEnabled())
+                return false;
+            QString launchedScene;
+            const auto connection = QObject::connect(coordinator,
+                &DesktopRunSessionCoordinator::sessionPrepared, &window,
+                [&](const DesktopRunSessionPresentation& session)
+                {
+                    if (session.targetKind == EditorRun::TargetKind::Scene)
+                        launchedScene = session.sceneId;
+                });
+            unexpectedDialogSeen = false;
+            dialogTimer.start();
+            action->trigger();
+            QElapsedTimer timer;
+            timer.start();
+            while (coordinator->isActive() && timer.elapsed() < 30000)
+                QApplication::processEvents(QEventLoop::AllEvents, 20);
+            dialogTimer.stop();
+            QObject::disconnect(connection);
+            QApplication::processEvents();
+            return !unexpectedDialogSeen && !coordinator->isActive() && launchedScene == alternate.id;
+        };
+        if (menu)
+            menu->aboutToShow();
+        ok = check(menu && menu->actions().size() >= 2 && scenePicker &&
+            launchesAlternateScene(menu->actions().at(1)) &&
+            scenePicker->currentData().toString() == scene.id &&
+            runAction && runAction->text() == QString::fromUtf8("试玩当前脚本") &&
+            mdiArea && mdiArea->currentSubWindow() && mdiArea->currentSubWindow()->widget() == reopenedScriptWindow,
+            "the split menu starts the requested scene once and returns to the active script and prior selection") && ok;
+        if (scenePicker)
+            scenePicker->setCurrentIndex(1);
+        ok = check(window.openStartupFileArguments({genericTextPath}) &&
+            runAction && runAction->text() == QString::fromUtf8("试玩所选场景") &&
+            runAction->toolTip().contains(alternate.name) && launchesAlternateScene(runAction),
+            "the main action launches the same non-default scene that it describes for a text page") && ok;
 
         ok = check(
                   window.close(),
@@ -12395,7 +12457,7 @@ bool testProjectWindowPlacementSchemaAndRecovery()
         offScreenGeometry, actualScreens, QSize(640, 480), QRect(0, 0, 1280, 800));
 
     {
-        MainWindow window(nullptr);
+        MainWindow window(nullptr, guiProjectPath);
         window.setAttribute(Qt::WA_DontShowOnScreen, true);
         window.show();
         QApplication::processEvents();
@@ -12425,7 +12487,7 @@ bool testProjectWindowPlacementSchemaAndRecovery()
                "MainWindow persists the clamped normal geometry without losing maximized mode") && ok;
 
     {
-        MainWindow restartedWindow(nullptr);
+        MainWindow restartedWindow(nullptr, guiProjectPath);
         restartedWindow.setAttribute(Qt::WA_DontShowOnScreen, true);
         restartedWindow.show();
         QApplication::processEvents();
@@ -12605,9 +12667,6 @@ bool testMainWindowTabbedWorkspaceAndEditRouting()
     QMenu* toolMenu =
         window.findChild<QMenu*>(
             QStringLiteral("toolMenu"));
-    QMenu* advancedToolsMenu =
-        window.findChild<QMenu*>(
-            QStringLiteral("advancedToolsMenu"));
     QMenu* publishMenu =
         window.findChild<QMenu*>(
             QStringLiteral("publishMenu"));
@@ -12626,7 +12685,7 @@ bool testMainWindowTabbedWorkspaceAndEditRouting()
 
     bool ok = check(
                   mdiArea && mainToolBar && fileMenu &&
-                      toolMenu && advancedToolsMenu && publishMenu && viewMenu && undoAction &&
+                      toolMenu && publishMenu && viewMenu && undoAction &&
                       redoAction && closeCurrentAction,
                   "find tabbed workspace shell controls");
     if (!ok)
@@ -12663,24 +12722,21 @@ bool testMainWindowTabbedWorkspaceAndEditRouting()
                  QString::fromUtf8("工具")),
              "low-frequency operations are labeled as more tools") &&
         ok;
-    const QList<QAction*> advancedToolActions =
-        advancedToolsMenu->actions();
     const QList<QAction*> moreToolActions =
         toolMenu->actions();
+    auto* assetReferenceCheck = window.findChild<QAction*>(
+        QStringLiteral("assetReferenceCheckAction"));
     ok = check(
-             moreToolActions.contains(
-                 advancedToolsMenu->menuAction()) &&
+             assetReferenceCheck &&
+                 moreToolActions.contains(assetReferenceCheck) &&
+                 !mainToolBar->actions().contains(assetReferenceCheck) &&
                  window.findChild<QMenu*>("contentMenu")->actions().contains(
                      window.findChild<QAction*>("openNpcDataEditorAction")) &&
-                 advancedToolActions.contains(
-                     window.findChild<QAction*>(
-                         QStringLiteral(
-                             "assetReferenceSearchAction"))) &&
-                 advancedToolActions.contains(
+                 moreToolActions.contains(
                      window.findChild<QAction*>(
                          QStringLiteral(
                              "scriptProjectSearchAction"))),
-             "technical and batch editing operations live under advanced tools") &&
+             "reference checking and script search are directly in the Tools menu") &&
         ok;
     ok = check(
              !moreToolActions.contains(
@@ -12693,17 +12749,18 @@ bool testMainWindowTabbedWorkspaceAndEditRouting()
                              "desktopRunStopAction"))),
              "playtest actions are not duplicated under more tools") &&
         ok;
-    ok = check(
-             publishMenu->actions().contains(
-                 window.findChild<QAction*>(
-                     QStringLiteral(
-                         "openResourceProfileEditorAction"))) &&
-                 publishMenu->actions().contains(
-                     window.findChild<QAction*>(
-                         QStringLiteral(
-                             "exportAndroidExternalResourceAction"))),
-             "MOD metadata and export operations live under publish") &&
-        ok;
+    auto* gameMenu = window.findChild<QMenu*>("gameMenu");
+    auto* playtestMenu = window.findChild<QMenu*>("playtestMenu");
+    auto* gameSettings = window.findChild<QAction*>("openResourceProfileEditorAction");
+    ok = check(gameMenu && gameMenu->actions().contains(gameSettings) &&
+            gameMenu->actions().contains(window.findChild<QAction*>("selectGameAction")) &&
+            !publishMenu->actions().contains(gameSettings) &&
+            publishMenu->actions().contains(window.findChild<QAction*>("publishInfoAction")) &&
+            publishMenu->actions().contains(window.findChild<QAction*>("publishPackageAction")) &&
+            publishMenu->actions().contains(window.findChild<QAction*>("exportAndroidExternalResourceAction")) &&
+            playtestMenu && playtestMenu->actions().contains(window.findChild<QAction*>("runtimeConfigurationAction")) &&
+            playtestMenu->actions().contains(window.findChild<QAction*>("desktopRunAction")),
+        "game settings, publishing and playtesting have separate menus") && ok;
 
     QStringList toolbarActionNames;
     for (QAction* action : mainToolBar->actions())
@@ -12712,18 +12769,17 @@ bool testMainWindowTabbedWorkspaceAndEditRouting()
             toolbarActionNames.append(action->objectName());
     }
     const QStringList expectedToolbarActions = {
-        QStringLiteral("newProjectAction"),
-        QStringLiteral("openProjectAction"),
+        QStringLiteral("currentGameAction"),
+        QStringLiteral("openResourceProfileEditorAction"),
         QStringLiteral("saveCurrentContentAction"),
+        QStringLiteral("saveAllAction"),
         QStringLiteral("undoAction"),
         QStringLiteral("redoAction"),
         QStringLiteral("desktopRunAction"),
         QStringLiteral("desktopRunStopAction")
     };
-    ok = check(
-             toolbarActionNames == expectedToolbarActions,
-             "main toolbar contains only project edit and playtest actions") &&
-        ok;
+    ok = check(toolbarActionNames == expectedToolbarActions,
+        "main toolbar exposes the active game, document editing and playtest actions") && ok;
 
     QAction* openScriptEditorAction =
         window.findChild<QAction*>(
@@ -13097,18 +13153,15 @@ bool testMainWindowAssetsPathTransactionAndProjectSwitch()
 
     MainWindow restartedWindow(nullptr);
     restartedWindow.setAttribute(Qt::WA_DontShowOnScreen, true);
-    ok = check(projectManager.isProjectOpen() &&
-                   projectManager.projectFilePath() == projectBPath &&
-                   projectManager.sourceAssetsRoot() == sourceC &&
-                   projectManager.editableAssetsRoot() == assetsC,
-               "restart loads last project and its committed assets root") && ok;
+    ok = check(!projectManager.isProjectOpen(),
+               "restart restores the directory workspace without opening the old project") && ok;
     ok = check(QMetaObject::invokeMethod(
                    &restartedWindow, "onOpenImageEditor", Qt::DirectConnection),
                "open image editor after MainWindow restart") && ok;
     ImageEditorWindow* restartedImage =
         restartedWindow.findChild<ImageEditorWindow*>();
     ok = check(restartedImage && restartedImage->currentAssetsPath() == assetsC,
-               "new editor after restart reads the committed project root") && ok;
+               "new editor after restart reads the last committed assets directory") && ok;
     ok = check(restartedWindow.close(), "close restarted MainWindow") && ok;
     QApplication::processEvents();
 
@@ -13267,10 +13320,11 @@ bool testMainWindowProjectResourceContextTransaction()
                    profileEditor->currentAssetsPath() == collectionRoot &&
                    activePackLabel &&
                    activePackLabel->text() == QStringLiteral("PACK_B") &&
-                   setActiveButton && setActiveButton->isEnabled(),
-               "resource profile editor keeps collection root and exposes active pack") && ok;
-    if (setActiveButton)
-        setActiveButton->click();
+                   profileEditor->currentPackRoot() == packBRoot &&
+                   setActiveButton && !setActiveButton->isEnabled(),
+               "settings edit the active game and retain the collection root") && ok;
+    ok = check(window.requestActiveResourcePackChange(QStringLiteral("PACK_A")),
+               "switch back through game management") && ok;
     QApplication::processEvents();
     ok = check(projectManager.activeResourcePackId() == QStringLiteral("PACK_A") &&
                    contentParticipant->currentPath == packARoot &&
@@ -13278,7 +13332,7 @@ bool testMainWindowProjectResourceContextTransaction()
                    activePackLabel &&
                    activePackLabel->text() == QStringLiteral("PACK_A") &&
                    !setActiveButton->isEnabled(),
-               "resource profile action atomically applies the selected manifest") && ok;
+               "game switch atomically applies the selected manifest") && ok;
 
     ok = check(projectManager.saveProject(),
                "save selected active resource pack before restart") && ok;
@@ -13296,7 +13350,7 @@ bool testMainWindowProjectResourceContextTransaction()
     settings.setValue(QStringLiteral("lastProject"), projectPath);
     EditorSettings::synchronize(settings);
 
-    MainWindow restartedWindow(nullptr);
+    MainWindow restartedWindow(nullptr, projectPath);
     restartedWindow.setAttribute(Qt::WA_DontShowOnScreen, true);
     ok = check(projectManager.isProjectOpen() &&
                    projectManager.editableAssetsRoot() == collectionRoot &&
@@ -13330,7 +13384,7 @@ bool testMainWindowProjectResourceContextTransaction()
     settings.setValue(QStringLiteral("lastProject"), singlePackProjectPath);
     EditorSettings::synchronize(settings);
 
-    MainWindow singlePackWindow(nullptr);
+    MainWindow singlePackWindow(nullptr, singlePackProjectPath);
     singlePackWindow.setAttribute(Qt::WA_DontShowOnScreen, true);
     ok = check(projectManager.isProjectOpen() &&
                    EditorAssetPath::comparisonKey(
@@ -13430,14 +13484,13 @@ bool testProjectSettingsDialogAndTransactionalWorkflow()
     settings.setValue(QStringLiteral("lastProject"), projectPath);
     EditorSettings::synchronize(settings);
 
-    MainWindow window(nullptr);
+    MainWindow window(nullptr, projectPath);
     window.setAttribute(Qt::WA_DontShowOnScreen, true);
     QMdiArea* mdiArea = window.findChild<QMdiArea*>();
-    QAction* projectSettingsAction =
-        window.findChild<QAction*>(QStringLiteral("projectSettingsAction"));
-    if (!check(mdiArea && projectSettingsAction &&
-                   projectSettingsAction->isEnabled(),
-               "open project exposes enabled project settings action"))
+    QAction* gameSettings = window.findChild<QAction*>("openResourceProfileEditorAction");
+    if (!check(mdiArea && gameSettings && gameSettings->isEnabled() &&
+                   !window.findChild<QAction*>("projectSettingsAction"),
+               "game settings remain available without a separate project settings command"))
     {
         return false;
     }
@@ -13479,7 +13532,7 @@ bool testProjectSettingsDialogAndTransactionalWorkflow()
         QMetaObject::invokeMethod(
             sourceEdit, "editingFinished", Qt::DirectConnection);
         ok = check(!applyButton->isEnabled() &&
-                       errorLabel->text().contains(QStringLiteral("必须分离")),
+                       errorLabel->text().contains(QStringLiteral("需要分开")),
                    "project settings rejects one directory as source and editable root") && ok;
         sourceEdit->setText(sourceB);
         QMetaObject::invokeMethod(
@@ -13808,23 +13861,23 @@ bool testProjectAwareAssetMigrationWorkflow()
     settings.setValue(QStringLiteral("assetsPath"), collectionRoot);
     EditorSettings::synchronize(settings);
 
-    MainWindow window(nullptr);
+    MainWindow window(nullptr, projectPath);
     window.setAttribute(Qt::WA_DontShowOnScreen, true);
     window.show();
     QApplication::processEvents();
     QMdiArea* mdiArea = window.findChild<QMdiArea*>();
     QDockWidget* projectDock = window.findChild<QDockWidget*>(
         QStringLiteral("projectExplorerDock"));
-    QAction* newProjectAction = window.findChild<QAction*>(
-        QStringLiteral("newProjectAction"));
-    QAction* projectSettingsAction = window.findChild<QAction*>(
-        QStringLiteral("projectSettingsAction"));
+    QAction* openDocumentAction = window.findChild<QAction*>(
+        QStringLiteral("openDocumentAction"));
+    QAction* openResourceProfileEditorAction = window.findChild<QAction*>(
+        QStringLiteral("openResourceProfileEditorAction"));
     QAction* runtimeConfigurationAction = window.findChild<QAction*>(
         QStringLiteral("runtimeConfigurationAction"));
     QAction* openMapEditorAction = window.findChild<QAction*>(
         QStringLiteral("openMapEditorAction"));
-    if (!check(mdiArea && projectDock && newProjectAction &&
-                   projectSettingsAction && runtimeConfigurationAction &&
+    if (!check(mdiArea && projectDock && openDocumentAction &&
+                   openResourceProfileEditorAction && runtimeConfigurationAction &&
                    openMapEditorAction &&
                    projectManager.projectFilePath() == projectPath,
                "project-aware migration MainWindow restores project controls"))
@@ -14113,7 +14166,7 @@ bool testProjectAwareAssetMigrationWorkflow()
     startButton->click();
     QApplication::processEvents();
     ok = check(startButton->isEnabled() &&
-                   newProjectAction->isEnabled() &&
+                   openDocumentAction->isEnabled() &&
                    !QFileInfo::exists(
                        QDir(packRoot).filePath(
                            QStringLiteral("ini/imported.ini"))),
@@ -14184,8 +14237,8 @@ bool testProjectAwareAssetMigrationWorkflow()
                    projectManager.activeResourcePackId() ==
                        QStringLiteral("MANIFEST_A") &&
                    projectManager.hasUnsavedChanges() &&
-                   newProjectAction->isEnabled() &&
-                   projectSettingsAction->isEnabled() &&
+                   openDocumentAction->isEnabled() &&
+                   openResourceProfileEditorAction->isEnabled() &&
                    runtimeConfigurationAction->isEnabled() &&
                    projectDock->isEnabled(),
                "cancelled project migration preserves project and previous output") && ok;
@@ -14196,7 +14249,7 @@ bool testProjectAwareAssetMigrationWorkflow()
     ok = check(QFile::remove(migrationMarkerPath),
                "remove marker to force project migration preflight failure") && ok;
     startButton->click();
-    ok = check(!newProjectAction->isEnabled() &&
+    ok = check(!openDocumentAction->isEnabled() &&
                    !runtimeConfigurationAction->isEnabled() &&
                    !projectDock->isEnabled(),
                "failed migration still locks project while worker is active") && ok;
@@ -14217,8 +14270,8 @@ bool testProjectAwareAssetMigrationWorkflow()
                    projectManager.activeResourcePackId() ==
                        QStringLiteral("MANIFEST_A") &&
                    projectManager.hasUnsavedChanges() &&
-                   newProjectAction->isEnabled() &&
-                   projectSettingsAction->isEnabled() &&
+                   openDocumentAction->isEnabled() &&
+                   openResourceProfileEditorAction->isEnabled() &&
                    runtimeConfigurationAction->isEnabled() &&
                    projectDock->isEnabled(),
                "failed project migration preserves project and previous output") && ok;
@@ -14229,8 +14282,8 @@ bool testProjectAwareAssetMigrationWorkflow()
 
     startButton->click();
     ok = check(!startButton->isEnabled() &&
-                   !newProjectAction->isEnabled() &&
-                   !projectSettingsAction->isEnabled() &&
+                   !openDocumentAction->isEnabled() &&
+                   !openResourceProfileEditorAction->isEnabled() &&
                    !runtimeConfigurationAction->isEnabled() &&
                    !openMapEditorAction->isEnabled() &&
                    !projectDock->isEnabled(),
@@ -14346,8 +14399,8 @@ bool testProjectAwareAssetMigrationWorkflow()
             projectManager.assetMigrationPolicy() ==
                 selectedProjectPolicy &&
             !projectManager.hasUnsavedChanges() &&
-            newProjectAction->isEnabled() &&
-            projectSettingsAction->isEnabled() &&
+            openDocumentAction->isEnabled() &&
+            openResourceProfileEditorAction->isEnabled() &&
             runtimeConfigurationAction->isEnabled() &&
             openMapEditorAction->isEnabled() &&
             projectDock->isEnabled(),
@@ -14382,7 +14435,7 @@ bool testProjectAwareAssetMigrationWorkflow()
                "loose project migration targets the standalone editable root") && ok;
     confirmOutput->setChecked(true);
     startButton->click();
-    ok = check(!newProjectAction->isEnabled() &&
+    ok = check(!openDocumentAction->isEnabled() &&
                    !projectDock->isEnabled(),
                "loose migration also locks project entry points") && ok;
     const QString expectedLoosePackId = QFileInfo(looseRoot).fileName();
@@ -14517,10 +14570,11 @@ bool testMainWindowProjectExplorerAndScriptDocumentRegistry()
                                     supportedMap.size()))),
                     "create project explorer resource roots and file fixtures") ;
     QString linkedRouteError;
+    if (!check(QDir().mkpath(QFileInfo(linkedScriptTargetPath).absolutePath()) &&
+            writeUtf8TextFile(linkedScriptTargetPath, "Print('linked')\n"),
+            "create the target script for linked document registration"))
+        return false;
     const bool linkedRouteCreated =
-        writeUtf8TextFile(
-            linkedScriptTargetPath,
-            "Print('linked')\n") &&
         createEditorTestDirectoryLink(
             linkedTargetRoot,
             linkedRouteA,
@@ -14562,7 +14616,7 @@ bool testMainWindowProjectExplorerAndScriptDocumentRegistry()
     settings.remove(QStringLiteral("recentFiles"));
     EditorSettings::synchronize(settings);
 
-    MainWindow window(nullptr);
+    MainWindow window(nullptr, projectPath);
     window.setAttribute(Qt::WA_DontShowOnScreen, true);
     window.show();
     QApplication::processEvents();
@@ -14785,11 +14839,12 @@ bool testMainWindowProjectExplorerAndScriptDocumentRegistry()
                 linkedSubWindowB->close(),
             "restore and close both logical alias documents") &&
             ok;
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QApplication::processEvents();
-        ok = check(
-            documentTree->topLevelItemCount() == 0,
-            "closing both alias documents unregisters both logical paths") &&
-            ok;
+        if (!check(documentTree->topLevelItemCount() == 0 &&
+                window.findChildren<ScriptEditorWindow*>().isEmpty(),
+                "closing both alias documents unregisters both paths and destroys the editors"))
+            return false;
         ok = check(
             removeEditorTestDirectoryLink(
                 linkedRouteA,
@@ -14835,9 +14890,9 @@ bool testMainWindowProjectExplorerAndScriptDocumentRegistry()
                    scriptWindow->isRunnableScript() &&
                    scriptWindow->desktopRunDocumentSnapshot().type ==
                        ProjectDocumentType::Script &&
-                   scriptWindow->findChild<QPushButton*>(
-                       QStringLiteral(
-                           "desktopRunCurrentScriptButton")) &&
+                   !scriptWindow->findChild<QPushButton*>("desktopRunCurrentScriptButton") &&
+                   window.findChild<QAction*>("desktopRunAction") &&
+                   window.findChild<QAction*>("desktopRunAction")->text() == QString::fromUtf8("试玩当前脚本") &&
                    scriptWindow->findChild<QToolButton*>(
                        QStringLiteral(
                            "scriptAdvancedDebugButton")) &&
@@ -15168,7 +15223,7 @@ bool testMainWindowProjectMapCompositeDocumentRegistry()
     settings.remove(QStringLiteral("recentFiles"));
     EditorSettings::synchronize(settings);
 
-    MainWindow window(nullptr);
+    MainWindow window(nullptr, projectPath);
     window.setAttribute(Qt::WA_DontShowOnScreen, true);
     window.show();
     QApplication::processEvents();
@@ -15225,25 +15280,14 @@ bool testMainWindowProjectMapCompositeDocumentRegistry()
         window.findChildren<MapEditorWindow*>();
     MapEditorWindow* mapWindow =
         mapWindows.size() == 1 ? mapWindows.front() : nullptr;
-    QAction* currentMapRunAction =
-        mapWindow
-        ? mapWindow->findChild<QAction*>(
-              QStringLiteral(
-                  "desktopRunCurrentMapAction"))
-        : nullptr;
-    QMenu* mapFileMenu =
-        mapWindow
-        ? mapWindow->findChild<QMenu*>(
-              QStringLiteral("mapFileMenu"))
-        : nullptr;
+    QAction* currentMapRunAction = window.findChild<QAction*>("desktopRunAction");
     ok = check(mapWindow && documentTree->topLevelItemCount() == 3 &&
                    currentMapRunAction &&
                    currentMapRunAction->text() ==
                        QString::fromUtf8(
                            "试玩当前地图") &&
-                   mapFileMenu &&
-                   mapFileMenu->actions().contains(
-                       currentMapRunAction) &&
+                   currentMapRunAction->isEnabled() &&
+                   !mapWindow->findChild<QAction*>("desktopRunCurrentMapAction") &&
                    mapWindow->currentProjectDocuments().size() == 3 &&
                    documentMatches(mapPath, QString::fromUtf8("地图"),
                                    QString::fromUtf8("已保存")) &&
@@ -15251,7 +15295,7 @@ bool testMainWindowProjectMapCompositeDocumentRegistry()
                                    QString::fromUtf8("已保存")) &&
                    documentMatches(objectPath, QString::fromUtf8("物体列表"),
                                    QString::fromUtf8("已保存")),
-               "one map window exposes current-map playtest in its visible file menu and registers clean MAP, NPC, and Object documents") && ok;
+               "one map window hands current-map playtest to the main toolbar and registers clean MAP, NPC, and Object documents") && ok;
 
     ok = check(openByType(npcPath),
                "open a registered map-side NPC document") && ok;
@@ -15676,7 +15720,7 @@ bool testMainWindowRestoresVersionedDocumentSession()
     };
 
     {
-        MainWindow window(nullptr);
+        MainWindow window(nullptr, projectPath);
         window.setAttribute(Qt::WA_DontShowOnScreen, true);
         window.show();
         QApplication::processEvents();
@@ -15790,7 +15834,7 @@ bool testMainWindowRestoresVersionedDocumentSession()
                "normal exit writes the repaired session in stable order") && ok;
 
     {
-        MainWindow restartedWindow(nullptr);
+        MainWindow restartedWindow(nullptr, projectPath);
         restartedWindow.setAttribute(Qt::WA_DontShowOnScreen, true);
         restartedWindow.show();
         QApplication::processEvents();
@@ -15948,7 +15992,7 @@ bool testMainWindowRestoresStandaloneNpcObjectSession()
     };
 
     {
-        MainWindow window(nullptr);
+        MainWindow window(nullptr, projectPath);
         window.setAttribute(Qt::WA_DontShowOnScreen, true);
         window.show();
         QApplication::processEvents();
@@ -16019,7 +16063,7 @@ bool testMainWindowRestoresStandaloneNpcObjectSession()
                "normal exit writes only stable standalone NPC OBJ session entries") && ok;
 
     {
-        MainWindow restartedWindow(nullptr);
+        MainWindow restartedWindow(nullptr, projectPath);
         restartedWindow.setAttribute(Qt::WA_DontShowOnScreen, true);
         restartedWindow.show();
         QApplication::processEvents();
@@ -16142,7 +16186,7 @@ bool testMainWindowRestoresNpcResourceDocumentSession()
     EditorSettings::synchronize(settings);
 
     {
-        MainWindow window(nullptr);
+        MainWindow window(nullptr, projectPath);
         window.setAttribute(Qt::WA_DontShowOnScreen, true);
         window.show();
         QApplication::processEvents();
@@ -16297,7 +16341,7 @@ bool testMainWindowRestoresNpcResourceDocumentSession()
                "normal exit writes only the stable pure NPCRes window") && ok;
 
     {
-        MainWindow restartedWindow(nullptr);
+        MainWindow restartedWindow(nullptr, projectPath);
         restartedWindow.setAttribute(Qt::WA_DontShowOnScreen, true);
         restartedWindow.show();
         QApplication::processEvents();
@@ -16489,7 +16533,7 @@ bool testMainWindowRestoresMixedNpcDataDocumentSession()
     };
 
     {
-        MainWindow window(nullptr);
+        MainWindow window(nullptr, projectPath);
         window.setAttribute(Qt::WA_DontShowOnScreen, true);
         window.show();
         QApplication::processEvents();
@@ -16648,7 +16692,7 @@ bool testMainWindowRestoresMixedNpcDataDocumentSession()
                "normal exit serializes one canonical complete mixed window") && ok;
 
     {
-        MainWindow restartedWindow(nullptr);
+        MainWindow restartedWindow(nullptr, projectPath);
         restartedWindow.setAttribute(Qt::WA_DontShowOnScreen, true);
         restartedWindow.show();
         QApplication::processEvents();
@@ -16737,7 +16781,7 @@ bool testMainWindowRestoresMenuLogicalDocumentSession()
         auto* mdi = main.findChild<QMdiArea*>();
         for (auto* child : mdi->subWindowList()) if (child->widget() == editor) mdi->setActiveSubWindow(child);
         ok = check(mdi->activeSubWindow() && mdi->activeSubWindow()->widget() == editor, "MDI selects the menu document for global Save") && ok;
-        main.findChild<QAction*>("saveProjectAction")->trigger();
+        ok = check(ProjectManager::instance().saveProject(), "save legacy settings through the compatibility API") && ok;
         ok = check(editor->currentProjectDocuments().first().dirty, "saving project settings leaves content pending") && ok;
         main.findChild<QAction*>("saveCurrentContentAction")->trigger();
         ok = check(!editor->currentProjectDocuments().first().dirty, "Save Current Content flushes the active menu through the protected page route") && ok;
@@ -16882,7 +16926,7 @@ bool testMainWindowRestoresImageDocumentSessionAndMigratesSaveIdentity()
     };
 
     {
-        MainWindow window(nullptr);
+        MainWindow window(nullptr, projectPath);
         window.setAttribute(Qt::WA_DontShowOnScreen, true);
         window.show();
         QApplication::processEvents();
@@ -17070,7 +17114,7 @@ bool testMainWindowRestoresImageDocumentSessionAndMigratesSaveIdentity()
                "normal exit prunes stale image session identities") && ok;
 
     {
-        MainWindow restartedWindow(nullptr);
+        MainWindow restartedWindow(nullptr, projectPath);
         restartedWindow.setAttribute(Qt::WA_DontShowOnScreen, true);
         restartedWindow.show();
         QApplication::processEvents();
@@ -19724,10 +19768,19 @@ bool testImageFrameOffsetBatchCalculationAndUndoRedo()
                    !documentDirty() && undoStack->isClean(),
                "failed image save preserves original bytes, identity, dirty, and clean index") && ok;
 
-    interval->setValue(interval->value() + 1);
+    const int savedInterval = interval->value();
+    const int savedCommandCount = undoStack->count();
+    interval->setValue(savedInterval + 1);
     QApplication::processEvents();
-    ok = check(documentDirty() && undoStack->count() == 0,
-               "an edit outside image history keeps dirty and clears the unified history") && ok;
+    ok = check(documentDirty() && undoStack->count() == savedCommandCount + 1,
+               "a frame interval edit appends to the saved image history") && ok;
+    undoButton->click();
+    ok = check(interval->value() == savedInterval && !documentDirty() && undoStack->isClean(),
+               "undo restores the saved interval and clean state") && ok;
+    redoButton->click();
+    ok = check(interval->value() == savedInterval + 1 && documentDirty(),
+               "redo restores the changed interval and dirty state") && ok;
+    undoButton->click();
 
     ImageEditorWindow legacyWindow;
     legacyWindow.setAttribute(Qt::WA_DontShowOnScreen, true);
@@ -22368,9 +22421,9 @@ bool testScriptProjectSearchDialog()
                    confirmationLabel->text().contains(
                        QStringLiteral("1")) &&
                    confirmationLabel->text().contains(
-                       QStringLiteral("Undo")) &&
+                       QString::fromUtf8("无法撤销")) &&
                    publishButton->text().contains(
-                       QString::fromUtf8("确认事务替换")) &&
+                       QString::fromUtf8("确认替换")) &&
                    cancelConfirmationButton->isVisible() &&
                    readRawFile(blockedPath) == blockedBefore &&
                    readRawFile(selectablePath) == selectableBefore,
@@ -22381,7 +22434,7 @@ bool testScriptProjectSearchDialog()
     ok = check(!confirmationLabel->isVisible() &&
                    !cancelConfirmationButton->isVisible() &&
                    publishButton->text().contains(
-                       QString::fromUtf8("事务替换所选文件")) &&
+                       QString::fromUtf8("替换所选文件")) &&
                    readRawFile(selectablePath) == selectableBefore,
         "cancelling inline confirmation restores selection without writes") && ok;
 
@@ -22485,8 +22538,11 @@ bool testScriptEditorOutlineNavigation()
         QStringLiteral("scriptOutlineTree"));
     QLabel* emptyLabel = window.findChild<QLabel*>(
         QStringLiteral("outlineEmptyLabel"));
-    if (!check(editor && outlineTree && emptyLabel,
-               "script outline controls are available in the editor"))
+    auto* toggle = window.findChild<QToolButton*>("outlineToggleButton");
+    auto* panel = window.findChild<QWidget*>("outlinePanel");
+    if (!check(editor && outlineTree && emptyLabel && toggle && panel &&
+                   !toggle->isChecked() && panel->isHidden(),
+               "empty script starts with a collapsed outline"))
     {
         return false;
     }
@@ -22528,6 +22584,12 @@ bool testScriptEditorOutlineNavigation()
                    !editor->document()->isUndoAvailable(),
         "activating a script outline item jumps without dirty or undo") && ok;
 
+    toggle->click();
+    QMetaObject::invokeMethod(&window, "refreshScriptOutline", Qt::DirectConnection);
+    ok = check(panel->isHidden() && !toggle->isChecked() && !window.hasUnsavedChanges(),
+        "outline refresh preserves a manual collapse") && ok;
+    toggle->click();
+    ok = check(panel->isVisible() && outlineTree->isVisible(), "reopen the function outline") && ok;
     editor->setPlainText(QStringLiteral(
         "-- no named declarations\n"
         "local callback = function()\n"
@@ -22537,8 +22599,10 @@ bool testScriptEditorOutlineNavigation()
     QEventLoop emptyRefreshLoop;
     QTimer::singleShot(220, &emptyRefreshLoop, &QEventLoop::quit);
     emptyRefreshLoop.exec();
-    ok = check(outlineTree->topLevelItemCount() == 0 &&
-                   !outlineTree->isVisible() && emptyLabel->isVisible() &&
+    ok = check(outlineTree->topLevelItemCount() == 0 && panel->isHidden() && !toggle->isChecked(),
+        "losing the last function returns the outline width to the editor") && ok;
+    toggle->click();
+    ok = check(!outlineTree->isVisible() && emptyLabel->isVisible() &&
                    !window.hasUnsavedChanges() &&
                    !editor->document()->isUndoAvailable(),
         "script outline shows a read-only empty state after editing") && ok;
@@ -26296,7 +26360,7 @@ bool testMapEditorProtectsRuntimeListsAndRejectsDuplicateSaveTargets()
     window.setAssetsBasePath(root.absolutePath());
     window.show();
     if (!check(window.openMapFile(mapPath),
-               "open map with auto-loaded runtime NPC list"))
+               "open map with template and runtime lists"))
     {
         return false;
     }
@@ -26308,9 +26372,9 @@ bool testMapEditorProtectsRuntimeListsAndRejectsDuplicateSaveTargets()
     if (!check(canvas && saveNpcWithMapCheck && saveObjectWithMapCheck &&
                    canvas->getNpcList().size() == 1 &&
                    canvas->getObjectList().size() == 1 &&
-                   canvas->getNpcList()[0].name == "RuntimeNpc" &&
-                   canvas->getObjectList()[0].name == "RuntimeObject",
-               "save/game lists take precedence over template and legacy sidecars"))
+                   canvas->getNpcList()[0].name == "TemplateNpc" &&
+                   canvas->getObjectList()[0].name == "TemplateObject",
+               "map editing uses ini/save before legacy sidecars and excludes save/game"))
     {
         return false;
     }
@@ -26347,28 +26411,27 @@ bool testMapEditorProtectsRuntimeListsAndRejectsDuplicateSaveTargets()
     INIFileEditor runtimeObject;
     INIFileEditor templateNpc;
     INIFileEditor templateObject;
-    bool ok = check(saved && confirmationCount >= 2,
-                    "saving auto-loaded runtime lists requires explicit confirmation") &&
+    bool ok = check(saved && confirmationCount == 0,
+                    "saving templates does not prompt about runtime lists") &&
         check(runtimeNpc.loadFromFile(runtimeNpcPath.toUtf8().toStdString()) &&
                   runtimeNpc.getInteger("NPC000", "MapX", -1) == 1,
-              "map save never overwrites auto-loaded save/game NPC") &&
+              "map save preserves the save/game NPC") &&
         check(runtimeObject.loadFromFile(runtimeObjectPath.toUtf8().toStdString()) &&
                   runtimeObject.getInteger("OBJ000", "MapX", -1) == 2,
-              "map save never overwrites auto-loaded save/game Object") &&
+              "map save preserves the save/game Object") &&
         check(templateNpc.loadFromFile(templateNpcPath.toUtf8().toStdString()) &&
                   templateNpc.getInteger("NPC000", "MapX", -1) == 9 &&
                   templateNpc.get("Head", "Map", "") == "scene.map",
-              "map save writes edited runtime NPC snapshot to template with target Head.Map") &&
+              "map save writes the edited NPC template with target Head.Map") &&
         check(templateObject.loadFromFile(templateObjectPath.toUtf8().toStdString()) &&
                   templateObject.getInteger("OBJ000", "MapX", -1) == 8 &&
                   templateObject.get("Head", "Map", "") == "scene.map",
-              "map save writes edited runtime Object snapshot to template with target Head.Map");
+              "map save writes the edited Object template with target Head.Map");
 
     window.close();
     QApplication::processEvents();
 
-    // Manual loading must apply the same protection as auto-loading.  The
-    // source path, not the caller, determines whether save/game is read-only.
+    // A manually loaded save/game list remains read-only.
     MapEditorWindow manualWindow;
     manualWindow.setAttribute(Qt::WA_DontShowOnScreen, true);
     manualWindow.setAssetsBasePath(root.absolutePath());
@@ -27009,6 +27072,9 @@ bool testMapCanvasMouseEditingSignalsAndDataStayInSync()
                "map left click stores selected tile") && ok;
     ok = check(clickedX == 2 && clickedY == 2 && clickedButton == Qt::LeftButton,
                "map left click signal matches selected tile") && ok;
+    canvas.setEditTool(MapEditTool::TilePaint);
+    sendMapMouseEvent(canvas, QEvent::MouseButtonPress, tile22, Qt::LeftButton, Qt::LeftButton);
+    sendMapMouseEvent(canvas, QEvent::MouseButtonRelease, tile22, Qt::LeftButton, Qt::NoButton);
     // 默认绘制图层为地面层(0)：tile 2,2 三层都非空时，拾取当前绘制图层(0)
     ok = check(pickedMpc == 5 && pickedFrame == 15 && pickedLayer == 0,
                "map left click picks current paint layer when non-empty") && ok;
@@ -27219,6 +27285,7 @@ bool testMapEditorWindowUndoRedoRestoresPaintedTile()
         return false;
     }
 
+    canvas->setEditTool(MapEditTool::TilePaint);
     canvas->setPaintLayer(0);
     canvas->setPaintMpcIndex(23);
     canvas->setPaintFrameIndex(34);
@@ -29125,16 +29192,14 @@ bool testEditorTranslationsAndFallback()
     }
     if (npcKindCombo)
         npcKindCombo->setCurrentIndex(npcKindCombo->findData(3));
-    if (profileName)
-        profileName->setText(QStringLiteral("Keep Profile State"));
     QTreeWidgetItem* selectedMenuItem = menuTree ? menuTree->topLevelItem(0) : nullptr;
     if (menuTree && selectedMenuItem)
         menuTree->setCurrentItem(selectedMenuItem);
     QMenu* fileMenu = mainWindow.findChild<QMenu*>(QStringLiteral("fileMenu"));
     QMenu* moreToolsMenu = mainWindow.findChild<QMenu*>(
         QStringLiteral("toolMenu"));
-    QMenu* advancedToolsMenu = mainWindow.findChild<QMenu*>(
-        QStringLiteral("advancedToolsMenu"));
+    QAction* assetReferenceCheck = mainWindow.findChild<QAction*>(
+        QStringLiteral("assetReferenceCheckAction"));
     QMenu* publishMenu = mainWindow.findChild<QMenu*>(
         QStringLiteral("publishMenu"));
     QMenu* languageMenu = mainWindow.findChild<QMenu*>(QStringLiteral("languageMenu"));
@@ -29158,16 +29223,16 @@ bool testEditorTranslationsAndFallback()
         "i18n: zh_CN is the default/source language") && ok;
     ok = check(languageMenu && languageMenu->title() == QString::fromUtf8("语言(&L)"),
         "i18n: language menu exists in zh_CN") && ok;
-    ok = check(moreToolsMenu && advancedToolsMenu && publishMenu &&
+    ok = check(moreToolsMenu && assetReferenceCheck && publishMenu &&
             moreToolsMenu->title() == QString::fromUtf8("工具(&T)") &&
-            advancedToolsMenu->title() == QString::fromUtf8("查找") &&
+            assetReferenceCheck->text() == QStringLiteral("错误资源引用检查…") &&
             publishMenu->title() == QString::fromUtf8("发布(&R)"),
         "i18n: cleanup menus start in zh_CN") && ok;
     ok = check(projectExplorerDock && projectExplorerTabs &&
-            projectExplorerDock->windowTitle() == QString::fromUtf8("项目") &&
-            projectExplorerTabs->tabText(0) == QString::fromUtf8("项目文件") &&
+            projectExplorerDock->windowTitle() == QStringLiteral("资源") &&
+            projectExplorerTabs->tabText(0) == QStringLiteral("文件") &&
             projectExplorerTabs->tabText(1) == QString::fromUtf8("已打开文档"),
-        "i18n: project explorer starts in source Chinese") && ok;
+        "i18n: resource pane starts in source Chinese") && ok;
     if (mainScriptAction)
         mainScriptAction->trigger();
     QApplication::processEvents();
@@ -29182,7 +29247,10 @@ bool testEditorTranslationsAndFallback()
         ? mainScriptSubWindow->findChild<QToolButton*>(
               QStringLiteral("scriptAdvancedDebugButton"))
         : nullptr;
-    ok = check(scriptAdvancedDebugButton &&
+    auto* copyScriptAction = mainScriptSubWindow
+        ? mainScriptSubWindow->findChild<QAction*>("copyScriptAction") : nullptr;
+    ok = check(copyScriptAction && copyScriptAction->text() == QString::fromUtf8("复制脚本…") &&
+            scriptAdvancedDebugButton &&
             scriptAdvancedDebugButton->text() == QString::fromUtf8("脚本分析与运行记录"),
         "i18n: script advanced entry starts in zh_CN") && ok;
     ok = check(englishAction != nullptr && traditionalChineseAction != nullptr,
@@ -29290,7 +29358,11 @@ bool testEditorTranslationsAndFallback()
             profilePackGroup->title() == QString::fromUtf8("资源包选择") &&
             profileWindow.windowTitle() ==
                 QString::fromUtf8("MOD 发布与资源设置"),
-        "i18n: manual resource-profile UI starts in zh_CN") && ok;
+        "i18n: clean resource-profile window starts in zh_CN") && ok;
+    if (profileName)
+        profileName->setText(QStringLiteral("Keep Profile State"));
+    ok = check(profileName && profileWindow.windowTitle() == QStringLiteral("MOD 发布与资源设置 *"),
+        "i18n: editing the profile name marks the window title as modified") && ok;
 
     // Round-3 HIGH 1 回归：.ui 可见标签的源文必须是中文，否则 zh_CN（不加载 QM）会
     // 直接显示英文。实例化窗口检查实际渲染文本，而非仅查目录（目录查询发现不了
@@ -29339,19 +29411,20 @@ bool testEditorTranslationsAndFallback()
         "i18n: existing main window refreshes to English") && ok;
     ok = check(languageMenu && languageMenu->title() == QStringLiteral("&Language"),
         "i18n: language menu refreshes to English") && ok;
-    ok = check(moreToolsMenu && advancedToolsMenu && publishMenu &&
+    ok = check(moreToolsMenu && assetReferenceCheck && publishMenu &&
             moreToolsMenu->title() == QStringLiteral("&Tools") &&
-            advancedToolsMenu->title() == QStringLiteral("Find") &&
+            assetReferenceCheck->text() == QStringLiteral("Check for Broken Resource References…") &&
             publishMenu->title() == QStringLiteral("Publish (&R)") &&
+            copyScriptAction && copyScriptAction->text() == QStringLiteral("Copy script…") &&
             scriptAdvancedDebugButton &&
             scriptAdvancedDebugButton->text() ==
-                QStringLiteral("Script Analysis and Run Trace"),
+                QStringLiteral("Flow and Trace"),
         "i18n: cleanup menus and script advanced entry refresh to English") && ok;
     ok = check(projectExplorerDock && projectExplorerTabs &&
-            projectExplorerDock->windowTitle() == QStringLiteral("Project") &&
-            projectExplorerTabs->tabText(0) == QStringLiteral("Project Files") &&
+            projectExplorerDock->windowTitle() == QStringLiteral("Resources") &&
+            projectExplorerTabs->tabText(0) == QStringLiteral("Files") &&
             projectExplorerTabs->tabText(1) == QStringLiteral("Open Documents"),
-        "i18n: project explorer refreshes to English") && ok;
+        "i18n: resource pane refreshes to English") && ok;
     ok = check(mapFileMenu && mapFileMenu->title() == QStringLiteral("File"),
         "i18n: already-open map editor dynamic menu refreshes to English") && ok;
     ok = check(mapEditMenu && mapEditMenu->title() == QStringLiteral("Edit"),
@@ -29459,8 +29532,8 @@ bool testEditorTranslationsAndFallback()
             profileAssetsPathFieldLabel &&
             profileAssetsPathFieldLabel->text() == QStringLiteral("Assets Path:") &&
             profileWindow.windowTitle() ==
-                QStringLiteral("MOD Publishing and Resource Settings"),
-        "i18n: manual resource-profile UI refreshes to English") && ok;
+                QStringLiteral("MOD Publishing and Resource Settings *"),
+        "i18n: resource-profile UI refreshes to English and keeps its modified marker") && ok;
     ok = check(imageOptionsGroup && imageOptionsGroup->title() ==
             QStringLiteral("Advanced Image Properties") &&
             assetPathLabel && assetPathLabel->text() == QStringLiteral("Assets Directory: not set"),
@@ -29637,10 +29710,10 @@ bool testEditorTranslationsAndFallback()
     ok = check(fileMenu && fileMenu->title() == QString::fromUtf8("檔案(&F)"),
         "i18n: existing main window refreshes to Traditional Chinese") && ok;
     ok = check(projectExplorerDock && projectExplorerTabs &&
-            projectExplorerDock->windowTitle() == QString::fromUtf8("專案") &&
-            projectExplorerTabs->tabText(0) == QString::fromUtf8("專案檔案") &&
+            projectExplorerDock->windowTitle() == QStringLiteral("資源") &&
+            projectExplorerTabs->tabText(0) == QStringLiteral("檔案") &&
             projectExplorerTabs->tabText(1) == QString::fromUtf8("已開啟文件"),
-        "i18n: project explorer refreshes to Traditional Chinese") && ok;
+        "i18n: resource pane refreshes to Traditional Chinese") && ok;
     ok = check(mapFileMenu && mapFileMenu->title() == QString::fromUtf8("檔案"),
         "i18n: already-open map editor dynamic menu refreshes to Traditional Chinese") && ok;
     ok = check(mapEditMenu && mapEditMenu->title() == QString::fromUtf8("編輯"),
@@ -29734,6 +29807,7 @@ bool testEditorTranslationsAndFallback()
             "i18n: batch image export dialog renders in Traditional Chinese") && ok;
     }
     ok = check(mainScriptSubWindow &&
+            copyScriptAction && copyScriptAction->text() == QString::fromUtf8("複製腳本…") &&
             mainScriptSubWindow->windowTitle() == QString::fromUtf8("腳本編輯器 - 未命名"),
         "i18n: main MDI chrome refreshes to Traditional Chinese") && ok;
     ok = check(mainStatusLabel &&
@@ -29745,6 +29819,7 @@ bool testEditorTranslationsAndFallback()
             scriptText->document()->isModified() &&
             npcKindCombo && npcKindCombo->currentData().toInt() == 3 &&
             profileName && profileName->text() == QStringLiteral("Keep Profile State") &&
+            profileWindow.windowTitle() == QStringLiteral("MOD 發佈與資源設定 *") &&
             menuTree && menuTree->currentItem() == selectedMenuItem,
         "i18n: Traditional Chinese retranslation preserves open-document state") && ok;
 
@@ -29854,10 +29929,10 @@ bool testEditorTranslationsAndFallback()
             mainStatusLabel->text() == QString::fromUtf8("脚本编辑器 - 未命名"),
         "i18n: active MDI status returns to source Chinese") && ok;
     ok = check(projectExplorerDock && projectExplorerTabs &&
-            projectExplorerDock->windowTitle() == QString::fromUtf8("项目") &&
-            projectExplorerTabs->tabText(0) == QString::fromUtf8("项目文件") &&
+            projectExplorerDock->windowTitle() == QStringLiteral("资源") &&
+            projectExplorerTabs->tabText(0) == QStringLiteral("文件") &&
             projectExplorerTabs->tabText(1) == QString::fromUtf8("已打开文档"),
-        "i18n: project explorer returns to source Chinese") && ok;
+        "i18n: resource pane returns to source Chinese") && ok;
     ok = check(batchSourceEdit && batchSourceEdit->text() == QStringLiteral("C:/translation-state") &&
             batchLog && batchLog->toPlainText() == QStringLiteral("historical log") &&
             scriptText && scriptText->toPlainText() == QStringLiteral("local keep = 1") &&

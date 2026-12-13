@@ -548,6 +548,7 @@ private:
 		_shared_image temporaryTarget = nullptr;
 	};
 
+	_shared_surface readImageSurface(const _shared_image& image, int w, int h, SDL_PixelFormat format);
 	std::recursive_mutex renderTargetSessionMutex;
 	RenderTargetSessionState renderTargetSession;
 	struct RetainedRenderTarget

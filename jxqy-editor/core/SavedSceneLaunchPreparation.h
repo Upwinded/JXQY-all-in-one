@@ -19,6 +19,13 @@
 
 class ProjectManager;
 
+struct DesktopRunResources
+{
+    QString collectionRoot;
+    QString gameId;
+    QString entryKey;
+};
+
 constexpr qsizetype MaximumDesktopRunOverlayFileCount = 4096;
 constexpr quint64 MaximumDesktopRunOverlayBytes =
     512ULL * 1024ULL * 1024ULL;
@@ -134,5 +141,12 @@ SavedSceneLaunchPreparationResult prepareTransientSceneLaunch(
     const ProjectManager& projectManager,
     const ProjectDocumentRegistry& documentRegistry,
     const ProjectScene& transientScene,
+    EditorRun::TargetKind targetKind,
+    const QList<DesktopRunDocumentSnapshot>& documentSnapshots = {});
+
+SavedSceneLaunchPreparationResult prepareDirectorySceneLaunch(
+    const DesktopRunResources& resources,
+    const ProjectDocumentRegistry& documentRegistry,
+    const ProjectScene& scene,
     EditorRun::TargetKind targetKind,
     const QList<DesktopRunDocumentSnapshot>& documentSnapshots = {});

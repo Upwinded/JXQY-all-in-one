@@ -431,6 +431,7 @@ class NPC :
 {
 	friend class NPCActionBase;
 	friend class NPCActionStand;
+	friend class NPCActionMove;
 	friend class NPCActionWalk;
 	friend class NPCActionRun;
 	friend class NPCActionJump;
@@ -929,6 +930,10 @@ public:
 	UTime lastTimeTryingToFollow = 0;
 	UTime nextFollowCheckTime = 0;
 	UTime lastBattleScanTime = 0;
+	void setFollowName(const std::string& leader);
+	void followPlayer();
+	bool hasFollowTarget() const;
+	std::shared_ptr<NPC> resolveFollowTarget();
 	bool isFollower();
 	bool isFollowAttack(std::shared_ptr<NPC> npc);
 	virtual void beginFollowWalk(Point dest);
@@ -1387,6 +1392,8 @@ public:
 	virtual bool beginRetreatWalk(Point from, std::shared_ptr<GameElement> target = nullptr, int retreatDistance = 0);
 
 private:
+	// FollowPlayer tracks the current player independently of any script name.
+	bool followsCurrentPlayer = false;
 	std::optional<Point> scriptMoveDestination;
 	std::optional<UTime> scriptMoveRetryUntil;
 	std::uint64_t scriptMoveCancellationRevision = 0;
@@ -1472,6 +1479,10 @@ public:
 	void freeResource();
 
 protected:
+	int applyLifeDamageShields(int damage);
+	int absorbShieldDamage(int damage);
+	void updateLifeShield(UTime frameTime);
+
 	_channel standingSoundChannel = nullptr;
 	std::string registeredPartnerName;
 	int registeredPartnerIndex = -1;
@@ -1503,6 +1514,7 @@ protected:
 	virtual void freeActionImage(NPCActionRes * act);
 	void refreshLoopingActionAnimation();
 	bool updateScriptSpecialActionOverlayForFrame(UTime frameTime);
+	UTime updateActionWithStatus(UTime elapsed);
 	void updateEventRunState();
 
 	// ---- 每帧更新 ----

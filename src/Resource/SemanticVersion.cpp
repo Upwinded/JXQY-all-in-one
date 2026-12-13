@@ -49,6 +49,14 @@ ModRelease::SemanticVersionParseResult ModRelease::parseResourceVersion(
 	return parseSemanticVersion(normalized);
 }
 
+bool ModRelease::isNewerResourceVersion(std::string_view installedVersion, std::string_view onlineVersion)
+{
+	const auto installed = parseResourceVersion(installedVersion);
+	const auto online = parseResourceVersion(onlineVersion);
+	return installed.succeeded() && online.succeeded() &&
+		compareSemanticVersionPrecedence(installed.version, online.version) > 0;
+}
+
 namespace
 {
 bool isAsciiDigit(char character)

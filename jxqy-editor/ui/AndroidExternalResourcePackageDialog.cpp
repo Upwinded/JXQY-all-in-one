@@ -202,9 +202,9 @@ defaultBundleDirectory(const QString& parentPath) const
 void AndroidExternalResourcePackageDialog::retranslateUi()
 {
     setWindowTitle(tr("导出 Android 外部资源"));
-    titleLabel->setText(tr("导出当前活动资源包"));
+    titleLabel->setText(tr("导出当前游戏资源"));
 
-    packCaptionLabel->setText(tr("活动资源包："));
+    packCaptionLabel->setText(tr("当前游戏："));
     sourceCaptionLabel->setText(tr("源目录："));
     packLabel->setText(tr("%1（%2）")
         .arg(activePack.profile.name.trimmed().isEmpty()
@@ -218,7 +218,7 @@ void AndroidExternalResourcePackageDialog::retranslateUi()
     const QString devicePackDirectory = deviceRoot +
         QFileInfo(activePack.rootPath).fileName() + '/';
     devicePathLabel->setText(
-        tr("外部资源根：%1\n当前包目录：%2\n清单文件：%3")
+        tr("资源根目录：%1\n游戏目录：%2\n清单文件：%3")
             .arg(deviceRoot,
                  devicePackDirectory,
                  devicePackDirectory +
@@ -226,7 +226,7 @@ void AndroidExternalResourcePackageDialog::retranslateUi()
     outputLabel->setText(tr("导出包目录："));
     browseButton->setText(tr("选择父目录…"));
     noteLabel->setText(tr(
-        "只导出磁盘上已保存的文件。不会校验 Lua、地图、NPC、OBJ、封面、说明或 UI 资源；缺失资源不会阻止导出。资源集合的 common 目录会在可用时自动复制。"));
+        "只导出已保存的文件，自动复制资源根目录下已有的 common 文件夹。导出时不检查资源缺失或脚本错误。"));
     openBundleButton->setText(tr("打开导出目录"));
     exportButton->setText(tr("开始导出"));
     cancelButton->setText(exportInProgress

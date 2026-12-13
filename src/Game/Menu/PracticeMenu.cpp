@@ -1,5 +1,8 @@
 #include "PracticeMenu.h"
 #include "../GameManager/GameManager.h"
+#include "BottomMenu.h"
+#include "MagicMenu.h"
+#include "ToolTip.h"
 #include "../../libconvert/libconvert.h"
 #include "MenuResource.h"
 

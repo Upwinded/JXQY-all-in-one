@@ -411,6 +411,10 @@ def check_android_external_storage_bridge_contract(
     resource_scene_source = (
         root / "src/Resource/ResourceSelectScene.cpp"
     ).read_text(encoding="utf-8")
+    resource_dialog_source = (
+        root / "src/Resource/ResourceSelectSceneDialog.cpp"
+    ).read_text(encoding="utf-8")
+    resource_import_source = resource_scene_source + "\n" + resource_dialog_source
     required_resource_import_behavior = (
         "bool externalResourceToggleAvailable()",
         "#if defined(JXQY_TEST_ANDROID_EXTERNAL_RESOURCE_UI)",
@@ -432,7 +436,7 @@ def check_android_external_storage_bridge_contract(
         "兼容性声明无效，运行结果未知",
     )
     for expected in required_resource_import_behavior:
-        if expected not in resource_scene_source:
+        if expected not in resource_import_source:
             errors.append(
                 "Android resource-package import UI is missing behavior: "
                 + expected

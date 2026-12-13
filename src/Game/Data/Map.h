@@ -218,6 +218,9 @@ public:
 	Rect getThumbnailSourceRect() const { return thumbnailSourceRect; }
 
 private:
+	void drawFriendlyTargetRing(NPC& actor, Point tileCenter);
+	_shared_image friendlyTargetRing;
+
 	_shared_image loadTileImage(int layer, Point tile, int& xOffset, int& yOffset);
 	std::shared_ptr<MapMpc> createMapMpc(
 		const std::shared_ptr<MapData>& mapData,

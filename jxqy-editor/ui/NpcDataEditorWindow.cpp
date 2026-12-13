@@ -704,6 +704,27 @@ NpcDataEditorWindow::NpcDataEditorWindow(QWidget* parent)
         [this]() { return currentObjectMapName; }, this,
         [this](const QString& path) { emit openScriptFileRequested(path); });
 
+    startPage = new QWidget(ui->propertyScrollContent);
+    auto* startLayout = new QVBoxLayout(startPage);
+    startLayout->setAlignment(Qt::AlignCenter);
+    openDocumentButton = new QPushButton(startPage);
+    openDocumentButton->setObjectName("openEntityDocumentButton");
+    newListButton = new QPushButton(startPage);
+    newListButton->setObjectName("newEntityListButton");
+    for (auto* button : {openDocumentButton, newListButton})
+    {
+        button->setMinimumWidth(fontMetrics().height() * 10);
+        button->setMinimumHeight(button->sizeHint().height() + 12);
+        startLayout->addWidget(button);
+    }
+    ui->propertyScrollLayout->addWidget(startPage, 1);
+    connect(openDocumentButton, &QPushButton::clicked, this, &NpcDataEditorWindow::onOpen);
+    connect(newListButton, &QPushButton::clicked, this, [this]()
+    {
+        const auto tab = ui->entityTabWidget->currentIndex();
+        promptForNewDocument(tab == 0 ? ProjectDocumentType::NpcList :
+            tab == 1 ? ProjectDocumentType::ObjectList : ProjectDocumentType::NpcResource);
+    });
     ui->propertyTabWidget->setEnabled(false);
     updatePropertyTabVisibility();
 }
@@ -865,6 +886,7 @@ void NpcDataEditorWindow::changeEvent(QEvent* event)
 
 void NpcDataEditorWindow::retranslateDynamicUi()
 {
+    updatePropertyTabVisibility();
     editDialogueAction->setText(tr("编辑对话"));
     editDialogueAction->setToolTip(
         tr("打开当前 NPC 脚本引用的对话"));
@@ -1062,7 +1084,7 @@ void NpcDataEditorWindow::setupNpcResourceEditor()
                     EditorAssetPath::logicalComparisonKey(assetsBasePath))
                 {
                     return AssetDragDrop::DropResult{false, {},
-                        tr("NPC 资源只接受当前活动资源包中的文件。")};
+                        tr("请选择当前游戏目录中的 NPC 文件。")};
                 }
 
                 const QString suffix =
@@ -1344,6 +1366,16 @@ bool NpcDataEditorWindow::saveAllModified()
 
     if (targetPaths.isEmpty())
         return true;
+    for (const auto& target : targetPaths)
+        if (!EditorSaveConfirmation::checkTarget(this, assetsBasePath, target))
+            return false;
+    const EditorFileState expectedNpc = npcFileState.forSave(currentNpcFilePath);
+    const EditorFileState expectedObject = objectFileState.forSave(currentObjectFilePath);
+    const EditorFileState expectedResource = npcResourceFileState.forSave(currentNpcResourceFilePath);
+    if ((hasNpcUnsavedChanges && !EditorSaveConfirmation::checkDependency(this, assetsBasePath, expectedNpc.sourcePath(), currentNpcFilePath)) ||
+        (hasObjectUnsavedChanges && !EditorSaveConfirmation::checkDependency(this, assetsBasePath, expectedObject.sourcePath(), currentObjectFilePath)) ||
+        (hasNpcResourceUnsavedChanges && !EditorSaveConfirmation::checkDependency(this, assetsBasePath, expectedResource.sourcePath(), currentNpcResourceFilePath)))
+        return false;
     auto groupMutationLease =
         AuthoringMutationGate::instance().
             acquireMutationLeaseForPath(targetPaths.front());
@@ -1365,9 +1397,6 @@ bool NpcDataEditorWindow::saveAllModified()
     }
 
     DurableFileTransaction transaction(transactionRoot);
-    const EditorFileState expectedNpc = npcFileState.forSave(currentNpcFilePath);
-    const EditorFileState expectedObject = objectFileState.forSave(currentObjectFilePath);
-    const EditorFileState expectedResource = npcResourceFileState.forSave(currentNpcResourceFilePath);
     EditorFileState savedNpcState, savedObjectState, savedResourceState;
     const QString transactionId = QUuid::createUuid().toString(QUuid::Id128);
     QString transactionError;
@@ -1468,62 +1497,13 @@ bool NpcDataEditorWindow::saveAllModified()
 
 bool NpcDataEditorWindow::openFile(const QString& fileName)
 {
-    const bool openingNpcResource = isNpcResourceFilePath(fileName);
-    if (openingNpcResource &&
-        (((isNpcFile && pathsReferToSameTarget(
-               fileName, currentNpcFilePath)) ||
-          (isObjectFile && pathsReferToSameTarget(
-               fileName, currentObjectFilePath))) ||
-         !canAdoptDocumentPath(currentNpcResourceFilePath, fileName)))
-    {
-        return false;
-    }
-    if (!openingNpcResource &&
-        (fileName.endsWith(".npc", Qt::CaseInsensitive) ||
-         fileName.endsWith("_npc.ini", Qt::CaseInsensitive)) &&
-        !canAdoptDocumentPath(currentNpcFilePath, fileName))
-    {
-        return false;
-    }
-    if (!openingNpcResource &&
-        (fileName.endsWith(".obj", Qt::CaseInsensitive) ||
-         fileName.endsWith("_obj.ini", Qt::CaseInsensitive)) &&
-        !canAdoptDocumentPath(currentObjectFilePath, fileName))
-    {
-        return false;
-    }
-
-    if (confirmSaveIfModified() == SaveConfirmResult::Cancelled)
-        return false;
-
-    if (openingNpcResource)
-    {
-        if (!loadNpcResourceFromFile(fileName, true))
-            return false;
-        ui->entityTabWidget->setCurrentIndex(2);
-        updatePropertyTabVisibility();
-    }
-    else if (fileName.endsWith(".npc", Qt::CaseInsensitive) ||
-        fileName.endsWith("_npc.ini", Qt::CaseInsensitive))
-    {
-        if (!loadNpcFromFile(fileName, true))
-            return false;
-        ui->entityTabWidget->setCurrentIndex(0);
-        updatePropertyTabVisibility();
-    }
-    else if (fileName.endsWith(".obj", Qt::CaseInsensitive) ||
-             fileName.endsWith("_obj.ini", Qt::CaseInsensitive))
-    {
-        if (!loadObjectFromFile(fileName, true))
-            return false;
-        ui->entityTabWidget->setCurrentIndex(1);
-        updatePropertyTabVisibility();
-    }
-    else
-    {
-        return false;
-    }
-    return true;
+    if (isNpcResourceFilePath(fileName))
+        return openNpcResourceFile(fileName);
+    if (fileName.endsWith(".npc", Qt::CaseInsensitive) || fileName.endsWith("_npc.ini", Qt::CaseInsensitive))
+        return openNpcFile(fileName);
+    if (fileName.endsWith(".obj", Qt::CaseInsensitive) || fileName.endsWith("_obj.ini", Qt::CaseInsensitive))
+        return openObjectFile(fileName);
+    return false;
 }
 
 bool NpcDataEditorWindow::isNpcResourceFilePath(const QString& fileName)
@@ -1540,11 +1520,11 @@ bool NpcDataEditorWindow::saveContentDocument(const QString& path)
 {
     const auto key = EditorAssetPath::logicalComparisonKey(path);
     if (key == EditorAssetPath::logicalComparisonKey(currentNpcFilePath))
-        return saveNpcFileAs(currentNpcFilePath);
+        return !hasNpcUnsavedChanges || saveNpcFileAs(currentNpcFilePath);
     if (key == EditorAssetPath::logicalComparisonKey(currentObjectFilePath))
-        return saveObjectFileAs(currentObjectFilePath);
+        return !hasObjectUnsavedChanges || saveObjectFileAs(currentObjectFilePath);
     return key == EditorAssetPath::logicalComparisonKey(currentNpcResourceFilePath) &&
-        saveNpcResourceFileAs(currentNpcResourceFilePath);
+        (!hasNpcResourceUnsavedChanges || saveNpcResourceFileAs(currentNpcResourceFilePath));
 }
 
 bool NpcDataEditorWindow::reloadContentDocument(const QString& path)
@@ -1733,6 +1713,20 @@ QString NpcDataEditorWindow::currentAssetsPath() const
     return assetsBasePath;
 }
 
+bool NpcDataEditorWindow::hasCurrentDocument() const
+{
+    const int tab = ui->entityTabWidget->currentIndex();
+    return tab == 0 ? isNpcFile : tab == 1 ? isObjectFile : isNpcResourceFile;
+}
+
+QString NpcDataEditorWindow::documentDirectory() const
+{
+    if (assetsBasePath.isEmpty()) return {};
+    const QString directory = QDir(assetsBasePath).filePath(
+        ui->entityTabWidget->currentIndex() == 2 ? "ini/npcres" : "ini/save");
+    return QDir(directory).exists() ? directory : assetsBasePath;
+}
+
 void NpcDataEditorWindow::onOpen()
 {
     const bool openingNpcResource =
@@ -1740,15 +1734,12 @@ void NpcDataEditorWindow::onOpen()
     const QString filter = openingNpcResource
         ? tr("NPC资源文件 (*.ini);;所有文件 (*)")
         : tr("NPC/物体文件 (*.npc *.obj *_npc.ini *_obj.ini);;所有文件 (*)");
-    const QString initialDirectory = openingNpcResource && !assetsBasePath.isEmpty()
-        ? QDir(assetsBasePath).filePath("ini/npcres")
-        : QString();
     QString fileName = QFileDialog::getOpenFileName(
         this,
         openingNpcResource
             ? tr("打开 NPC 资源文件")
             : tr("打开NPC/物体数据文件"),
-        initialDirectory,
+        documentDirectory(),
         filter,
         nullptr,
         QFileDialog::DontResolveSymlinks);
@@ -1773,44 +1764,13 @@ void NpcDataEditorWindow::onSave()
         return;
     }
 
-    if (ui->entityTabWidget->currentIndex() == 0 && isNpcFile)
-    {
-        collectNpcProperties();
-        if (!normalizeNpcResourceReferencesForSave())
-            return;
-        if (!saveNpcToFilePreserving(currentNpcFilePath))
-        {
-            return;
-        }
-        hasNpcUnsavedChanges = false;
-        updateOverallDirtyStateAndNotify();
-        ProjectManager::instance().markDirty();
-    }
-    else if (ui->entityTabWidget->currentIndex() == 1 && isObjectFile)
-    {
-        collectObjectProperties();
-        if (!normalizeObjectResourceReferencesForSave())
-            return;
-        if (!saveObjectToFilePreserving(currentObjectFilePath))
-        {
-            return;
-        }
-        hasObjectUnsavedChanges = false;
-        updateOverallDirtyStateAndNotify();
-        ProjectManager::instance().markDirty();
-    }
-    else if (ui->entityTabWidget->currentIndex() == 2 && isNpcResourceFile)
-    {
-        if (!validateAndNormalizeNpcResourceDocument())
-            return;
-        if (!saveNpcResourceToFile(currentNpcResourceFilePath))
-        {
-            return;
-        }
-        hasNpcResourceUnsavedChanges = false;
-        updateOverallDirtyStateAndNotify();
-        ProjectManager::instance().markDirty();
-    }
+    const int tab = ui->entityTabWidget->currentIndex();
+    if (tab == 0 && isNpcFile)
+        saveContentDocument(currentNpcFilePath);
+    else if (tab == 1 && isObjectFile)
+        saveContentDocument(currentObjectFilePath);
+    else if (tab == 2 && isNpcResourceFile)
+        saveContentDocument(currentNpcResourceFilePath);
     else
     {
         onSaveAs();
@@ -1838,9 +1798,7 @@ void NpcDataEditorWindow::onSaveAs()
         documentKind == 2
             ? tr("保存 NPC 资源文件")
             : tr("保存NPC/物体数据文件"),
-        documentKind == 2 && !assetsBasePath.isEmpty()
-            ? QDir(assetsBasePath).filePath("ini/npcres")
-            : QString(),
+        documentDirectory(),
         filter);
 
     if (fileName.isEmpty())
@@ -1902,7 +1860,9 @@ bool NpcDataEditorWindow::saveNpcFileAs(const QString& fileName)
          pathsReferToSameTarget(fileName, currentObjectFilePath)) ||
         (isNpcResourceFile &&
          pathsReferToSameTarget(fileName, currentNpcResourceFilePath)) ||
-        !canAdoptDocumentPath(currentNpcFilePath, fileName))
+        !canAdoptDocumentPath(currentNpcFilePath, fileName) ||
+        !EditorSaveConfirmation::checkTarget(this, assetsBasePath, fileName) ||
+        !EditorSaveConfirmation::checkDependency(this, assetsBasePath, npcFileState.forSave(fileName).sourcePath(), fileName))
     {
         return false;
     }
@@ -1928,7 +1888,9 @@ bool NpcDataEditorWindow::saveObjectFileAs(const QString& fileName)
         (isNpcFile && pathsReferToSameTarget(fileName, currentNpcFilePath)) ||
         (isNpcResourceFile &&
          pathsReferToSameTarget(fileName, currentNpcResourceFilePath)) ||
-        !canAdoptDocumentPath(currentObjectFilePath, fileName))
+        !canAdoptDocumentPath(currentObjectFilePath, fileName) ||
+        !EditorSaveConfirmation::checkTarget(this, assetsBasePath, fileName) ||
+        !EditorSaveConfirmation::checkDependency(this, assetsBasePath, objectFileState.forSave(fileName).sourcePath(), fileName))
     {
         return false;
     }
@@ -1955,7 +1917,9 @@ bool NpcDataEditorWindow::saveNpcResourceFileAs(const QString& fileName)
          pathsReferToSameTarget(fileName, currentNpcFilePath)) ||
         (isObjectFile &&
          pathsReferToSameTarget(fileName, currentObjectFilePath)) ||
-        !canAdoptDocumentPath(currentNpcResourceFilePath, fileName))
+        !canAdoptDocumentPath(currentNpcResourceFilePath, fileName) ||
+        !EditorSaveConfirmation::checkTarget(this, assetsBasePath, fileName) ||
+        !EditorSaveConfirmation::checkDependency(this, assetsBasePath, npcResourceFileState.forSave(fileName).sourcePath(), fileName))
     {
         return false;
     }
@@ -4243,7 +4207,18 @@ void NpcDataEditorWindow::updatePropertyTabVisibility()
     const bool isNpc = documentKind == 0;
     const bool isObject = documentKind == 1;
     const bool isNpcResource = documentKind == 2;
-    const bool hasDocument = isNpc ? isNpcFile : isObject ? isObjectFile : isNpcResourceFile;
+    const bool hasDocument = hasCurrentDocument();
+    ui->actionSave->setEnabled(hasDocument);
+    ui->actionSaveAs->setEnabled(hasDocument);
+    if (startPage)
+    {
+        ui->propertyTabWidget->setVisible(hasDocument);
+        startPage->setVisible(!hasDocument);
+        openDocumentButton->setText(isNpcResource ? tr("打开 NPC 动作资源…") : tr("打开 NPC 或物体列表…"));
+        ui->npcToolBar->setVisible(!isEmptyEditor());
+        newListButton->setText(isNpc ? tr("新建 NPC 列表…") :
+            isObject ? tr("新建物体列表…") : tr("新建 NPC 动作资源…"));
+    }
     ui->actionAddEntry->setEnabled(hasDocument);
     ui->actionRemoveEntry->setEnabled(hasDocument && (isNpc ? ui->npcListWidget->currentRow() >= 0
         : isObject ? ui->objectListWidget->currentRow() >= 0 : npcResourceSectionList->currentRow() >= 0));
@@ -4255,8 +4230,8 @@ void NpcDataEditorWindow::updatePropertyTabVisibility()
     ui->propertyTabWidget->setTabVisible(4, isObject);
     ui->propertyTabWidget->setTabVisible(5, isNpcResource);
 
-    ui->actionMoveUp->setEnabled(!isNpcResource);
-    ui->actionMoveDown->setEnabled(!isNpcResource);
+    ui->actionMoveUp->setEnabled(!isNpcResource && ui->actionRemoveEntry->isEnabled());
+    ui->actionMoveDown->setEnabled(!isNpcResource && ui->actionRemoveEntry->isEnabled());
     ui->actionDuplicateEntry->setEnabled(ui->actionRemoveEntry->isEnabled());
 
     if (isNpc)

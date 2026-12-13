@@ -110,7 +110,9 @@ public:
     bool saveMenuDefinitionAs(const QString& filePath);
     bool selectPage(const QString& page);
     bool saveCurrentPage();
+    bool hasPendingChanges() const { return hasUnsavedChanges; }
     QString currentPage() const { return selectedPage; }
+    bool canEditPage() const;
     QString pageSourcePath() const { return currentFilePath; }
     QString pageTargetPath() const;
     QString readOnlyReason() const { return pageRestriction; }
@@ -291,7 +293,6 @@ private:
     void adjustOptionPreview(const MenuComponentDefinition& definition, PreviewComponent& component);
     ComponentIniProperties allowedProperties(const QString& owner,
         const ComponentIniProperties& original, const ComponentIniProperties& proposed) const;
-    bool canEditPage() const;
     bool effectiveQingyuTheme() const;
     QByteArray pageContextFingerprint() const;
     bool canEditGeometry(const QString& owner, bool resizing) const;

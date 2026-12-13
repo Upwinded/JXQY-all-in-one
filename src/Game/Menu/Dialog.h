@@ -21,6 +21,7 @@ public:
 	void setHead2(const std::string & fileName);
 	
 	std::string getHeadName(int index);
+	Rect portraitBounds() const;
 
 private:
 

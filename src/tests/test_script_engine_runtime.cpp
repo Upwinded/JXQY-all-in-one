@@ -1,4 +1,5 @@
 #include "SceneFixtureMembers.h"
+#include "TestResourceFixture.h"
 #include "../Game/Script/Script.h"
 #include "../Game/Script/ScriptNpcAction.h"
 #include "../Game/Config/Config.h"
@@ -10,6 +11,10 @@
 #include "../Game/Data/NPCManager.h"
 #include "../Game/Data/NPCAction/NPCActionManager.h"
 #include "../Game/GameManager/GameManager.h"
+#include "../Game/Menu/BottomMenu.h"
+#include "../Game/Menu/Dialog.h"
+#include "../Game/Menu/EquipMenu.h"
+#include "../Game/Menu/GoodsMenu.h"
 #include "../Game/GameManager/GameController.h"
 #include "../Game/GameManager/ScriptRuntimeState.h"
 #include "../Element/Element.h"
@@ -1863,10 +1868,9 @@ bool runQueuedTrapPlayerDeathTests()
 		}
 	} restoreRoot{ File::getActiveResourceRoot(), root };
 	File::setActiveResourceRoot(root.u8string());
-	const auto writeScript = [](const std::string& name, const std::string& source)
+	const auto writeScript = [&root](const std::string& name, const std::string& source)
 	{
-		return File::writeFileChecked("script/map/trap-death/" + name,
-			source.data(), static_cast<int>(source.size()));
+		return writeTestResourceFixture(root, "script/map/trap-death/" + name, source);
 	};
 	if (!check(writeScript("first.lua", "assign('FirstTrapStarted',1); test_queue_player_death();")
 		&& writeScript("death.lua", "assign('PlayerDeathHandled',1);")
@@ -1921,10 +1925,9 @@ bool runScriptPositionTrapTests()
 		}
 	} restoreRoot{ File::getActiveResourceRoot(), root };
 	File::setActiveResourceRoot(root.u8string());
-	const auto writeScript = [](const std::string& name, const std::string& source)
+	const auto writeScript = [&root](const std::string& name, const std::string& source)
 	{
-		return File::writeFileChecked("script/map/script-position-trap/" + name,
-			source.data(), static_cast<int>(source.size()));
+		return writeTestResourceFixture(root, "script/map/script-position-trap/" + name, source);
 	};
 	if (!check(writeScript("first.lua",
 		"assign('FirstTrapCount',getvar('FirstTrapCount')+1); assign('ParentSeenByTrap',getvar('ParentFinished'));")
@@ -2262,8 +2265,8 @@ bool runStoryTimerTests()
 	} restoreRoot{ File::getActiveResourceRoot(), root };
 	File::setActiveResourceRoot(root.u8string());
 	const std::string callback = "assign('TimerCallbacks',getvar('TimerCallbacks')+1);";
-	if (!check(File::writeFileChecked("script/common/timer-expired.lua", callback.data(),
-		static_cast<int>(callback.size())), "story timer writes an isolated timeout callback")) return false;
+	if (!check(writeTestResourceFixture(root, "script/common/timer-expired.lua", callback),
+		"story timer writes an isolated timeout callback")) return false;
 	bool ok = true;
 	for (const int originalType : { GAME_JXQY2, GAME_YYCS, GAME_XJXQY })
 	{
@@ -2307,9 +2310,52 @@ bool runStoryTimerTests()
 	return ok;
 }
 
+bool runNpcPropertyAliasTests()
+{
+	GameManager game;
+	game.varList.clearExcept({});
+	auto npc = std::make_shared<NPC>();
+	npc->npcName = "AliasTarget";
+	SceneFixtureMembers::add(*game.npcManager, npc);
+	npc->direction = 2;
+	auto result = ScriptEngineRuntimeTestAccess::execute(game.script,
+		"getnpcstate('AliasTarget','Direction','DirBefore');"
+		"addnpcproperty('AliasTarget','Direction',1);"
+		"getnpcstate('AliasTarget','Dir','DirAfter');");
+	bool ok = check(result == LUA_OK && game.varList.getInteger("DirBefore") == 2
+		&& game.varList.getInteger("DirAfter") == 3 && npc->direction == 3,
+		"Direction and Dir refer to the same field for Lua reads and updates");
+
+	auto checkAlias = [&](const char* name, const char* alias)
+	{
+		game.scriptAPI.getNpcState("AliasTarget", name, "Before");
+		const int before = game.varList.getInteger("Before");
+		const int change = before == 0 ? 1 : -1;
+		game.scriptAPI.addNpcProperty("AliasTarget", alias, change);
+		game.scriptAPI.getNpcState("AliasTarget", name, "Canonical");
+		game.scriptAPI.getNpcState("AliasTarget", alias, "Alias");
+		return check(game.varList.getInteger("Canonical") == before + change &&
+			game.varList.getInteger("Alias") == before + change, alias);
+	};
+	ok = checkAlias("VisibleVariableValue", "VisibleVariableThreshold") && ok;
+	ok = checkAlias("IsSignalShow", "IsSignalTipShown") && ok;
+	ok = checkAlias("IsSignalShow", "HasSignalTip") && ok;
+	ok = checkAlias("IsLocalAIDisabled", "LocalAIDisabled") && ok;
+	ok = checkAlias("IsLocalAIDisabled", "NpcInstanceAIDisabled") && ok;
+	ok = checkAlias("CurrentFixedPosIndex", "CurrPos") && ok;
+	ok = checkAlias("Idle", " AttackInterval ") && ok;
+	const int initialLifeMax = npc->lifeMax;
+	game.scriptAPI.addNpcProperty("AliasTarget", "EffectiveLifeMax", 5);
+	npc->idle = (std::numeric_limits<int>::max)();
+	game.scriptAPI.addNpcProperty("AliasTarget", "Idle", 1);
+	return check(npc->lifeMax == initialLifeMax && npc->idle == (std::numeric_limits<int>::max)(),
+		"read-only effective attributes and overflowing increments do not change the base field") && ok;
+}
+
 bool runScriptEngineRuntimeTests()
 {
 	bool ok = true;
+	ok = runNpcPropertyAliasTests() && ok;
 	ok = check(
 		resolveMoveScreenArgumentMode(2) ==
 			MoveScreenArgumentMode::Distance,

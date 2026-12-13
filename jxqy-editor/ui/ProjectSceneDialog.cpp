@@ -1,12 +1,12 @@
 #include "ProjectSceneDialog.h"
 
 #include "FilePickerHelper.h"
+#include "../core/MapSceneLists.h"
 
 #include <QAbstractItemView>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QEvent>
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -244,41 +244,13 @@ ProjectSceneDialog::ProjectSceneDialog(
     mainLayout->addWidget(m_buttonBox);
 
     connect(m_mapBrowseButton, &QPushButton::clicked, this,
-        [this]()
-        {
-            browseResource(
-                m_mapEdit,
-                {QStringLiteral("map")},
-                tr("选择地图文件"),
-                tr("地图文件 (*.map);;所有文件 (*)"));
-        });
+        [this]() { browseResource(m_mapEdit, "map", {"*.map", "*.tmx"}); });
     connect(m_npcBrowseButton, &QPushButton::clicked, this,
-        [this]()
-        {
-            browseResource(
-                m_npcEdit,
-                {QStringLiteral("ini/save")},
-                tr("选择 NPC 列表"),
-                tr("NPC 列表 (*.npc);;所有文件 (*)"));
-        });
+        [this]() { browseResource(m_npcEdit, "ini/save", {"*.npc"}); });
     connect(m_objectBrowseButton, &QPushButton::clicked, this,
-        [this]()
-        {
-            browseResource(
-                m_objectEdit,
-                {QStringLiteral("ini/save")},
-                tr("选择 OBJ 列表"),
-                tr("OBJ 列表 (*.obj);;所有文件 (*)"));
-        });
+        [this]() { browseResource(m_objectEdit, "ini/save", {"*.obj"}); });
     connect(m_entryScriptBrowseButton, &QPushButton::clicked, this,
-        [this]()
-        {
-            browseResource(
-                m_entryScriptEdit,
-                {QStringLiteral("script")},
-                tr("选择入口脚本"),
-                tr("脚本文件 (*.lua *.txt);;所有文件 (*)"));
-        });
+        [this]() { browseResource(m_entryScriptEdit, "script", {"*.lua", "*.txt"}); });
     connect(m_addVariableButton, &QPushButton::clicked,
         this, &ProjectSceneDialog::addVariable);
     connect(m_removeVariableButton, &QPushButton::clicked,
@@ -333,7 +305,7 @@ void ProjectSceneDialog::accept()
     if (m_reservedSceneIds.contains(candidate.id))
     {
         showValidationError(
-            tr("场景 ID“%1”已存在，请输入项目内唯一的 ID。")
+            tr("场景 ID“%1”已存在，请输入当前游戏内唯一的 ID。")
                 .arg(candidate.id),
             m_idEdit);
         return;
@@ -412,58 +384,24 @@ void ProjectSceneDialog::removeSelectedVariables()
 }
 
 void ProjectSceneDialog::browseResource(
-    QLineEdit* targetEdit,
-    const QStringList& preferredDirectories,
-    const QString& title,
-    const QString& filter)
+    QLineEdit* targetEdit, const QString& folder, const QStringList& filters)
 {
-    if (m_activeContentRoot.isEmpty() ||
-        !QFileInfo(m_activeContentRoot).isDir())
+    if (m_activeContentRoot.isEmpty() || !QFileInfo(m_activeContentRoot).isDir())
     {
-        QMessageBox::warning(
-            this,
-            tr("活动内容根不可用"),
-            tr("当前项目没有可读取的活动内容根，无法选择资源文件。"));
+        QMessageBox::warning(this, tr("无法选择资源"), tr("游戏目录不可用，请重新选择游戏。"));
         return;
     }
 
-    QString startDirectory = m_activeContentRoot;
-    for (const QString& relativeDirectory : preferredDirectories)
+    QString relative;
+    const auto source = FilePickerHelper::chooseResourceFile(
+        this, m_activeContentRoot, {folder}, filters, {}, &relative);
+    if (source.isEmpty()) return;
+    if (targetEdit == m_mapEdit && !MapSceneLists::hasMapHeader(source))
     {
-        const QString candidate =
-            QDir(m_activeContentRoot).filePath(relativeDirectory);
-        if (QFileInfo(candidate).isDir())
-        {
-            startDirectory = candidate;
-            break;
-        }
-    }
-
-    const QString selectedFilePath = QFileDialog::getOpenFileName(
-        this, title, startDirectory, filter, nullptr,
-        QFileDialog::DontResolveSymlinks);
-    if (selectedFilePath.isEmpty())
-        return;
-
-    QString resourceReference;
-    if (!QFileInfo(selectedFilePath).isFile() ||
-        !FilePickerHelper::makeResourceReference(
-            m_activeContentRoot,
-            m_activeContentRoot,
-            selectedFilePath,
-            resourceReference))
-    {
-        QMessageBox::warning(
-            this,
-            tr("文件范围限制"),
-            tr("所选路径不是可读取的文件、不在当前活动内容根的逻辑路径范围内，或无法生成安全的相对资源路径。\n\n"
-               "活动内容根：%1\n文件路径：%2")
-                .arg(m_activeContentRoot, selectedFilePath));
+        QMessageBox::warning(this, tr("无法选择地图"), tr("请选择 MAP 格式的二进制地图。"));
         return;
     }
-
-    resourceReference.replace('\\', '/');
-    targetEdit->setText(resourceReference);
+    targetEdit->setText(relative);
 }
 
 bool ProjectSceneDialog::collectIntegerVariables(
@@ -583,7 +521,7 @@ QString ProjectSceneDialog::validationErrorText(
     case ProjectRuntimeConfigurationError::MissingSceneMap:
         return tr("地图路径不能为空。");
     case ProjectRuntimeConfigurationError::UnsafeResourcePath:
-        return tr("%1必须是活动内容根内的安全相对路径，并使用合法的资源文件名。")
+        return tr("%1必须相对于游戏目录，不能使用绝对路径或 ..。")
             .arg(pathFieldName(validationResult.fieldName));
     case ProjectRuntimeConfigurationError::InvalidPlayerPosition:
         return tr("玩家坐标必须由两个 32 位整数组成。");
@@ -621,7 +559,7 @@ QString ProjectSceneDialog::pathFieldName(const QString& fieldName) const
     if (fieldName == QStringLiteral("npc"))
         return tr("NPC 列表路径");
     if (fieldName == QStringLiteral("object"))
-        return tr("OBJ 列表路径");
+        return tr("物体列表路径");
     if (fieldName == QStringLiteral("entryScript"))
         return tr("入口脚本路径");
     if (fieldName == QStringLiteral("playerPosition"))
@@ -639,14 +577,14 @@ void ProjectSceneDialog::retranslateUi()
     m_nameLabel->setText(tr("名称："));
     m_mapLabel->setText(tr("地图："));
     m_npcLabel->setText(tr("NPC 列表（可选）："));
-    m_objectLabel->setText(tr("OBJ 列表（可选）："));
+    m_objectLabel->setText(tr("物体列表（可选）："));
     m_entryScriptLabel->setText(tr("入口脚本（可选）："));
     m_playerPositionLabel->setText(tr("玩家坐标："));
     m_playerXLabel->setText(tr("X"));
     m_playerYLabel->setText(tr("Y"));
 
-    m_idEdit->setPlaceholderText(tr("项目内唯一，区分大小写"));
-    m_nameEdit->setPlaceholderText(tr("面向作者显示的场景名称"));
+    m_idEdit->setPlaceholderText(tr("当前游戏内唯一，区分大小写"));
+    m_nameEdit->setPlaceholderText(tr("场景名称"));
     m_mapEdit->setPlaceholderText(tr("例如 map/中都.map"));
     m_npcEdit->setPlaceholderText(tr("例如 ini/save/中都.npc"));
     m_objectEdit->setPlaceholderText(tr("例如 ini/save/中都.obj"));
@@ -661,8 +599,8 @@ void ProjectSceneDialog::retranslateUi()
     };
     for (QPushButton* button : browseButtons)
     {
-        button->setText(tr("浏览..."));
-        button->setToolTip(tr("从当前活动内容根内选择文件"));
+        button->setText(tr("选择…"));
+        button->setToolTip(tr("从当前游戏和依赖资源中选择文件"));
     }
 
     m_variablesGroup->setTitle(tr("整数变量"));

@@ -208,6 +208,16 @@ PicFormat PicDecoder::detectFormat(const uint8_t* data, int size)
 
 bool PicDecoder::decodeMPC(const uint8_t* data, int size, PicDecodedFile& result)
 {
+	return decodeMpcFrames(data, size, PicFormat::Mpc, result);
+}
+
+bool PicDecoder::decodeSHD(const uint8_t* data, int size, PicDecodedFile& result)
+{
+	return decodeMpcFrames(data, size, PicFormat::Shd, result);
+}
+
+bool PicDecoder::decodeMpcFrames(const uint8_t* data, int size, PicFormat format, PicDecodedFile& result)
+{
 	result = PicDecodedFile();
 	if (data == nullptr || size < MPC_FILE_HEAD_SIZE)
 	{
@@ -221,16 +231,19 @@ bool PicDecoder::decodeMPC(const uint8_t* data, int size, PicDecodedFile& result
 	{
 		return false;
 	}
-	if (fileHead.paletteLen < 0 || fileHead.paletteLen > 256)
+	// SHD stores no palette, even if its legacy header has a nonzero palette length.
+	const int paletteLength = format == PicFormat::Mpc ? fileHead.paletteLen : 0;
+	if (paletteLength < 0 || paletteLength > 256)
 	{
 		return false;
 	}
 
-	int paletteBytes = fileHead.paletteLen * COLOR_ARGB_SIZE;
+	int paletteBytes = paletteLength * COLOR_ARGB_SIZE;
 	int offsetTableBytes = fileHead.picCount * 4;
 	int fileHeadSize = MPC_FILE_HEAD_SIZE;
 	bool absoluteOffsets = false;
-	auto selectLayout = [&](int candidateHeadSize) {
+	auto selectLayout = [&](int candidateHeadSize)
+	{
 		int tableOffset = candidateHeadSize + paletteBytes;
 		if (tableOffset < 0 ||
 			tableOffset > size ||
@@ -262,50 +275,24 @@ bool PicDecoder::decodeMPC(const uint8_t* data, int size, PicDecodedFile& result
 	}
 
 	const uint8_t* readPtr = data + fileHeadSize;
-
-	std::vector<PicColorARGB> palette;
-	if (fileHead.paletteLen > 0 && fileHead.paletteLen <= 256)
+	std::vector<PicColorARGB> palette(paletteLength);
+	for (int i = 0; i < paletteLength; ++i)
 	{
-		palette.resize(fileHead.paletteLen);
-		if (readPtr + paletteBytes > data + size)
-		{
-			return false;
-		}
-		for (int i = 0; i < fileHead.paletteLen; i++)
-		{
-			readColorARGB(readPtr + i * COLOR_ARGB_SIZE, palette[i]);
-		}
-		readPtr += paletteBytes;
+		readColorARGB(readPtr + i * COLOR_ARGB_SIZE, palette[i]);
 	}
+	readPtr += paletteBytes;
 
-	if (readPtr + fileHead.picCount * 4 > data + size)
-	{
-		return false;
-	}
-
-	std::vector<int32_t> frameOffsets(fileHead.picCount);
-	for (int i = 0; i < fileHead.picCount; i++)
-	{
-		frameOffsets[i] = readInt32(readPtr + i * 4);
-		if (frameOffsets[i] < 0)
-		{
-			return false;
-		}
-	}
-	readPtr += fileHead.picCount * 4;
-	const uint8_t* frameDataStart = readPtr;
-
+	const auto frameDataOffset = static_cast<size_t>(readPtr - data) + offsetTableBytes;
 	std::vector<PicMPCPicHead> frameHeads(fileHead.picCount);
 	std::vector<size_t> framePositions(fileHead.picCount);
 	std::vector<int> frameDataLens(fileHead.picCount);
 	uint64_t totalPixelCount = 0;
-	for (int i = 0; i < fileHead.picCount; i++)
+	for (int i = 0; i < fileHead.picCount; ++i)
 	{
-		framePositions[i] = absoluteOffsets
-			? static_cast<size_t>(frameOffsets[i])
-			: static_cast<size_t>(frameDataStart - data) +
-				static_cast<size_t>(frameOffsets[i]);
-		if (framePositions[i] < static_cast<size_t>(frameDataStart - data) ||
+		const int32_t offset = readInt32(readPtr + i * 4);
+		if (offset < 0) return false;
+		framePositions[i] = static_cast<size_t>(offset) + (absoluteOffsets ? 0 : frameDataOffset);
+		if (framePositions[i] < frameDataOffset ||
 			framePositions[i] > static_cast<size_t>(size) ||
 			static_cast<size_t>(size) - framePositions[i] < MPC_PIC_HEAD_SIZE)
 		{
@@ -340,7 +327,7 @@ bool PicDecoder::decodeMPC(const uint8_t* data, int size, PicDecodedFile& result
 		}
 	}
 
-	result.format = PicFormat::Mpc;
+	result.format = format;
 	result.picCount = fileHead.picCount;
 	result.directions = fileHead.directions > 0 ? fileHead.directions : 1;
 	result.interval = fileHead.interval;
@@ -367,152 +354,16 @@ bool PicDecoder::decodeMPC(const uint8_t* data, int size, PicDecodedFile& result
 			return false;
 		}
 		const uint8_t* framePtr = data + framePositions[i];
-		if (!decodeMPCFrameToPixels(framePtr + MPC_PIC_HEAD_SIZE, frameDataLens[i],
-			picHead.width, picHead.height, palette.data(), fileHead.paletteLen,
-			result.frames[i].pixelData.data()))
+		if (format == PicFormat::Shd)
+		{
+			decodeSHDFrameToPixels(framePtr + MPC_PIC_HEAD_SIZE, frameDataLens[i],
+				picHead.width, picHead.height, result.frames[i].pixelData.data());
+		}
+		else if (!decodeMPCFrameToPixels(framePtr + MPC_PIC_HEAD_SIZE, frameDataLens[i],
+			picHead.width, picHead.height, palette.data(), paletteLength, result.frames[i].pixelData.data()))
 		{
 			return false;
 		}
-	}
-
-	return true;
-}
-
-bool PicDecoder::decodeSHD(const uint8_t* data, int size, PicDecodedFile& result)
-{
-	result = PicDecodedFile();
-	if (data == nullptr || size < MPC_FILE_HEAD_SIZE)
-	{
-		return false;
-	}
-
-	PicMPCFileHead fileHead;
-	readMPCFileHead(data, fileHead);
-
-	if (fileHead.picCount <= 0 || fileHead.picCount > 10000)
-	{
-		return false;
-	}
-
-	int offsetTableBytes = fileHead.picCount * 4;
-	int fileHeadSize = MPC_FILE_HEAD_SIZE;
-	bool absoluteOffsets = false;
-	auto selectLayout = [&](int candidateHeadSize) {
-		if (candidateHeadSize > size ||
-			offsetTableBytes > size - candidateHeadSize)
-		{
-			return false;
-		}
-
-		int dataStart = candidateHeadSize + offsetTableBytes;
-		int32_t firstOffset = readInt32(data + candidateHeadSize);
-		if (firstOffset == 0)
-		{
-			fileHeadSize = candidateHeadSize;
-			absoluteOffsets = false;
-			return true;
-		}
-		if (firstOffset == dataStart)
-		{
-			fileHeadSize = candidateHeadSize;
-			absoluteOffsets = true;
-			return true;
-		}
-		return false;
-	};
-	if (!selectLayout(MPC_FILE_HEAD_SIZE) &&
-		!selectLayout(LEGACY_MPC_FILE_HEAD_SIZE))
-	{
-		return false;
-	}
-
-	const uint8_t* readPtr = data + fileHeadSize;
-	std::vector<int32_t> frameOffsets(fileHead.picCount);
-	for (int i = 0; i < fileHead.picCount; i++)
-	{
-		frameOffsets[i] = readInt32(readPtr + i * 4);
-		if (frameOffsets[i] < 0)
-		{
-			return false;
-		}
-	}
-	readPtr += fileHead.picCount * 4;
-	const uint8_t* frameDataStart = readPtr;
-
-	std::vector<PicMPCPicHead> frameHeads(fileHead.picCount);
-	std::vector<size_t> framePositions(fileHead.picCount);
-	std::vector<int> frameDataLens(fileHead.picCount);
-	uint64_t totalPixelCount = 0;
-	for (int i = 0; i < fileHead.picCount; i++)
-	{
-		framePositions[i] = absoluteOffsets
-			? static_cast<size_t>(frameOffsets[i])
-			: static_cast<size_t>(frameDataStart - data) +
-				static_cast<size_t>(frameOffsets[i]);
-		if (framePositions[i] < static_cast<size_t>(frameDataStart - data) ||
-			framePositions[i] > static_cast<size_t>(size) ||
-			static_cast<size_t>(size) - framePositions[i] < MPC_PIC_HEAD_SIZE)
-		{
-			return false;
-		}
-	}
-	std::vector<size_t> sortedFramePositions = framePositions;
-	std::sort(sortedFramePositions.begin(), sortedFramePositions.end());
-	sortedFramePositions.erase(
-		std::unique(sortedFramePositions.begin(), sortedFramePositions.end()),
-		sortedFramePositions.end());
-	for (int i = 0; i < fileHead.picCount; i++)
-	{
-		const uint8_t* framePtr = data + framePositions[i];
-		readMPCPicHead(framePtr, frameHeads[i]);
-		size_t frameEnd = static_cast<size_t>(size);
-		auto nextFrame = std::upper_bound(sortedFramePositions.begin(),
-			sortedFramePositions.end(), framePositions[i]);
-		if (nextFrame != sortedFramePositions.end())
-		{
-			frameEnd = *nextFrame;
-		}
-		if (!getMpcFramePayloadLength(frameHeads[i].dataLen,
-			frameEnd - framePositions[i], frameDataLens[i]))
-		{
-			return false;
-		}
-		if (frameDataLens[i] > 0 &&
-			!addDecodedPixelCount(totalPixelCount, frameHeads[i].width, frameHeads[i].height))
-		{
-			return false;
-		}
-	}
-
-	result.format = PicFormat::Shd;
-	result.picCount = fileHead.picCount;
-	result.directions = fileHead.directions > 0 ? fileHead.directions : 1;
-	result.interval = fileHead.interval;
-	result.yMove = fileHead.yMove;
-	result.frames.resize(fileHead.picCount);
-	for (int i = 0; i < fileHead.picCount; i++)
-	{
-		if (frameDataLens[i] <= 0)
-		{
-			continue;
-		}
-		const PicMPCPicHead& picHead = frameHeads[i];
-		result.frames[i].width = picHead.width;
-		result.frames[i].height = picHead.height;
-		result.frames[i].xOffset = picHead.width / 2;
-		result.frames[i].yOffset = picHead.height - fileHead.yMove;
-		size_t pixelBytes = static_cast<size_t>(picHead.width) * picHead.height * 4;
-		try
-		{
-			result.frames[i].pixelData.resize(pixelBytes);
-		}
-		catch (const std::bad_alloc&)
-		{
-			return false;
-		}
-		const uint8_t* framePtr = data + framePositions[i];
-		decodeSHDFrameToPixels(framePtr + MPC_PIC_HEAD_SIZE, frameDataLens[i],
-			picHead.width, picHead.height, result.frames[i].pixelData.data());
 	}
 
 	return true;

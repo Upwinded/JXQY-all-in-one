@@ -5,6 +5,7 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QFile>
+#include <QFormLayout>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -219,6 +220,14 @@ bool testCompactPresentationAndFriendlyIdentifiers()
             Qt::DownArrow,
         "details entry expands logs and secondary controls") &&
         ok;
+    auto* form = detailsWidget->findChild<QFormLayout*>();
+    auto* sceneCaption = form ? qobject_cast<QLabel*>(form->labelForField(sceneComboBox)) : nullptr;
+    auto* programCaption = form ? form->itemAt(1, QFormLayout::LabelRole) : nullptr;
+    auto* programLabel = programCaption ? qobject_cast<QLabel*>(programCaption->widget()) : nullptr;
+    ok = check(sceneCaption && !sceneCaption->text().isEmpty() && programLabel && !programLabel->text().isEmpty() &&
+        outputTabs->count() == 3 && outputTabs->widget(2)->isAncestorOf(sessionLabel) &&
+        !outputTabs->tabText(2).isEmpty(),
+        "scene and executable have captions while paths stay on a separate session tab") && ok;
     detailsToggleButton->click();
     ok = check(
         !detailsToggleButton->isChecked() &&
@@ -322,6 +331,21 @@ bool testCompactPresentationAndFriendlyIdentifiers()
         panel.selectedSceneId() == secondDuplicate.id,
         "duplicate scene labels use friendly ordinals and retain exact IDs only as data and tooltips") &&
         ok;
+
+    sceneComboBox->setCurrentIndex(0);
+    panel.setProjectRuntimeConfiguration(configuration, true);
+    ok = check(panel.selectedSceneId() == firstDuplicate.id && !panel.selectedSceneIsDefault() &&
+        panel.selectedSceneName() == sceneComboBox->itemText(0),
+        "refreshing the same game keeps the manually selected scene") && ok;
+    panel.setProjectRuntimeConfiguration(configuration, true, "other-game");
+    ok = check(panel.selectedSceneId() == secondDuplicate.id && panel.selectedSceneIsDefault(),
+        "switching games resets the scene even when the same IDs exist") && ok;
+    auto changed = configuration;
+    changed.defaultSceneId = unique.id;
+    panel.setProjectRuntimeConfiguration(changed, true, "other-game");
+    ok = check(panel.selectedSceneId() == unique.id && panel.selectedSceneIsDefault(),
+        "changing the default in settings updates the selected scene") && ok;
+    panel.setProjectRuntimeConfiguration(configuration, true);
 
     const QString executablePath =
         QStringLiteral(

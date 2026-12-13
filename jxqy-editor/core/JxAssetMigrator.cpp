@@ -4095,8 +4095,8 @@ MigrationResult JxAssetMigrator::migrate(const QString& sourceDir,
             report,
             logCallback,
             QString::fromUtf8(
-                "错误: 源目录不能是资源集合根或其上级目录；"
-                "请选择一个具体资源包。"));
+                "错误: 源目录不能是资源根目录或其上级目录。"
+                "请选择一个游戏文件夹。"));
         return MigrationResult::Failed;
     }
     if (AuthoringMutationGate::wouldReplaceResourceCollection(
@@ -4107,7 +4107,7 @@ MigrationResult JxAssetMigrator::migrate(const QString& sourceDir,
             report,
             logCallback,
             QString::fromUtf8(
-                "错误: 输出目录不能覆盖资源集合根或其上级目录。"));
+                "错误: 输出目录不能覆盖资源根目录或其上级目录。"));
         return MigrationResult::Failed;
     }
     auto mutationLease =

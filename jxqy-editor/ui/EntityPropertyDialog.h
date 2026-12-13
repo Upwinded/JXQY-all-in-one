@@ -35,6 +35,7 @@ private:
     QSpinBox* mapYSpin = nullptr;
     QSpinBox* directionSpin = nullptr;
     QComboBox* kindCombo = nullptr;
+    QLabel* npcKindLabel = nullptr;
     QLineEdit* scriptFileEdit = nullptr;
     QSpinBox* actionSpin = nullptr;
     QComboBox* relationCombo = nullptr;

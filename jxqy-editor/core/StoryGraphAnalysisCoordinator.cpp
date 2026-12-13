@@ -90,7 +90,7 @@ void markLayoutsUnavailable(
                 kUnavailableProjectLayoutCode),
             QCoreApplication::translate(
                 "StoryGraphAnalysisCoordinator",
-                "没有可用于布局的项目图。"));
+                "没有可显示的剧情图。"));
     bundle->controlFlowLayout = unavailable;
     bundle->semanticLayout = unavailable;
 }
@@ -114,7 +114,7 @@ void markLayoutFromPartialProject(
     warning.message =
         QCoreApplication::translate(
             "StoryGraphAnalysisCoordinator",
-            "项目分析仅部分完成；布局只包含当前可用的图。");
+            "剧情分析尚未全部完成，仅显示已生成的部分。");
     layout->warnings.append(std::move(warning));
 }
 

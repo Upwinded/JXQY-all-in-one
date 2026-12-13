@@ -296,6 +296,7 @@ if exist "$(VCToolsRedistDir)$(SdlRuntimeArchDir)\Microsoft.VC145.CRT\vcruntime1
     <ClCompile Include="..\..\src\Game\Data\NPCAction\NPCActionBounce.cpp" />
     <ClCompile Include="..\..\src\Game\Data\NPCAction\NPCActionStand.cpp" />
     <ClCompile Include="..\..\src\Game\Data\NPCAction\NPCActionWalk.cpp" />
+    <ClCompile Include="..\..\src\Game\Data\NPCAction\NPCActionMove.cpp" />
     <ClCompile Include="..\..\src\Game\Data\NPCAction\NPCActionRun.cpp" />
     <ClCompile Include="..\..\src\Game\Data\NPCAction\NPCActionJump.cpp" />
     <ClCompile Include="..\..\src\Game\Data\NPCAction\NPCActionAttack.cpp" />
@@ -376,6 +377,7 @@ if exist "$(VCToolsRedistDir)$(SdlRuntimeArchDir)\Microsoft.VC145.CRT\vcruntime1
     <ClCompile Include="..\..\src\Game\Scene\VideoPage.cpp" />
     <ClCompile Include="..\..\src\Game\Script\Script.cpp" />
     <ClCompile Include="..\..\src\Game\Script\ScriptAPI.cpp" />
+    <ClCompile Include="..\..\src\Game\Script\ScriptAPILoad.cpp" />
     <ClCompile Include="..\..\src\Image\IMP.cpp" />
     <ClCompile Include="..\..\src\Image\PicDecoder.cpp" />
     <ClCompile Include="..\..\src\libconvert\libconvert.cpp" />
@@ -391,6 +393,7 @@ if exist "$(VCToolsRedistDir)$(SdlRuntimeArchDir)\Microsoft.VC145.CRT\vcruntime1
     <ClCompile Include="..\..\src\Resource\ResourcePackList.cpp" />
     <ClCompile Include="..\..\src\Resource\ResourceSelectScene.cpp" />
     <ClCompile Include="..\..\src\Resource\ResourceSelectSceneSaveTransfer.cpp" />
+    <ClCompile Include="..\..\src\Resource\ResourceSelectSceneDialog.cpp" />
     <ClCompile Include="..\..\src\Update\HttpsDownload.cpp" />
     <ClCompile Include="..\..\src\Update\OnlineUpdateCatalog.cpp" />
     <ClCompile Include="..\..\src\Update\ResourcePackageArchive.cpp" />
@@ -517,6 +520,7 @@ if exist "$(VCToolsRedistDir)$(SdlRuntimeArchDir)\Microsoft.VC145.CRT\vcruntime1
     <ClInclude Include="..\..\src\Game\Data\NPCAction\NPCActionBase.h" />
     <ClInclude Include="..\..\src\Game\Data\NPCAction\NPCActionStand.h" />
     <ClInclude Include="..\..\src\Game\Data\NPCAction\NPCActionWalk.h" />
+    <ClInclude Include="..\..\src\Game\Data\NPCAction\NPCActionMove.h" />
     <ClInclude Include="..\..\src\Game\Data\NPCAction\NPCActionRun.h" />
     <ClInclude Include="..\..\src\Game\Data\NPCAction\NPCActionJump.h" />
     <ClInclude Include="..\..\src\Game\Data\NPCAction\NPCActionAttack.h" />
@@ -598,6 +602,7 @@ if exist "$(VCToolsRedistDir)$(SdlRuntimeArchDir)\Microsoft.VC145.CRT\vcruntime1
     <ClInclude Include="..\..\src\Game\Scene\VideoPage.h" />
     <ClInclude Include="..\..\src\Game\Script\Script.h" />
     <ClInclude Include="..\..\src\Game\Script\ScriptAPI.h" />
+    <ClInclude Include="..\..\src\Game\Script\ScriptRuntimeSupport.h" />
     <ClInclude Include="..\..\src\Image\IMP.h" />
     <ClInclude Include="..\..\src\Image\PicDecoder.h" />
     <ClInclude Include="..\..\src\libconvert\libconvert.h" />
@@ -608,6 +613,7 @@ if exist "$(VCToolsRedistDir)$(SdlRuntimeArchDir)\Microsoft.VC145.CRT\vcruntime1
     <ClInclude Include="..\..\src\Resource\ResourcePackCard.h" />
     <ClInclude Include="..\..\src\Resource\ResourcePackList.h" />
     <ClInclude Include="..\..\src\Resource\ResourceSelectScene.h" />
+    <ClInclude Include="..\..\src\Resource\ResourceDisplayText.h" />
     <ClInclude Include="..\..\src\Update\HttpsDownload.h" />
     <ClInclude Include="..\..\src\Update\OnlineUpdateCatalog.h" />
     <ClInclude Include="..\..\src\Update\ResourcePackageArchive.h" />

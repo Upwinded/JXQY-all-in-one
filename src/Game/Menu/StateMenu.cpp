@@ -1,5 +1,6 @@
 #include "StateMenu.h"
 #include "../GameManager/GameManager.h"
+#include "EquipMenu.h"
 #include "../../libconvert/libconvert.h"
 #include "../../Engine/Engine.h"
 #include "../Data/Global.h"

@@ -51,24 +51,20 @@ public:
 	// Clamp the current camera position to map bounds, centering axes smaller than the screen.
 	void clampToMapBounds();
 	void reclampForViewportChange();
-	static float clampHorizontalWorldPosition(float worldPosition, int mapColumnCount, int mapRowCount,
-		int viewportWidth, int leftEmptyColumns = 0, int rightEmptyColumns = 0)
+	static float clampHorizontalWorldPosition(float worldPosition, int mapColumnCount, int viewportWidth)
 	{
-		const float mapPixelWidth = static_cast<float>(mapRowCount <= 1
-			? mapColumnCount - 1 : mapColumnCount) * TILE_WIDTH;
-		const float halfTileWidth = static_cast<float>(TILE_WIDTH) / 2.0f;
-		const float minimumMapX = leftEmptyColumns * TILE_WIDTH + halfTileWidth;
-		const float maximumMapX = mapPixelWidth - rightEmptyColumns * TILE_WIDTH - halfTileWidth;
-		if (maximumMapX - minimumMapX <= static_cast<float>(viewportWidth))
+		// The original camera measures the map's horizontal extent with one fewer column.
+		const float mapPixelWidth = static_cast<float>(mapColumnCount - 1) * TILE_WIDTH;
+		if (mapPixelWidth <= static_cast<float>(viewportWidth))
 		{
-			return (minimumMapX + maximumMapX) / 2.0f;
+			return mapPixelWidth / 2.0f;
 		}
 		const float halfViewportWidth = static_cast<float>(viewportWidth) / 2.0f;
-		return std::clamp(worldPosition, minimumMapX + halfViewportWidth, maximumMapX - halfViewportWidth);
+		return std::clamp(worldPosition, halfViewportWidth, mapPixelWidth - halfViewportWidth);
 	}
 	static float clampVerticalWorldPosition(float worldPosition, int mapRowCount, int viewportHeight)
 	{
-		// Inset every map edge by half a tile to exclude the staggered tile tips.
+		// Inset the top and bottom by half a tile to exclude the staggered tile tips.
 		const float minimumMapY = static_cast<float>(TILE_HEIGHT) / 2.0f;
 		const float maximumMapY = static_cast<float>(mapRowCount - 1) * TILE_HEIGHT / 2.0f - minimumMapY;
 		if (maximumMapY - minimumMapY <= static_cast<float>(viewportHeight))

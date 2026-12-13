@@ -1,5 +1,7 @@
 #pragma once
 #include "../../Component/Component.h"
+#include <deque>
+#include <optional>
 
 class MsgBox :
 	public ConfigDrivenPanel
@@ -18,4 +20,19 @@ public:
 	virtual void init() override;
 	void freeResource();
 	virtual void onWindowResize(int width, int height) override;
+
+private:
+	struct PendingMessage
+	{
+		std::string text;
+		UTime duration;
+	};
+
+	std::deque<PendingMessage> pendingMessages;
+	std::optional<UTime> waitingSince;
+	Point configuredPosition{};
+
+	void loadLayout();
+	void startMessage(const std::string& text, UTime duration);
+	bool updatePlacement();
 };

@@ -2,6 +2,7 @@
 #include "../Resource/ResourceManager.h"
 #include "SpatialRuntimeFixture.h"
 #include <SDL3_image/SDL_image.h>
+#include <cstring>
 
 namespace
 {
@@ -15,6 +16,67 @@ bool require(bool passed, const std::string &message)
 bool activate(Option &option, const std::string &name)
 {
 	return option.focusManager.focusNode(name) && option.handleUIAction(UIAction::Confirm);
+}
+
+bool sameButtonPixels(const SDL_Surface &first, const SDL_Surface &second)
+{
+	if (first.w != second.w || first.h != second.h || first.format != second.format)
+		return false;
+	const auto rowBytes = static_cast<size_t>(first.w) * SDL_BYTESPERPIXEL(first.format);
+	for (int row = 0; row < first.h; ++row)
+	{
+		const auto *firstRow = static_cast<const char *>(first.pixels) + row * first.pitch;
+		const auto *secondRow = static_cast<const char *>(second.pixels) + row * second.pitch;
+		if (std::memcmp(firstRow, secondRow, rowBytes) != 0)
+			return false;
+	}
+	return true;
+}
+
+bool checkOriginalSettingsSkin(Option &entry, SDL_Renderer *renderer, Point viewport,
+                               const std::filesystem::path &output, const std::string &key, bool captureStates)
+{
+	if (!require(entry.moreSettingsButton && entry.rtnBtn, key + " loads both settings buttons"))
+		return false;
+	auto &button = *entry.moreSettingsButton;
+	const Rect &back = entry.rtnBtn->rect;
+	const bool vertical = key == "XJXQY";
+	const int gap = vertical ? back.y - button.rect.y - button.rect.h : back.x - button.rect.x - button.rect.w;
+	const int expectedGap = vertical ? 22 : key == "YYCS" ? 29 : 24;
+	bool ok = require(gap == expectedGap, key + " retains the space between settings buttons");
+	ok = require(button.image[0] && !button.image[1] && button.image[2],
+	             key + " loads the normal and pressed frames and uses the normal frame on hover") && ok;
+	entry.visible = true;
+	const SDL_Rect scene{0, 0, viewport.x, viewport.y};
+	const SDL_Rect bounds{button.rect.x, button.rect.y, button.rect.w, button.rect.h};
+	const std::string filename = key + (viewport.x == 1280 ? "" : "-" + std::to_string(viewport.x)) + "-original";
+	const auto render = [&](const char *state)
+	{
+		Engine::getInstance()->renderClear(20, 26, 25, 255);
+		entry.drawAll();
+		if (captureStates || *state == '\0')
+		{
+			auto image = make_shared_surface(SDL_RenderReadPixels(renderer, &scene));
+			ok = require(image && IMG_SavePNG(image.get(), (output / (filename + state + ".png")).u8string().c_str()),
+			             key + " captures original settings entry " + state) && ok;
+		}
+		return make_shared_surface(SDL_RenderReadPixels(renderer, &bounds));
+	};
+	const auto normal = render("");
+	button.touchingID = TOUCH_MOUSEID;
+	const auto hovered = render("-hover");
+	button.touchingDownID = TOUCH_MOUSEID;
+	const auto pressed = render("-pressed");
+	button.touchingID = button.touchingDownID = TOUCH_UNTOUCHEDID;
+	button.setFocused(true);
+	const auto focused = render("-focused");
+	button.setFocused(false);
+	ok = require(normal && hovered && sameButtonPixels(*normal, *hovered),
+	             key + " shows the same button texture on hover") && ok;
+	ok = require(normal && pressed && !sameButtonPixels(*normal, *pressed),
+	             key + " visibly switches to the pressed frame") && ok;
+	return require(normal && focused && !sameButtonPixels(*normal, *focused),
+	               key + " gives the textured entry a visible controller focus") && ok;
 }
 
 class MoreSettingsProbe : public Option
@@ -226,13 +288,13 @@ bool runMoreSettingsRuntimeTests()
 	Config::touchLayout.skillSlots = { 1, 2, 4, 0, 3 };
 	Config::touchLayout.medicineCount = 3;
 	Config::touchLayout.overrides[attack] = TouchLayout::Placement{
-		TouchLayout::Anchor::BottomRight, 2660, 2240, 1920
+		TouchLayout::Anchor::BottomRight, 133, 112, 96
 	};
 	Config::touchLayout.overrides[map] = TouchLayout::Placement{
-		TouchLayout::Anchor::BottomRight, 3300, 6400, 1360
+		TouchLayout::Anchor::BottomRight, 165, 320, 68
 	};
 	Config::touchLayout.overrides[interactions] = TouchLayout::Placement{
-		TouchLayout::Anchor::BottomRight, 6800, 5840, 10700
+		TouchLayout::Anchor::BottomRight, 340, 292, 535
 	};
 	Config::touchMoveMode = Config::TouchMoveMode::Walk;
 	Config::showCombatStance = false;
@@ -274,10 +336,11 @@ bool runMoreSettingsRuntimeTests()
 			&& touchLayout.skillSlots == std::array<int, 5>{ 1, 2, 4, 0, 3 }
 			&& touchLayout.medicineCount == 3
 			&& touchLayout.overrides[attack] && touchLayout.overrides[attack]->anchor == TouchLayout::Anchor::BottomRight
-			&& touchLayout.overrides[attack]->insetX == 2660 && touchLayout.overrides[attack]->insetY == 2240
-			&& touchLayout.overrides[attack]->diameter == 1920
-			&& touchLayout.overrides[map] && touchLayout.overrides[map]->insetY == 6400
-			&& touchLayout.overrides[interactions] && touchLayout.overrides[interactions]->diameter == 10700,
+			&& touchLayout.placementFormat == TouchLayout::PlacementFormat::Pixels
+			&& touchLayout.overrides[attack]->insetX == 133 && touchLayout.overrides[attack]->insetY == 112
+			&& touchLayout.overrides[attack]->diameter == 96
+			&& touchLayout.overrides[map] && touchLayout.overrides[map]->insetY == 320
+			&& touchLayout.overrides[interactions] && touchLayout.overrides[interactions]->diameter == 535,
 		"world view and the complete touch layout round-trip through the shared configuration") && ok;
 	Config::touchLayout.overrides[attack].reset();
 	ok = require(Config::save(), "save restored touch positions") && ok;
@@ -303,6 +366,46 @@ bool runMoreSettingsRuntimeTests()
 	ok = require(Config::touchLayout.skillCount == 5 && Config::touchLayout.medicineCount == 0 &&
 			Config::touchLayout.overrides[attack] && !Config::touchLayout.overrides[medicine],
 		"the original layout retains editable positions and keeps five skills and no medicines") && ok;
+	Config::migrateTouchLayout({ 0, 0, 1100, 500 }, { 0, 0, 1100, 500 });
+	Config::load();
+	ok = require(touchLayout.placementFormat == TouchLayout::PlacementFormat::Pixels
+			&& touchLayout.overrides[attack] && touchLayout.overrides[attack]->insetX == 133
+			&& touchLayout.overrides[attack]->insetY == 112 && touchLayout.overrides[attack]->diameter == 96,
+		"version 1 positions are saved as pixels as soon as the window exists") && ok;
+	for (int version : { 2, 3 })
+	{
+		const std::string ratios = "[Other]\nMarker=keep\n[TouchLayout]\nVersion=" + std::to_string(version) +
+			"\nMedicineCount=1\n[TouchLayout.medicineBtn1]\nAnchor=BottomRight\nInsetX=2000\nInsetY=3000\nDiameter=1200\n";
+		ok = require(File::writeSharedApplicationFile(CONFIG_INI, ratios.data(), static_cast<int>(ratios.size())),
+			"write a ratio-based medicine placement") && ok;
+		Config::load();
+		ok = require(Config::save(), "save before a game window exists") && ok;
+		Config::load();
+		ok = require(static_cast<int>(touchLayout.placementFormat) == version && touchLayout.overrides[medicine]
+				&& touchLayout.overrides[medicine]->diameter == 1200,
+			"an early settings save preserves the version and unconverted values") && ok;
+		Config::migrateTouchLayout({ 20, 10, 1060, 450 }, { 0, 0, 1100, 500 });
+		std::unique_ptr<char[]> migrated;
+		int length = 0;
+		ok = require(File::readSharedApplicationFile(CONFIG_INI, migrated, length),
+			"read migrated layout without saving the preferences again") && ok;
+		const INIReader written(migrated);
+		ok = require(written.GetInteger("TouchLayout", "Version", 0) == 4
+				&& written.GetInteger("TouchLayout.medicineBtn1", "InsetX", 0) == (version == 2 ? 110 : 100)
+				&& written.GetInteger("TouchLayout.medicineBtn1", "InsetY", 0) == (version == 2 ? 175 : 150)
+				&& written.GetInteger("TouchLayout.medicineBtn1", "Diameter", 0) == (version == 2 ? 54 : 60)
+				&& written.Get("Other", "Marker", "") == "keep",
+			"migration immediately writes pixels in the current format and preserves unrelated sections") && ok;
+		Config::load();
+		Config::migrateTouchLayout({ 0, 0, 1100, 825 }, { 0, 0, 1100, 825 });
+		const auto& restored = touchLayout.overrides[medicine];
+		ok = require(touchLayout.placementFormat == TouchLayout::PlacementFormat::Pixels && restored
+				&& restored->anchor == TouchLayout::Anchor::BottomRight
+				&& restored->insetX == (version == 2 ? 110 : 100)
+				&& restored->insetY == (version == 2 ? 175 : 150)
+				&& restored->diameter == (version == 2 ? 54 : 60),
+			"saved version 4 survives reload at a different short side without a second conversion") && ok;
+	}
 	const std::string malformed = "[game]\nWorldZoomPercent=999\nPartyDamageReductionPercent=33\n"
 		"EvadeAttachedNegativeEffects=invalid\n"
 		"[TouchLayout]\nVersion=2\n"
@@ -381,18 +484,8 @@ bool runMoreSettingsRuntimeTests()
 					                 !entry.cheatSettingsButton && !entry.experienceMultiplierButton,
 					             key + " original controls retained with one additional entry") &&
 					     ok;
-					if (viewport.x == 1280)
-					{
-						entry.visible = true;
-						Engine::getInstance()->renderClear(20, 26, 25, 255);
-						entry.drawAll();
-						const SDL_Rect crop{0, 0, viewport.x, viewport.y};
-					auto image = make_shared_surface(SDL_RenderReadPixels(renderer, &crop));
-						ok = require(image && IMG_SavePNG(image.get(),
-						                                  (output / (key + "-original.png")).u8string().c_str()),
-						             "capture original settings entry") &&
-						     ok;
-					}
+					if (viewport.x == 1280 || viewport.x == 640)
+						ok = checkOriginalSettingsSkin(entry, renderer, viewport, output, key, artifactDirectory != nullptr) && ok;
 				}
 			}
 			MoreSettingsProbe full(true);

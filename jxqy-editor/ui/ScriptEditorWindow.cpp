@@ -1,4 +1,5 @@
 #include "ScriptEditorWindow.h"
+#include "../core/MenuPageContext.h"
 #include "EditorSaveConfirmation.h"
 #include "ScriptCallDialog.h"
 #include "ui_ScriptEditorWindow.h"
@@ -400,7 +401,7 @@ void ScriptEditor::highlightCurrentLine()
 void ScriptEditor::lineNumberAreaPaintEvent(QPaintEvent* event)
 {
     QPainter painter(lineNumberArea);
-    painter.fillRect(event->rect(), QColor(240, 240, 240));
+    painter.fillRect(event->rect(), palette().alternateBase());
 
     QTextBlock block = firstVisibleBlock();
     int blockNumber = block.blockNumber();
@@ -412,7 +413,7 @@ void ScriptEditor::lineNumberAreaPaintEvent(QPaintEvent* event)
         if (block.isVisible() && bottom >= event->rect().top())
         {
             QString number = QString::number(blockNumber + 1);
-            painter.setPen(QColor(128, 128, 128));
+            painter.setPen(palette().color(QPalette::PlaceholderText));
             painter.drawText(0, top, lineNumberArea->width() - 3, fontMetrics().height(),
                              Qt::AlignRight, number);
         }
@@ -875,7 +876,8 @@ ScriptEditorWindow::ScriptEditorWindow(
     applyEditingModeUi();
     ui->scriptSplitter->setStretchFactor(0, 1);
     ui->scriptSplitter->setStretchFactor(1, 0);
-    ui->scriptSplitter->setSizes({700, 280});
+    ui->scriptSplitter->setSizes({700, 260});
+    ui->scriptSplitter->setChildrenCollapsible(false);
     ui->scriptOutlineTree->header()->setSectionResizeMode(
         0, QHeaderView::Stretch);
     ui->scriptOutlineTree->header()->setSectionResizeMode(
@@ -1039,6 +1041,11 @@ void ScriptEditorWindow::setupConnections()
             &QTextDocument::contentsChanged,
             this,
             &ScriptEditorWindow::storyGraphSourceChanged);
+        connect(ui->outlineToggleButton, &QToolButton::toggled, ui->outlinePanel, &QWidget::setVisible);
+        connect(ui->outlineToggleButton, &QToolButton::clicked, this, [this](bool checked)
+        {
+            outlineCollapsed = !checked;
+        });
         connect(outlineRefreshTimer, &QTimer::timeout,
             this, &ScriptEditorWindow::refreshScriptOutline);
         connect(ui->scriptOutlineTree, &QTreeWidget::itemActivated,
@@ -1105,8 +1112,15 @@ void ScriptEditorWindow::applyEditingModeUi()
         scriptMode
             ? QStringLiteral("script")
             : QStringLiteral("genericText"));
+    if (scriptMode)
+    {
+        ui->openButton->setText(tr("打开脚本…"));
+        if (auto* create = findChild<QPushButton*>("newScriptButton"))
+            create->setText(tr("新建脚本…"));
+    }
     ui->insertApiCallButton->setVisible(scriptMode);
-    ui->outlinePanel->setVisible(scriptMode);
+    ui->outlineToggleButton->setVisible(scriptMode);
+    ui->outlinePanel->setVisible(scriptMode && ui->outlineToggleButton->isChecked());
     if (!scriptMode)
     {
         editor->setCompleter(nullptr);
@@ -1421,7 +1435,7 @@ bool ScriptEditorWindow::loadContentBytes(
 
     if (isRunnableScript())
     {
-        // 切换项目或重开脚本后，同时刷新指令说明与剧情变量提示。
+        // 切换游戏或重开脚本后，同时刷新指令说明与剧情变量提示。
         reloadApiDocumentation();
     }
 
@@ -1429,7 +1443,14 @@ bool ScriptEditorWindow::loadContentBytes(
         content.data(),
         static_cast<int>(content.size())));
 
+    if (isRunnableScript() && currentFileName != normalizedFileName)
+    {
+        outlineCollapsed = false;
+        ui->outlineToggleButton->setChecked(false);
+        ui->scriptOutlineTree->clear();
+    }
     currentFileName = normalizedFileName;
+    inheritedSaveTarget = ContentAuthoring::dependencyTarget(assetsBasePath, currentFileName);
     loadedSourcePath = normalizedFileName;
     loadedSourceBytes = bytes;
     editor->document()->setModified(false);
@@ -1619,7 +1640,10 @@ void ScriptEditorWindow::onOpenFile()
     if (fileName.isEmpty())
         return;
 
-    openFile(fileName);
+    if (workspacePage && isRunnableScript())
+        emit openScriptFileRequested(fileName);
+    else
+        openFile(fileName);
 }
 
 void ScriptEditorWindow::onSaveFile()
@@ -1630,8 +1654,14 @@ void ScriptEditorWindow::onSaveFile()
         return;
     }
 
-    const QString target = isRunnableScript()
-        ? ContentAuthoring::projectPath(assetsBasePath, currentFileName) : currentFileName;
+    const QString target = inheritedSaveTarget.isEmpty()
+        ? ContentAuthoring::projectPath(assetsBasePath, currentFileName) : inheritedSaveTarget;
+    if (target != currentFileName)
+    {
+        if (!hasUnsavedChanges()) return;
+        if (!EditorSaveConfirmation::checkDependency(this, assetsBasePath, currentFileName, target))
+            return;
+    }
     saveAsFile(target);
 }
 
@@ -1641,11 +1671,30 @@ bool ScriptEditorWindow::saveFile()
     return !currentFileName.isEmpty() && !hasUnsavedChanges();
 }
 
+void ScriptEditorWindow::setupWorkspacePage()
+{
+    workspacePage = true;
+    for (auto* shortcut : findChildren<QShortcut*>())
+        shortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    ui->saveButton->hide();
+    ui->saveAsButton->hide();
+    updateWindowTitle();
+}
+
+void ScriptEditorWindow::addWorkspaceScriptTool(QWidget* tool)
+{
+    ui->toolbarLayout->insertWidget(ui->toolbarLayout->indexOf(ui->outlineToggleButton), tool);
+    const auto updateVisibility = [this, tool]() { tool->setVisible(!isEmptyEditor()); };
+    connect(this, &ScriptEditorWindow::documentStateChanged, tool, updateVisibility);
+    updateVisibility();
+}
+
 void ScriptEditorWindow::setSingleFileEditing()
 {
+    singleFileEditing = true;
     ui->openButton->hide();
     ui->saveAsButton->hide();
-    for (const QString& name : {QStringLiteral("newScriptButton"), QStringLiteral("copyScriptButton"), QStringLiteral("scriptMoreButton")})
+    for (const QString& name : {QStringLiteral("newScriptButton"), QStringLiteral("scriptMoreButton")})
         if (auto* button = findChild<QWidget*>(name)) button->hide();
 }
 
@@ -1659,7 +1708,7 @@ void ScriptEditorWindow::onSaveAs()
     const QString initialPath = currentFileName.isEmpty() ? suggestedSavePath : currentFileName;
     if (!initialPath.isEmpty() && !QDir().mkpath(QFileInfo(initialPath).path()))
     {
-        QMessageBox::warning(this, tr("无法保存"), tr("无法创建脚本目录，请检查项目目录是否可写。"));
+        QMessageBox::warning(this, tr("无法保存"), tr("无法创建脚本目录，请检查游戏目录是否可写。"));
         return;
     }
     QString fileName = QFileDialog::getSaveFileName(this,
@@ -1694,6 +1743,7 @@ bool ScriptEditorWindow::saveAsFile(const QString& fileName)
         return false;
 
     currentFileName = normalizedFileName;
+    inheritedSaveTarget.clear();
     editor->document()->setModified(false);
     updateWindowTitle();
     emit documentStateChanged(currentFileName, false);
@@ -1702,8 +1752,10 @@ bool ScriptEditorWindow::saveAsFile(const QString& fileName)
 
 bool ScriptEditorWindow::saveToFile(const QString& targetPath)
 {
+    if (!EditorSaveConfirmation::checkTarget(this, assetsBasePath, targetPath))
+        return false;
     const QByteArray content = desktopRunDocumentSnapshot().bytes;
-    if (isRunnableScript() && !assetsBasePath.isEmpty() && EditorAssetPath::isInside(assetsBasePath, targetPath))
+    if (!assetsBasePath.isEmpty() && EditorAssetPath::isInside(assetsBasePath, targetPath))
     {
         QString error;
         const bool sameDocument = ProjectDocumentRegistry::documentPathKey(targetPath) ==
@@ -1712,12 +1764,20 @@ bool ScriptEditorWindow::saveToFile(const QString& targetPath)
         QFile input(targetPath);
         const QByteArray previous = input.open(QIODevice::ReadOnly) ? input.readAll() : QByteArray();
         input.close();
-        if (sameDocument && ((loadedSourcePath == targetPath && (!exists || previous != loadedSourceBytes)) ||
-            (loadedSourcePath != targetPath && exists)))
+        QStringList conflicts;
+        if ((loadedSourcePath == targetPath && (!exists || previous != loadedSourceBytes)) ||
+            (sameDocument && loadedSourcePath != targetPath && exists))
+            conflicts.append(targetPath);
+        if (sameDocument && loadedSourcePath != targetPath && !loadedSourcePath.isEmpty())
         {
-            if (!EditorSaveConfirmation::confirmOverwrite(this, {targetPath}))
-                return false;
+            QFile source(loadedSourcePath);
+            if (!source.open(QIODevice::ReadOnly) || source.readAll() != loadedSourceBytes)
+                conflicts.append(loadedSourcePath);
         }
+        if (!conflicts.isEmpty() && !EditorSaveConfirmation::confirmOverwrite(this, conflicts))
+            return false;
+        if (manifestPreflight && !manifestPreflight(content))
+            return false;
         if (!QDir().mkpath(QFileInfo(targetPath).path())) return false;
         bool saved = false;
         {
@@ -1778,6 +1838,7 @@ void ScriptEditorWindow::refreshScriptOutline()
     const QList<LuaFunctionOutlineEntry> entries =
         LuaFunctionOutline::parse(editor ? editor->toPlainText() : QString());
 
+    const bool hadEntries = ui->scriptOutlineTree->topLevelItemCount() > 0;
     ui->scriptOutlineTree->setUpdatesEnabled(false);
     ui->scriptOutlineTree->clear();
     for (const LuaFunctionOutlineEntry& entry : entries)
@@ -1794,6 +1855,8 @@ void ScriptEditorWindow::refreshScriptOutline()
                   .arg(entry.lineNumber));
     }
     const bool hasEntries = !entries.isEmpty();
+    if (hasEntries != hadEntries)
+        ui->outlineToggleButton->setChecked(hasEntries && !outlineCollapsed);
     ui->scriptOutlineTree->setVisible(hasEntries);
     ui->outlineEmptyLabel->setVisible(!hasEntries);
     ui->scriptOutlineTree->setUpdatesEnabled(true);
@@ -1823,6 +1886,19 @@ void ScriptEditorWindow::onDocumentModified()
 
 void ScriptEditorWindow::updateWindowTitle()
 {
+    const bool empty = isEmptyEditor();
+    ui->saveButton->setEnabled(!empty);
+    ui->saveAsButton->setEnabled(!empty && !singleFileEditing);
+    if (workspacePage)
+    {
+        const bool showFileButtons = empty && !singleFileEditing;
+        ui->openButton->setVisible(showFileButtons);
+        ui->fileActionsSeparator->setVisible(showFileButtons);
+        if (auto* create = findChild<QPushButton*>("newScriptButton"))
+            create->setVisible(showFileButtons);
+        if (auto* more = findChild<QToolButton*>("scriptMoreButton"))
+            more->setVisible(!empty && !singleFileEditing);
+    }
     QString fileName = currentFileName.isEmpty()
         ? tr("未命名")
         : QFileInfo(currentFileName).fileName();

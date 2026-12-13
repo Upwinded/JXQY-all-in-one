@@ -1,6 +1,7 @@
 #include "../Engine/Engine.h"
 #include "../File/File.h"
 #include "../Game/GameManager/GameManager.h"
+#include "../Game/Menu/Menu.h"
 #include "../Game/Menu/ChooseMenu.h"
 #include "../Game/Menu/MenuSurfaceCatalog.h"
 #include "../Game/Menu/Option.h"

@@ -29,6 +29,7 @@ struct MenuPageContext
     const QStringList& rootsFor(const QString& resource) const;
     QStringList allReadRoots() const;
     QString readable(const QString& resource) const;
+    QString inheritedSource(const QString& resource) const;
     bool hasComponentData(const QString& resource) const;
     bool qingyu(const QString& theme) const;
     QString themedResource(const QString& resource, bool themed) const;

@@ -326,22 +326,6 @@ bool EffectManager::isActiveTimeStopper(std::shared_ptr<Effect> effect)
 	return active != nullptr && effect != nullptr && active.get() == effect.get();
 }
 
-void EffectManager::pauseAllEffect()
-{
-	for (size_t i = 0; i < effectList.size(); i++)
-	{
-		effectList[i]->setPaused(true);
-	}
-}
-
-void EffectManager::resumeAllEffect()
-{
-	for (size_t i = 0; i < effectList.size(); i++)
-	{
-		effectList[i]->setPaused(false);
-	}
-}
-
 void EffectManager::addEffect(std::shared_ptr<Effect> effect)
 {
 	if (effect.get() == nullptr)

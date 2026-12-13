@@ -12,6 +12,7 @@
 #include "../ui/MinimapWidget.h"
 
 #include <QApplication>
+#include <QMouseEvent>
 #include <QByteArray>
 #include <QColor>
 #include <QDir>
@@ -742,6 +743,7 @@ bool testMapPastePreviewRendersRealPixelsOffscreen()
     canvas.setAttribute(Qt::WA_DontShowOnScreen, true);
     canvas.setMapFileEditor(&editor);
     canvas.setMpcImageCache(&cache);
+    canvas.setEditTool(MapEditTool::TilePaint);
     canvas.setPaintAllLayers(false);
     canvas.setPaintLayer(0);  // 只预览/粘贴地面层
     QApplication::processEvents();
@@ -807,6 +809,31 @@ bool testMapPastePreviewRendersRealPixelsOffscreen()
                QString("paste preview all-layers uses global layer order across overlapping tiles (rgb=%1,%2,%3)")
                    .arg(qRed(overlapPixel)).arg(qGreen(overlapPixel)).arg(qBlue(overlapPixel))
                    .toUtf8().constData()) && ok;
+
+    const auto mouse = [&](QEvent::Type type, int x, int y, Qt::MouseButton button,
+                           Qt::MouseButtons buttons)
+    {
+        const QPoint position = canvas.tileToScreenCenter(x, y);
+        QMouseEvent event(type, position, canvas.mapToGlobal(position), button, buttons, Qt::NoModifier);
+        QApplication::sendEvent(&canvas, &event);
+    };
+    canvas.setEditTool(MapEditTool::Select);
+    canvas.setPastePreviewVisibleForTest(true);
+    const MapTileData beforeSelect = editor.getTile(10, 10);
+    mouse(QEvent::MouseButtonPress, 10, 10, Qt::RightButton, Qt::RightButton);
+    mouse(QEvent::MouseButtonRelease, 10, 10, Qt::RightButton, Qt::NoButton);
+    ok = check(editor.getTile(10, 10).layer[2].mpc == beforeSelect.layer[2].mpc,
+        "selection mode does not paste copied tiles on right click") && ok;
+    canvas.setEditTool(MapEditTool::TilePaint);
+    canvas.setPastePreviewVisibleForTest(false);
+    canvas.setPaintAllLayers(false);
+    canvas.setPaintLayer(0);
+    canvas.setPaintMpcIndex(1);
+    mouse(QEvent::MouseButtonPress, 10, 10, Qt::RightButton, Qt::RightButton);
+    mouse(QEvent::MouseMove, 11, 10, Qt::NoButton, Qt::RightButton);
+    mouse(QEvent::MouseButtonRelease, 11, 10, Qt::RightButton, Qt::NoButton);
+    ok = check(editor.getTile(10, 10).layer[0].mpc == 1 &&
+        editor.getTile(11, 10).layer[0].mpc == 1, "right drag paints consecutive map tiles") && ok;
 
     canvas.close();
     QApplication::processEvents();

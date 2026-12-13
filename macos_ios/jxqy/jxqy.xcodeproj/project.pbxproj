@@ -322,7 +322,9 @@
 		DCDE58AC8B7DD1614062F99D /* ConfigDrivenPanel.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DC6CF8B3D6F2DC5D225D1595 /* ConfigDrivenPanel.cpp */; };
 		DC9065D452BE9FB99A95D077 /* ConfigDrivenPanel.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DC6CF8B3D6F2DC5D225D1595 /* ConfigDrivenPanel.cpp */; };
 		DC10EC68925B48198AFA620D /* ScriptAPI.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DC3C6F75E91FDF45531FA9D0 /* ScriptAPI.cpp */; };
+		9B070EA767FF13C7102B67E8 /* ScriptAPILoad.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C44A3B866860394CD68F9609 /* ScriptAPILoad.cpp */; };
 		DCF06A719116AE586B88E018 /* ScriptAPI.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DC3C6F75E91FDF45531FA9D0 /* ScriptAPI.cpp */; };
+		7C6E3F16A1F97330CC8F871B /* ScriptAPILoad.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C44A3B866860394CD68F9609 /* ScriptAPILoad.cpp */; };
 		DCACBA346F68E4107CB63D1B /* ChooseMenu.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DCD189FDC93254C461239DC7 /* ChooseMenu.cpp */; };
 		DC0376478176C5ACCF3B0CA7 /* ChooseMenu.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DCD189FDC93254C461239DC7 /* ChooseMenu.cpp */; };
 		DC02DE8921AB2FC76608FE3D /* GambleMenu.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DCCFB78C589720F208A3C541 /* GambleMenu.cpp */; };
@@ -366,7 +368,9 @@
 		DCCF5718C05B209083F02391 /* NPCActionStand.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DCDB038A0919562F57B80A61 /* NPCActionStand.cpp */; };
 		DCAED11DD39FDDCE9AF09C3F /* NPCActionStand.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DCDB038A0919562F57B80A61 /* NPCActionStand.cpp */; };
 		DC645C293ED652CCD8AA2D81 /* NPCActionWalk.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DC859AADD11A481FF75C643E /* NPCActionWalk.cpp */; };
+		403B5CC63645E5B2027F7977 /* NPCActionMove.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 177281F3BB7F0EB6B22D0F8E /* NPCActionMove.cpp */; };
 		DCC32E91C62BE1888CD25A82 /* NPCActionWalk.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DC859AADD11A481FF75C643E /* NPCActionWalk.cpp */; };
+		AA1760F6A2532A29D46F98C0 /* NPCActionMove.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 177281F3BB7F0EB6B22D0F8E /* NPCActionMove.cpp */; };
 		DCB4448320E4DE4E90BA79E3 /* PicDecoder.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DC85362801DE7AABE9F0C75E /* PicDecoder.cpp */; };
 		DC37630DA93B54D935EC3481 /* PicDecoder.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DC85362801DE7AABE9F0C75E /* PicDecoder.cpp */; };
 		DC3B0AB4BA76733C09F7D744 /* ResourceManager.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DCA95CE82A7D94421BAC2C56 /* ResourceManager.cpp */; };
@@ -447,8 +451,10 @@
 		E90000000000000000000002 /* ResourceInstallTransaction.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E80000000000000000000001 /* ResourceInstallTransaction.cpp */; };
 		DC6E9733EDD440FC5D3BE85B /* ResourceSelectScene.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DC3E6D6A1448F0F40C9F8FBE /* ResourceSelectScene.cpp */; };
 		D4FA3EAED51B9307ACC573E8 /* ResourceSelectSceneSaveTransfer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5396F483266863CD28F4F1DC /* ResourceSelectSceneSaveTransfer.cpp */; };
+		1400828600DCAC14AD5DB7B7 /* ResourceSelectSceneDialog.cpp in Sources */ = {isa = PBXBuildFile; fileRef = CFC9C2E066AD39D396922E02 /* ResourceSelectSceneDialog.cpp */; };
 		DCF5CDD829DF1F56E9D3B2CF /* ResourceSelectScene.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DC3E6D6A1448F0F40C9F8FBE /* ResourceSelectScene.cpp */; };
 		1A354CEC2ED1D1F49F87E65A /* ResourceSelectSceneSaveTransfer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5396F483266863CD28F4F1DC /* ResourceSelectSceneSaveTransfer.cpp */; };
+		3E0EEF01324665FF1334766F /* ResourceSelectSceneDialog.cpp in Sources */ = {isa = PBXBuildFile; fileRef = CFC9C2E066AD39D396922E02 /* ResourceSelectSceneDialog.cpp */; };
 		D22100000000000000000001 /* FlatScrollbar.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D22000000000000000000002 /* FlatScrollbar.cpp */; };
 		D22100000000000000000002 /* FlatScrollbar.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D22000000000000000000002 /* FlatScrollbar.cpp */; };
 		D22100000000000000000003 /* FlatTextButton.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D22000000000000000000004 /* FlatTextButton.cpp */; };
@@ -870,7 +876,9 @@
 		DC6CF8B3D6F2DC5D225D1595 /* ConfigDrivenPanel.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ConfigDrivenPanel.cpp; sourceTree = "<group>"; };
 		DC3611BFA816C724B1A4D95A /* ConfigDrivenPanel.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ConfigDrivenPanel.h; sourceTree = "<group>"; };
 		DC3C6F75E91FDF45531FA9D0 /* ScriptAPI.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ScriptAPI.cpp; sourceTree = "<group>"; };
+		C44A3B866860394CD68F9609 /* ScriptAPILoad.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ScriptAPILoad.cpp; sourceTree = "<group>"; };
 		DC0394AC9437317E294F1A72 /* ScriptAPI.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ScriptAPI.h; sourceTree = "<group>"; };
+		FD79EA24DBB2FDAEB3C1442E /* ScriptRuntimeSupport.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ScriptRuntimeSupport.h; sourceTree = "<group>"; };
 		DCD189FDC93254C461239DC7 /* ChooseMenu.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ChooseMenu.cpp; sourceTree = "<group>"; };
 		DC41D61322BE36DA1D549488 /* ChooseMenu.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ChooseMenu.h; sourceTree = "<group>"; };
 		DCCFB78C589720F208A3C541 /* GambleMenu.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = GambleMenu.cpp; sourceTree = "<group>"; };
@@ -917,7 +925,9 @@
 		DC63CC1155BC042D9E22EFC8 /* NPCActionStand.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = NPCActionStand.h; sourceTree = "<group>"; };
 		DC223E593CC47AA3A6CD8B66 /* NPCActionType.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = NPCActionType.h; sourceTree = "<group>"; };
 		DC859AADD11A481FF75C643E /* NPCActionWalk.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = NPCActionWalk.cpp; sourceTree = "<group>"; };
+		177281F3BB7F0EB6B22D0F8E /* NPCActionMove.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = NPCActionMove.cpp; sourceTree = "<group>"; };
 		DC90CE0F70B6DCCDB3362F3E /* NPCActionWalk.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = NPCActionWalk.h; sourceTree = "<group>"; };
+		15B8045C261CEDF63D2D3C69 /* NPCActionMove.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = NPCActionMove.h; sourceTree = "<group>"; };
 		DC85362801DE7AABE9F0C75E /* PicDecoder.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = PicDecoder.cpp; sourceTree = "<group>"; };
 		DC16AFE03BC60F414793F7EB /* PicDecoder.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = PicDecoder.h; sourceTree = "<group>"; };
 		DCA95CE82A7D94421BAC2C56 /* ResourceManager.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ResourceManager.cpp; sourceTree = "<group>"; };
@@ -992,7 +1002,9 @@
 		E80000000000000000000002 /* ResourceInstallTransaction.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ResourceInstallTransaction.h; sourceTree = "<group>"; };
 		DC3E6D6A1448F0F40C9F8FBE /* ResourceSelectScene.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ResourceSelectScene.cpp; sourceTree = "<group>"; };
 		5396F483266863CD28F4F1DC /* ResourceSelectSceneSaveTransfer.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ResourceSelectSceneSaveTransfer.cpp; sourceTree = "<group>"; };
+		CFC9C2E066AD39D396922E02 /* ResourceSelectSceneDialog.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ResourceSelectSceneDialog.cpp; sourceTree = "<group>"; };
 		DCC3F85C668316F33F59A718 /* ResourceSelectScene.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ResourceSelectScene.h; sourceTree = "<group>"; };
+		D8451C6689DEC656A2BF9442 /* ResourceDisplayText.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ResourceDisplayText.h; sourceTree = "<group>"; };
 		D22000000000000000000001 /* FlatComponentPolicy.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = FlatComponentPolicy.h; sourceTree = "<group>"; };
 		D22000000000000000000002 /* FlatScrollbar.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = FlatScrollbar.cpp; sourceTree = "<group>"; };
 		D22000000000000000000003 /* FlatScrollbar.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = FlatScrollbar.h; sourceTree = "<group>"; };
@@ -1370,7 +1382,9 @@
 				8DCE5B482AC41A3D00BBCF22 /* Script.h */,
 				8DCE5B492AC41A3D00BBCF22 /* Script.cpp */,
 				DC3C6F75E91FDF45531FA9D0 /* ScriptAPI.cpp */,
+				C44A3B866860394CD68F9609 /* ScriptAPILoad.cpp */,
 				DC0394AC9437317E294F1A72 /* ScriptAPI.h */,
+				FD79EA24DBB2FDAEB3C1442E /* ScriptRuntimeSupport.h */,
 			);
 			path = Script;
 			sourceTree = "<group>";
@@ -1809,7 +1823,9 @@
 				DC63CC1155BC042D9E22EFC8 /* NPCActionStand.h */,
 				DC223E593CC47AA3A6CD8B66 /* NPCActionType.h */,
 				DC859AADD11A481FF75C643E /* NPCActionWalk.cpp */,
+				177281F3BB7F0EB6B22D0F8E /* NPCActionMove.cpp */,
 				DC90CE0F70B6DCCDB3362F3E /* NPCActionWalk.h */,
+				15B8045C261CEDF63D2D3C69 /* NPCActionMove.h */,
 				D21000000000000000000011 /* NPCActionBounce.cpp */,
 				D21000000000000000000012 /* NPCActionBounce.h */,
 				D21000000000000000000013 /* NPCActionMagicForcedMove.cpp */,
@@ -1837,7 +1853,9 @@
 				F10000000000000000000002 /* SemanticVersion.h */,
 				DC3E6D6A1448F0F40C9F8FBE /* ResourceSelectScene.cpp */,
 				5396F483266863CD28F4F1DC /* ResourceSelectSceneSaveTransfer.cpp */,
+				CFC9C2E066AD39D396922E02 /* ResourceSelectSceneDialog.cpp */,
 				DCC3F85C668316F33F59A718 /* ResourceSelectScene.h */,
+				D8451C6689DEC656A2BF9442 /* ResourceDisplayText.h */,
 				D22000000000000000000006 /* ResourcePackCard.cpp */,
 				D22000000000000000000007 /* ResourcePackCard.h */,
 				D22000000000000000000008 /* ResourcePackList.cpp */,
@@ -2204,6 +2222,7 @@
 				DCB71217925016E4F6079136 /* ComponentRegistry.cpp in Sources */,
 				DCDE58AC8B7DD1614062F99D /* ConfigDrivenPanel.cpp in Sources */,
 				DC10EC68925B48198AFA620D /* ScriptAPI.cpp in Sources */,
+				9B070EA767FF13C7102B67E8 /* ScriptAPILoad.cpp in Sources */,
 				DCACBA346F68E4107CB63D1B /* ChooseMenu.cpp in Sources */,
 				DC02DE8921AB2FC76608FE3D /* GambleMenu.cpp in Sources */,
 				D1CE00000000000000000011 /* DiceGambleState.cpp in Sources */,
@@ -2226,6 +2245,7 @@
 				DC35228EF1A0B17CBDC01B95 /* NPCActionSpecial.cpp in Sources */,
 				DCCF5718C05B209083F02391 /* NPCActionStand.cpp in Sources */,
 				DC645C293ED652CCD8AA2D81 /* NPCActionWalk.cpp in Sources */,
+				403B5CC63645E5B2027F7977 /* NPCActionMove.cpp in Sources */,
 				DCB4448320E4DE4E90BA79E3 /* PicDecoder.cpp in Sources */,
 				DC3B0AB4BA76733C09F7D744 /* ResourceManager.cpp in Sources */,
 				EC1000000000000000000003 /* AndroidExternalStorage.cpp in Sources */,
@@ -2267,6 +2287,7 @@
 				B90000000000000000000009 /* miniz_tdef.c in Sources */,
 				DC6E9733EDD440FC5D3BE85B /* ResourceSelectScene.cpp in Sources */,
 				D4FA3EAED51B9307ACC573E8 /* ResourceSelectSceneSaveTransfer.cpp in Sources */,
+				1400828600DCAC14AD5DB7B7 /* ResourceSelectSceneDialog.cpp in Sources */,
 				D22100000000000000000001 /* FlatScrollbar.cpp in Sources */,
 				D22100000000000000000003 /* FlatTextButton.cpp in Sources */,
 				D22100000000000000000005 /* ResourcePackCard.cpp in Sources */,
@@ -2439,6 +2460,7 @@
 				DC2C3ED5F64D6552A613F2D9 /* ComponentRegistry.cpp in Sources */,
 				DC9065D452BE9FB99A95D077 /* ConfigDrivenPanel.cpp in Sources */,
 				DCF06A719116AE586B88E018 /* ScriptAPI.cpp in Sources */,
+				7C6E3F16A1F97330CC8F871B /* ScriptAPILoad.cpp in Sources */,
 				DC0376478176C5ACCF3B0CA7 /* ChooseMenu.cpp in Sources */,
 				DC885255EF519DC7B648F1EE /* GambleMenu.cpp in Sources */,
 				D1CE00000000000000000012 /* DiceGambleState.cpp in Sources */,
@@ -2461,6 +2483,7 @@
 				DCFB915DAAD91DCD68E09541 /* NPCActionSpecial.cpp in Sources */,
 				DCAED11DD39FDDCE9AF09C3F /* NPCActionStand.cpp in Sources */,
 				DCC32E91C62BE1888CD25A82 /* NPCActionWalk.cpp in Sources */,
+				AA1760F6A2532A29D46F98C0 /* NPCActionMove.cpp in Sources */,
 				DC37630DA93B54D935EC3481 /* PicDecoder.cpp in Sources */,
 				DCC4C8B9924AB7F5A1E8A20B /* ResourceManager.cpp in Sources */,
 				EC1000000000000000000004 /* AndroidExternalStorage.cpp in Sources */,
@@ -2503,6 +2526,7 @@
 				B9000000000000000000000A /* miniz_tdef.c in Sources */,
 				DCF5CDD829DF1F56E9D3B2CF /* ResourceSelectScene.cpp in Sources */,
 				1A354CEC2ED1D1F49F87E65A /* ResourceSelectSceneSaveTransfer.cpp in Sources */,
+				3E0EEF01324665FF1334766F /* ResourceSelectSceneDialog.cpp in Sources */,
 				D22100000000000000000002 /* FlatScrollbar.cpp in Sources */,
 				D22100000000000000000004 /* FlatTextButton.cpp in Sources */,
 				D22100000000000000000006 /* ResourcePackCard.cpp in Sources */,
@@ -2657,7 +2681,7 @@
 				CLANG_ENABLE_CPP_STATIC_DESTRUCTORS = YES;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1.2.7;
+				CURRENT_PROJECT_VERSION = 1.2.10;
 				DEVELOPMENT_TEAM = 8G5399D42G;
 				ENABLE_APP_SANDBOX = NO;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -2690,7 +2714,7 @@
 					"@executable_path/Frameworks",
 				);
 				LINK_WITH_STANDARD_LIBRARIES = YES;
-				MARKETING_VERSION = 1.2.7;
+				MARKETING_VERSION = 1.2.10;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.upwinded.jxqy-all-in-one";
 				PRODUCT_NAME = "jxqy-all-in-one";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -2713,7 +2737,7 @@
 				CLANG_ENABLE_CPP_STATIC_DESTRUCTORS = YES;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1.2.7;
+				CURRENT_PROJECT_VERSION = 1.2.10;
 				DEVELOPMENT_TEAM = 8G5399D42G;
 				ENABLE_APP_SANDBOX = NO;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -2746,7 +2770,7 @@
 					"@executable_path/Frameworks",
 				);
 				LINK_WITH_STANDARD_LIBRARIES = YES;
-				MARKETING_VERSION = 1.2.7;
+				MARKETING_VERSION = 1.2.10;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.upwinded.jxqy-all-in-one";
 				PRODUCT_NAME = "jxqy-all-in-one";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -2772,7 +2796,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1.2.7;
+				CURRENT_PROJECT_VERSION = 1.2.10;
 				DEVELOPMENT_TEAM = 8G5399D42G;
 				FRAMEWORK_SEARCH_PATHS = (
 					../../ThirdParty/devel/mac_ios/SDL,
@@ -2801,7 +2825,7 @@
 				);
 				MACH_O_TYPE = mh_execute;
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 1.2.7;
+				MARKETING_VERSION = 1.2.10;
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.upwinded.jxqy-all-in-one";
 				PRODUCT_NAME = "jxqy-all-in-one";
@@ -2828,7 +2852,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1.2.7;
+				CURRENT_PROJECT_VERSION = 1.2.10;
 				DEVELOPMENT_TEAM = 8G5399D42G;
 				ENABLE_HARDENED_RUNTIME = YES;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -2857,7 +2881,7 @@
 				);
 				MACH_O_TYPE = mh_execute;
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 1.2.7;
+				MARKETING_VERSION = 1.2.10;
 				ONLY_ACTIVE_ARCH = NO;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.upwinded.jxqy-all-in-one";
 				PRODUCT_NAME = "jxqy-all-in-one";

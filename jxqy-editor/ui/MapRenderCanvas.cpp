@@ -1497,11 +1497,8 @@ void MapRenderCanvas::paintEvent(QPaintEvent* event)
         (pickStartX != pickEndX || pickStartY != pickEndY))
         drawPickSelection(painter);
 
-    // 粘贴预览：有剪贴板数据、预览可见、且鼠标悬停在有效瓦片上时显示目标区域轮廓。
-    // 仅 Select/TilePaint/TilePicker 工具显示粘贴预览；其他工具（AreaSelect/Pan/
-    // NpcPlace/ObjectPlace/ObstaclePaint/TrapPaint）不显示，避免误导用户以为会粘贴。
-    if ((editTool == MapEditTool::Select ||
-         editTool == MapEditTool::TilePaint ||
+    // 粘贴预览与支持右键粘贴的工具保持一致。
+    if ((editTool == MapEditTool::TilePaint ||
          editTool == MapEditTool::TilePicker) &&
         !isAreaSelecting && !isPickDragging &&
         pastePreviewVisible && hasClipboardData() && hoverTileX >= 0 && hoverTileY >= 0)
@@ -2585,12 +2582,7 @@ void MapRenderCanvas::mousePressEvent(QMouseEvent* event)
             }
 
             // 若剪贴板有范围数据，优先执行区域粘贴（鼠标瓦片作为区域左侧锚点）。
-            // 仅对支持粘贴的工具生效（Select/TilePaint/TilePicker）。
-            // AreaSelect/Pan/NpcPlace/ObjectPlace/ObstaclePaint/TrapPaint 右键不粘贴：
-            // AreaSelect 只用于框选；Pan 用于平移；NpcPlace/ObjectPlace 右键应选中实体
-            // 而非修改地图 tile；ObstaclePaint/TrapPaint 已在上方提前 return。
-            if ((editTool == MapEditTool::Select ||
-                 editTool == MapEditTool::TilePaint ||
+            if ((editTool == MapEditTool::TilePaint ||
                  editTool == MapEditTool::TilePicker) &&
                 !clipboardTiles.empty() && pastePreviewVisible)
             {
@@ -2626,40 +2618,11 @@ void MapRenderCanvas::mousePressEvent(QMouseEvent* event)
                 return;
             }
 
-            // 瓦片类工具（Select/TilePaint/TilePicker）下右键：单格绘图
-            if (editTool == MapEditTool::Select || editTool == MapEditTool::TilePaint ||
-                editTool == MapEditTool::TilePicker)
+            if (editTool == MapEditTool::TilePaint || editTool == MapEditTool::TilePicker)
             {
-                emit tileAboutToBeEdited(tileX, tileY);
-                if (paintAllLayers)
-                {
-                    if (hasMultiLayerPaintBrushState)
-                    {
-                        // 全部图层 + 多层画笔：把拾取到的三层分别写回对应图层。
-                        const MapTileData& brush = multiLayerPaintBrush;
-                        mapEditor->setTileLayer(tileX, tileY, 0, brush.layer[0]);
-                        mapEditor->setTileLayer(tileX, tileY, 1, brush.layer[1]);
-                        mapEditor->setTileLayer(tileX, tileY, 2, brush.layer[2]);
-                    }
-                    else
-                    {
-                        // 全部图层 + 单 mpc/frame：把同一画笔写入三层（旧行为）。
-                        MapTileLayerData layerData;
-                        layerData.frame = (uint8_t)paintFrameIndex;
-                        layerData.mpc = (uint8_t)paintMpcIndex;
-                        mapEditor->setTileLayer(tileX, tileY, 0, layerData);
-                        mapEditor->setTileLayer(tileX, tileY, 1, layerData);
-                        mapEditor->setTileLayer(tileX, tileY, 2, layerData);
-                    }
-                }
-                else
-                {
-                    MapTileLayerData layerData;
-                    layerData.frame = (uint8_t)paintFrameIndex;
-                    layerData.mpc = (uint8_t)paintMpcIndex;
-                    mapEditor->setTileLayer(tileX, tileY, paintLayer, layerData);
-                }
-                emit tileEdited(tileX, tileY);
+                paintTile(tileX, tileY);
+                isRightDragging = editTool == MapEditTool::TilePaint;
+                dragStartTile = QPoint(tileX, tileY);
                 update();
                 return;
             }
@@ -2723,25 +2686,22 @@ void MapRenderCanvas::mousePressEvent(QMouseEvent* event)
         }
         else
         {
-            // 普通瓦片：开始左键拾取拖拽（UPEdit 模式）
-            // 单击松开 = 单点拾取；拖拽到另一瓦片松开 = 范围拾取
-            bool isToggleCandidate = selectedEntityIndex < 0 &&
+            const bool clearSelection = selectedEntityIndex < 0 &&
                 selectedTileX == tileX && selectedTileY == tileY;
             clearAreaSelectionState();
-            isPickDragging = true;
-            pickStartX = tileX;
-            pickStartY = tileY;
-            pickEndX = tileX;
-            pickEndY = tileY;
-            // 拖拽开始时锁定形状，切换 checkbox 不影响本次拖拽。
-            currentDragShape = preferredAreaShape;
-            // 同时设置选中瓦片，便于右侧面板显示信息
-            selectedTileX = tileX;
-            selectedTileY = tileY;
             selectedEntityIndex = -1;
-            isTileSelectionToggleCandidate = isToggleCandidate;
             pastePreviewVisible = false;
-            emit tileClicked(tileX, tileY, event->button());
+            if (clearSelection)
+            {
+                clearTileSelectionState();
+                emit selectionCleared();
+            }
+            else
+            {
+                selectedTileX = tileX;
+                selectedTileY = tileY;
+                emit tileClicked(tileX, tileY, event->button());
+            }
         }
     }
     else if (editTool == MapEditTool::TilePaint)
@@ -2870,6 +2830,23 @@ void MapRenderCanvas::mousePressEvent(QMouseEvent* event)
     update();
 }
 
+void MapRenderCanvas::paintTile(int tileX, int tileY)
+{
+    emit tileAboutToBeEdited(tileX, tileY);
+    MapTileLayerData layerData;
+    layerData.frame = static_cast<uint8_t>(paintFrameIndex);
+    layerData.mpc = static_cast<uint8_t>(paintMpcIndex);
+    if (paintAllLayers)
+    {
+        for (int layer = 0; layer < 3; ++layer)
+            mapEditor->setTileLayer(tileX, tileY, layer,
+                hasMultiLayerPaintBrushState ? multiLayerPaintBrush.layer[layer] : layerData);
+    }
+    else
+        mapEditor->setTileLayer(tileX, tileY, paintLayer, layerData);
+    emit tileEdited(tileX, tileY);
+}
+
 void MapRenderCanvas::mouseMoveEvent(QMouseEvent* event)
 {
     if (isPanning)
@@ -2912,56 +2889,28 @@ void MapRenderCanvas::mouseMoveEvent(QMouseEvent* event)
                 {
                     list[selectedEntityIndex].mapX = tileX;
                     list[selectedEntityIndex].mapY = tileY;
+                    selectedTileX = tileX;
+                    selectedTileY = tileY;
                     dragStartTile = QPoint(tileX, tileY);
                     needUpdate = true;
                 }
             }
         }
-        else if (editTool == MapEditTool::TilePaint)
-        {
-            if (tileX != dragStartTile.x() || tileY != dragStartTile.y())
-            {
-                emit tileAboutToBeEdited(tileX, tileY);
-                if (paintAllLayers)
-                {
-                    if (hasMultiLayerPaintBrushState)
-                    {
-                        const MapTileData& brush = multiLayerPaintBrush;
-                        mapEditor->setTileLayer(tileX, tileY, 0, brush.layer[0]);
-                        mapEditor->setTileLayer(tileX, tileY, 1, brush.layer[1]);
-                        mapEditor->setTileLayer(tileX, tileY, 2, brush.layer[2]);
-                    }
-                    else
-                    {
-                        MapTileLayerData layerData;
-                        layerData.frame = (uint8_t)paintFrameIndex;
-                        layerData.mpc = (uint8_t)paintMpcIndex;
-                        mapEditor->setTileLayer(tileX, tileY, 0, layerData);
-                        mapEditor->setTileLayer(tileX, tileY, 1, layerData);
-                        mapEditor->setTileLayer(tileX, tileY, 2, layerData);
-                    }
-                }
-                else
-                {
-                    MapTileLayerData layerData;
-                    layerData.frame = (uint8_t)paintFrameIndex;
-                    layerData.mpc = (uint8_t)paintMpcIndex;
-                    mapEditor->setTileLayer(tileX, tileY, paintLayer, layerData);
-                }
-                dragStartTile = QPoint(tileX, tileY);
-                emit tileEdited(tileX, tileY);
-                needUpdate = true;
-            }
-        }
     }
 
-    // 右键拖动连续绘制障碍/陷阱：拖到新瓦片时绘制，不重复绘制同一瓦片。
+    // 右键拖动在新经过的格子上继续绘制。
     if (isRightDragging && tileX >= 0 && tileY >= 0 &&
         tileX < mapEditor->getWidth() && tileY < mapEditor->getHeight())
     {
         if (tileX != dragStartTile.x() || tileY != dragStartTile.y())
         {
-            if (editTool == MapEditTool::ObstaclePaint)
+            if (editTool == MapEditTool::TilePaint)
+            {
+                paintTile(tileX, tileY);
+                dragStartTile = QPoint(tileX, tileY);
+                needUpdate = true;
+            }
+            else if (editTool == MapEditTool::ObstaclePaint)
             {
                 emit tileAboutToBeEdited(tileX, tileY);
                 mapEditor->setTileObstacle(tileX, tileY, paintObstacle);
@@ -3813,10 +3762,7 @@ void MapRenderCanvas::drawPastePreview(QPainter& painter)
 
 void MapRenderCanvas::drawBrushPreview(QPainter& painter)
 {
-    // 仅在支持单格右键绘制的瓦片工具下显示。与 mousePressEvent 右键单格绘制分支
-    // 保持一致的工具集合：Select/TilePaint/TilePicker。
-    // AreaSelect 右键不绘制也不粘贴，不显示画笔预览。
-    if (editTool != MapEditTool::Select && editTool != MapEditTool::TilePaint &&
+    if (editTool != MapEditTool::TilePaint &&
         editTool != MapEditTool::TilePicker)
         return;
 

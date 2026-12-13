@@ -1,6 +1,8 @@
 #include "../File/File.h"
 #include "../File/log.h"
 #include "../File/ResourceReadPrefixPolicy.h"
+#include "../File/ResourcePathSafety.h"
+#include "../File/Utf8.h"
 #include "../Game/GameManager/SaveFileManager.h"
 #include "../Game/GameTypes.h"
 #include "../Game/Data/TalkTextList.h"
@@ -6231,6 +6233,24 @@ bool testStartupTolerance(const std::filesystem::path& root)
 static thread_local unsigned long numericDefaultExceptionCount = 0;
 #endif
 
+bool testUtf8ByteValidation()
+{
+	for (const auto& value : std::vector<std::string>{
+		"", std::string("a\0b", 3), u8"剑侠情缘", "\xC2\x80", "\xE0\xA0\x80",
+		"\xED\x9F\xBF", "\xF0\x90\x80\x80", "\xF4\x8F\xBF\xBF" })
+	{
+		if (!Utf8::isValid(value) || !ResourcePathSafety::isValidUtf8(value)) return false;
+	}
+	for (const auto& value : std::vector<std::string>{
+		"\x80", "\xC0\x80", "\xC1\xBF", "\xC2", "\xE0\x9F\xBF", "\xED\xA0\x80",
+		"\xE4\xB8", "\xE4\x41\x80", "\xF0\x8F\xBF\xBF", "\xF0\x90\x80",
+		"\xF4\x90\x80\x80", "\xF5\x80\x80\x80", std::string("a\0\xFF", 3) })
+	{
+		if (Utf8::isValid(value) || ResourcePathSafety::isValidUtf8(value)) return false;
+	}
+	return true;
+}
+
 bool testIniNumericDefaults()
 {
 	bool ok = true;
@@ -6722,6 +6742,11 @@ int main(int argc, char* argv[])
 	if (argc == 6 && std::string(argv[1]) == "--image-route-audit")
 		return auditImageResourceRoutes(argv[2], argv[3], argv[4], argv[5]);
 	if (argc == 2 && std::string(argv[1]) == "--checked-write-recovery") return testCheckedWriteRecovery() ? 0 : 1;
+	if (!testUtf8ByteValidation())
+	{
+		std::cerr << "UTF-8 byte validation failed" << std::endl;
+		return 1;
+	}
 	if (argc == 2 && std::string(argv[1]) == "--ini-numeric-defaults") return testIniNumericDefaults() ? 0 : 1;
 	if (argc == 2 && std::string(argv[1]) == "--save-publication-repro") return runSavePublicationReproduction() ? 0 : 1;
 	if (argc == 2 && std::string(argv[1]) == "--transaction-retry-boundaries") return testTransactionRenameRetryBoundaries() ? 0 : 1;

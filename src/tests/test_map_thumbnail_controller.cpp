@@ -194,7 +194,7 @@ bool runMapThumbnailControllerTests()
 			*runtimeMenu, { 1, 1 }, true)
 			&& gameManager.player->nextAction != nullptr
 			&& gameManager.player->nextAction->action == acWalk
-			&& gameManager.menu->messageBox->currentMessage == "体力不足!",
+			&& gameManager.menu->messageBox->currentMessage == "体力不足",
 			"an unaffordable explicit run reports low stamina before walking") && ok;
 		gameManager.player->thew = 100;
 

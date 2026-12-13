@@ -232,6 +232,13 @@ public:
     bool saveAsFile(const QString& fileName);
     bool saveFile();
     void setSingleFileEditing();
+    void setupWorkspacePage();
+    void addWorkspaceScriptTool(QWidget* tool);
+    void setManifestPreflight(std::function<bool(const QByteArray&)> preflight)
+    {
+        manifestPreflight = std::move(preflight);
+    }
+    bool isSingleFileEditing() const { return singleFileEditing; }
     void setSuggestedSavePath(const QString& path);
     void setAssetsBasePath(const QString& path);
     QString createContentFile(const QString& name, bool copyCurrent, QString* errorMessage = nullptr);
@@ -245,6 +252,7 @@ public:
         const QString& portableRootKey,
         const QString& strictVirtualPath) const;
     QString currentFilePath() const;
+    bool isEmptyEditor() const { return isRunnableScript() && currentFileName.isEmpty() && !hasUnsavedChanges() && editor->document()->isEmpty(); }
     bool hasUnsavedChanges() const;
     void goToLine(int lineNumber);
     bool goToSourceLocation(
@@ -328,17 +336,22 @@ private:
     ApiCompleter* completer = nullptr;
     FindReplaceBar* findReplaceBar;
     QTimer* outlineRefreshTimer;
+    bool outlineCollapsed = false;
+    bool workspacePage = false;
 
     ScriptVariableHints variableHints;
 
     const EditingMode currentEditingMode;
     QString currentFileName;
+    QString inheritedSaveTarget;
+    bool singleFileEditing = false;
     QString suggestedSavePath;
     QString assetsBasePath;
     QString loadedSourcePath;
     QByteArray loadedSourceBytes;
     std::function<QList<DesktopRunDocumentSnapshot>()> snapshotsProvider;
     std::function<bool(const QStringList&, QString&)> mutationPreflight;
+    std::function<bool(const QByteArray&)> manifestPreflight;
     std::function<bool(const QString&)> documentPathValidator;
     QTimer* tooltipTimer;
     QPoint lastHoverPosition;

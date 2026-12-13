@@ -32,6 +32,10 @@ public:
     virtual ClosePlan prepareCloseTransaction() const = 0;
     virtual bool resolveCloseTransaction(const ClosePlan& plan) = 0;
     virtual void commitCloseTransaction(const ClosePlan& plan) = 0;
+    virtual void commitDiscardedClose()
+    {
+        commitCloseTransaction({{CloseDecision::Discard}});
+    }
 
 protected:
     void allowPreparedClose()

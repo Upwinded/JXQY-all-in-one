@@ -430,6 +430,7 @@ private:
     /// 单图层：预览当前 paintMpcIndex/paintFrameIndex；
     /// 全部图层+多层画笔：按 0/1/2 顺序预览三层；全部图层+标量画笔：只画一次。
     void drawBrushPreview(QPainter& painter);
+    void paintTile(int tileX, int tileY);
     void drawCoordinateOverlay(QPainter& painter);
 
     void drawDiamond(QPainter& painter, const QPoint& center, float halfW, float halfH);

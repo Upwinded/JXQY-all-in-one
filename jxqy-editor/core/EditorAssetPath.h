@@ -40,6 +40,18 @@ inline Qt::CaseSensitivity caseSensitivity(const QString& path = QString())
 #endif
 }
 
+inline bool isInternalResourceName(const QString& name)
+{
+    return name.startsWith(".jxqy_", Qt::CaseInsensitive) ||
+        name.startsWith(".jxqy-", Qt::CaseInsensitive) ||
+        name.compare(".git", Qt::CaseInsensitive) == 0 ||
+        name.compare(".gitignore", Qt::CaseInsensitive) == 0 ||
+        name.compare(".gitattributes", Qt::CaseInsensitive) == 0 ||
+        name.compare(".gitmodules", Qt::CaseInsensitive) == 0 ||
+        name.compare(".DS_Store", Qt::CaseInsensitive) == 0 ||
+        name.compare("Thumbs.db", Qt::CaseInsensitive) == 0;
+}
+
 inline QString normalizedAbsolutePath(const QString& path)
 {
     return QDir::cleanPath(QFileInfo(path).absoluteFilePath());

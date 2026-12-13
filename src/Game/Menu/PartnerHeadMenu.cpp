@@ -3,6 +3,8 @@
 #include "../Data/Global.h"
 #include "../Data/NPC.h"
 #include "../GameManager/GameManager.h"
+#include "ColumnMenu.h"
+#include "EquipMenu.h"
 
 #include <utility>
 #include <algorithm>

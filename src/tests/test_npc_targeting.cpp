@@ -101,6 +101,11 @@ bool runMapV3RuntimeTests();
 class ProjectileCollisionTestAccess
 {
 public:
+	static std::shared_ptr<NPC> nextLeapTarget(const Effect& effect)
+	{
+		return effect.findNextLeapTarget(effect.position);
+	}
+
 	static void beginFrame(EffectManager& manager)
 	{
 		manager.onPreTreatment();
@@ -677,6 +682,39 @@ bool runPartnerCombatOwnerLeashTest()
 		&& partner->fightState.get()
 		&& partner->currentCombatTarget.lock() == enemy,
 		"partner releases owner-follow priority inside the normal follow radius") && ok;
+	return ok;
+}
+
+bool runPlayerMovementFollowTest()
+{
+	bool ok = true;
+	for (bool running : { false, true })
+	{
+		GameManager game;
+		game.global.data.NPCAI = true;
+		game.map->data = std::make_shared<MapData>();
+		game.map->data->head.width = game.map->data->head.height = 16;
+		game.map->data->tile.assign(16, std::vector<MapTile>(16));
+		auto player = game.player;
+		player->setPosition({ 3, 7 }, false);
+		game.map->createDataMap();
+		auto action = makeActionWithDirections(8);
+		action.imagePackage->interval = 100;
+		action.imagePackage->frame.resize(8);
+		player->res.stand = player->res.walk = player->res.run = action;
+		player->thew = player->info.thewMax = 100;
+		player->setTime(1000);
+		if (running) player->beginRun({ 4, 7 });
+		else player->beginWalk({ 4, 7 });
+		player->setFollowName("missing leader");
+		const UTime duration = player->stepLastTime * 2;
+		ok = check(duration > 0 && (running ? player->isRunning() : player->isWalking()),
+			"player starts the requested type of movement") && ok;
+		player->setTime(player->getTime() + duration);
+		player->actionManager->update(duration);
+		ok = check(player->getPosition() == Point{ 4, 7 } && player->followNPC.empty() == !running,
+			"only walking resolves a player's missing follow target at tile entry") && ok;
+	}
 	return ok;
 }
 
@@ -1413,6 +1451,90 @@ bool runNeutralProjectileCollisionTest()
 	ok = verifyCollision(nkBattle, nrNeutral, nrHostile, 0, 0x02, true,
 		"blocked tile explodes hostile projectile while neutral fighter remains untouched") && ok;
 	return ok;
+}
+
+bool runLifeShieldBoundaryTest()
+{
+	GameManager game;
+	game.player->info.lifeMax = 100;
+	const int previousReduction = Config::partyDamageReductionPercent;
+	Config::partyDamageReductionPercent = 20;
+	bool ok = true;
+	auto npc = std::make_shared<NPC>();
+	npc->kind = nkBattle;
+	for (const auto& target : { npc, std::static_pointer_cast<NPC>(game.player) })
+	{
+		target->life = target->lifeMax = 100;
+		auto shield = std::make_shared<Effect>();
+		target->shieldEffect = shield;
+		target->shieldLife = 20;
+		target->hurtLife(7, true);
+		ok = check(target->life == 100 && target->shieldLife == 13 && !shield->vanishing,
+			"a partial hit only reduces the shield") && ok;
+		target->hurtLife(13, true);
+		ok = check(target->life == 100 && target->shieldLife == 0 &&
+			target->shieldEffect.lock() == shield && !shield->vanishing,
+			"an exact hit defers shield cleanup until the next update") && ok;
+		target->shieldLife = 10;
+		target->hurtLife(14, true);
+		ok = check(target->life == (target == npc ? 96 : 97) && target->shieldLife == 0 &&
+			target->shieldEffect.expired() && shield->vanishing,
+			"party reduction applies only to the remaining damage after shield break") && ok;
+	}
+	Config::partyDamageReductionPercent = previousReduction;
+	return ok;
+}
+
+bool runProjectileReacquisitionTest()
+{
+	GameManager game;
+	game.map->data = std::make_shared<MapData>();
+	game.map->data->head.width = game.map->data->head.height = 16;
+	game.map->data->tile.assign(16, std::vector<MapTile>(16));
+	game.player->setPosition({ 6, 4 }, false);
+	auto makeTarget = [](Point position)
+	{
+		auto npc = std::make_shared<NPC>();
+		npc->kind = nkBattle;
+		npc->relation = nrHostile;
+		npc->life = npc->lifeMax = 100;
+		npc->setPosition(position, false);
+		return npc;
+	};
+	auto removed = makeTarget({ 5, 4 });
+	auto hidden = makeTarget({ 5, 4 });
+	hidden->invisibleMilliseconds = 1000;
+	auto first = makeTarget({ 6, 4 });
+	auto second = makeTarget({ 6, 4 });
+	SceneFixtureMembers::replace(*game.npcManager, { hidden, first, second });
+	game.map->createDataMap();
+
+	// Leave the old target alive outside the list. Equidistant candidates
+	// must retain their original selection order for each kind of magic.
+	auto effect = std::make_shared<Effect>();
+	effect->position = { 4, 4 };
+	effect->target = removed;
+	effect->level = 1;
+	effect->doing = ekFlying;
+	effect->lifeTime = 10000;
+	effect->magic.attackAll = 1;
+	effect->magic.traceEnemy = 1;
+	effect->magic.traceEnemyDelayMilliseconds = 0;
+	ProjectileCollisionTestAccess::advance(*effect, 10);
+	bool ok = check(effect->target.lock() == first,
+		"trace reacquires the first visible scene NPC and rejects a detached target");
+	ok = check(ProjectileCollisionTestAccess::nextLeapTarget(*effect) == game.player,
+		"leap checks the player first on a distance tie") && ok;
+	effect->leapHitTargets.push_back(game.player);
+	effect->leapHitTargets.push_back(first);
+	ok = check(ProjectileCollisionTestAccess::nextLeapTarget(*effect) == second,
+		"leap skips invisible and already hit targets") && ok;
+	first->isVisibleByVariable = false;
+	second->scriptHidden = true;
+	game.player->invisibleMilliseconds = 1000;
+	ProjectileCollisionTestAccess::advance(*effect, 10);
+	return check(effect->target.expired() && !ProjectileCollisionTestAccess::nextLeapTarget(*effect),
+		"trace and leap release hidden targets when no candidates remain") && ok;
 }
 
 bool runInvisibleProjectileCollisionTest()
@@ -2246,12 +2368,15 @@ int main(int argc, char** argv)
 	ok = runJumpBoundaryTest() && ok;
 	ok = runNonCombatPartnerTargetingTest() && ok;
 	ok = runPartnerCombatOwnerLeashTest() && ok;
+	ok = runPlayerMovementFollowTest() && ok;
 	ok = runFollowerAttackAIGateTest() && ok;
 	ok = runProjectileTilePathTest() && ok;
 	ok = runSharedMagicHitRateTest() && ok;
 	ok = runOriginalMagicDamageTest() && ok;
 	ok = runPartyDamageReductionTest() && ok;
 	ok = runNeutralProjectileCollisionTest() && ok;
+	ok = runLifeShieldBoundaryTest() && ok;
+	ok = runProjectileReacquisitionTest() && ok;
 	ok = runInvisibleProjectileCollisionTest() && ok;
 	ok = runSweptProjectileCollisionTest() && ok;
 	ok = runProjectileCollisionRuntimeTests() && ok;

@@ -200,7 +200,8 @@ void MenuEditorWindow::finishPreviewPresentation()
         hasButtons |= component.type.contains("Button") || component.type == "CheckBox";
         hasSliders |= component.type == "Scrollbar";
         for (const QString& key : {QString("normalcolor"), QString("hovercolor"), QString("presscolor"), QString("backgroundcolor"),
-            QString("hoverbackgroundcolor"), QString("pressedbackgroundcolor"), QString("bordercolor")})
+            QString("hoverbackgroundcolor"), QString("pressedbackgroundcolor"), QString("bordercolor"),
+            QString("hoverbordercolor"), QString("pressedbordercolor")})
             if (component.rawValues.contains(key)) component.rawValues[key] = QString::number(displayColor(component.rawValues[key], component.color));
         previewCanvas->applyButtonPreviewState(component, previewButtonState->currentIndex());
         if (component.type == "Scrollbar" && !component.children.isEmpty())

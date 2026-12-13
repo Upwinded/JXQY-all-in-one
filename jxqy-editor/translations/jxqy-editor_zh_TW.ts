@@ -240,6 +240,26 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
 
 %1</translation>
     </message>
+    <message>
+        <source>导出当前游戏资源</source>
+        <translation>匯出目前遊戲資源</translation>
+    </message>
+    <message>
+        <source>当前游戏：</source>
+        <translation>目前遊戲：</translation>
+    </message>
+    <message>
+        <source>资源根目录：%1
+游戏目录：%2
+清单文件：%3</source>
+        <translation>資源根目錄：%1
+遊戲目錄：%2
+清單檔案：%3</translation>
+    </message>
+    <message>
+        <source>只导出已保存的文件，自动复制资源根目录下已有的 common 文件夹。导出时不检查资源缺失或脚本错误。</source>
+        <translation>只匯出已儲存的檔案，自動複製資源根目錄下已有的 common 資料夾。匯出時不檢查資源缺失或腳本錯誤。</translation>
+    </message>
 </context>
 <context>
     <name>AssetBrowser</name>
@@ -491,6 +511,122 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
         <source>查找资源…</source>
         <translation>查找資源…</translation>
     </message>
+    <message>
+        <source>对白头像</source>
+        <translation>對白頭像</translation>
+    </message>
+    <message>
+        <source>INI 文件</source>
+        <translation>INI 檔案</translation>
+    </message>
+    <message>
+        <source>人物与物体</source>
+        <translation>人物與物件</translation>
+    </message>
+    <message>
+        <source>仅当前游戏</source>
+        <translation>僅目前遊戲</translation>
+    </message>
+    <message>
+        <source>仅预览</source>
+        <translation>僅預覽</translation>
+    </message>
+    <message>
+        <source>修改将保存到：%1</source>
+        <translation>修改將儲存至：%1</translation>
+    </message>
+    <message>
+        <source>全部类型</source>
+        <translation>全部類型</translation>
+    </message>
+    <message>
+        <source>其他文件</source>
+        <translation>其他檔案</translation>
+    </message>
+    <message>
+        <source>刷新资源列表</source>
+        <translation>重新整理資源清單</translation>
+    </message>
+    <message>
+        <source>剧情脚本</source>
+        <translation>劇情腳本</translation>
+    </message>
+    <message>
+        <source>包含依赖资源</source>
+        <translation>包含相依資源</translation>
+    </message>
+    <message>
+        <source>图片保存到：%1（IMG）</source>
+        <translation>圖片儲存至：%1（IMG）</translation>
+    </message>
+    <message>
+        <source>地图</source>
+        <translation>地圖</translation>
+    </message>
+    <message>
+        <source>按分类</source>
+        <translation>依分類</translation>
+    </message>
+    <message>
+        <source>按目录</source>
+        <translation>依目錄</translation>
+    </message>
+    <message>
+        <source>搜索文件名或路径…</source>
+        <translation>搜尋檔名或路徑…</translation>
+    </message>
+    <message>
+        <source>本地</source>
+        <translation>本機</translation>
+    </message>
+    <message>
+        <source>来源：%1</source>
+        <translation>來源：%1</translation>
+    </message>
+    <message>
+        <source>正在查找资源…</source>
+        <translation>正在尋找資源…</translation>
+    </message>
+    <message>
+        <source>武功</source>
+        <translation>武功</translation>
+    </message>
+    <message>
+        <source>没有匹配的文件</source>
+        <translation>沒有符合的檔案</translation>
+    </message>
+    <message>
+        <source>浏览对白头像…</source>
+        <translation>瀏覽對白頭像…</translation>
+    </message>
+    <message>
+        <source>浏览当前游戏的实际文件夹</source>
+        <translation>瀏覽目前遊戲的實際資料夾</translation>
+    </message>
+    <message>
+        <source>游戏界面</source>
+        <translation>遊戲介面</translation>
+    </message>
+    <message>
+        <source>物品与商店</source>
+        <translation>物品與商店</translation>
+    </message>
+    <message>
+        <source>界面依赖优先，本地副本可能不生效</source>
+        <translation>介面相依資源優先，本機副本可能不生效</translation>
+    </message>
+    <message>
+        <source>脚本与文本</source>
+        <translation>腳本與文字</translation>
+    </message>
+    <message>
+        <source>视频</source>
+        <translation>影片</translation>
+    </message>
+    <message>
+        <source>仅看本地覆盖</source>
+        <translation>僅看本機覆寫</translation>
+    </message>
 </context>
 <context>
     <name>AssetDragDrop</name>
@@ -534,13 +670,15 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
     <name>AssetReferenceDialog</name>
     <message>
         <location filename="../ui/AssetReferenceDialog.cpp" line="+182"/>
-        <source>资源引用搜索</source>
-        <translation>資源引用搜尋</translation>
+        <source>错误资源引用检查</source>
+        <translation>錯誤資源引用檢查</translation>
     </message>
     <message>
         <location line="+1"/>
-        <source>已扫描 %1/%2 个文件（INI %3，Lua %4），静态引用 %5，缺失 %6，Lua 字面量候选 %7，动态拼接 %8，问题 %9；耗时 %10 ms。缺失只表示本工具固定字段在当前内容根顺序中没有命中，不代表项目完整性或可启动性。</source>
-        <translation>已掃描 %1/%2 個檔案（INI %3，Lua %4），靜態引用 %5，缺少 %6，Lua 字面量候選 %7，動態串接 %8，問題 %9；耗時 %10 ms。缺少只表示本工具固定欄位在目前內容根目錄順序中沒有命中，不代表專案完整性或可啟動性。</translation>
+        <source>已检查 %1 个文件。缺失引用 %2，路径无效 %3，其他问题 %4。
+检查范围为当前游戏中可识别的资源字段。Lua 字符串作为候选显示。</source>
+        <translation>已檢查 %1 個檔案。缺少引用 %2，路徑無效 %3，其他問題 %4。
+檢查範圍為目前遊戲中可識別的資源欄位。Lua 字串會列為候選項目。</translation>
     </message>
     <message>
         <location line="+15"/>
@@ -549,8 +687,8 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
     </message>
     <message>
         <location line="+1"/>
-        <source>只显示缺失的静态引用</source>
-        <translation>僅顯示缺少的靜態引用</translation>
+        <source>只显示问题</source>
+        <translation>只顯示問題</translation>
     </message>
     <message>
         <location line="+2"/>
@@ -609,8 +747,8 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
     </message>
     <message>
         <location line="+2"/>
-        <source>非法引用</source>
-        <translation>非法引用</translation>
+        <source>路径无效</source>
+        <translation>路徑無效</translation>
     </message>
 </context>
 <context>
@@ -651,6 +789,10 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
         <location line="+9"/>
         <source>文本不是有效的 UTF-8</source>
         <translation>文字不是有效的 UTF-8</translation>
+    </message>
+    <message>
+        <source>当前游戏目录不可用</source>
+        <translation>目前遊戲目錄不可用</translation>
     </message>
 </context>
 <context>
@@ -1344,6 +1486,88 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
     <message>
         <source>[Lua] %1 - 已复制</source>
         <translation type="vanished">[Lua] %1 - 已複製</translation>
+    </message>
+    <message>
+        <source>导入并转换资源</source>
+        <translation>匯入並轉換資源</translation>
+    </message>
+    <message>
+        <source>转换目录</source>
+        <translation>轉換目錄</translation>
+    </message>
+    <message>
+        <source>我确认原始资源只读，完整转换结果将替换上述输出目录中的内容</source>
+        <translation>我確認原始資源唯讀，完整轉換結果將取代上述輸出目錄中的內容</translation>
+    </message>
+    <message>
+        <source>配置文件：%1
+原始资源目录（只读）：%2
+资源根目录：%3
+当前游戏：%4
+输出目录：%5
+请选择空目录或上次转换的输出目录，不能使用包含多个游戏的资源根目录。</source>
+        <translation>設定檔：%1
+原始資源目錄（唯讀）：%2
+資源根目錄：%3
+目前遊戲：%4
+輸出目錄：%5
+請選擇空目錄或上次轉換的輸出目錄，不能使用包含多個遊戲的資源根目錄。</translation>
+    </message>
+    <message>
+        <source>导入设置已失效</source>
+        <translation>匯入設定已失效</translation>
+    </message>
+    <message>
+        <source>源目录或输出目录已变化，请关闭并重新打开资源格式转换窗口。</source>
+        <translation>來源目錄或輸出目錄已變更，請關閉並重新開啟資源格式轉換視窗。</translation>
+    </message>
+    <message>
+        <source>确认导入并转换资源</source>
+        <translation>確認匯入並轉換資源</translation>
+    </message>
+    <message>
+        <source>即将只读扫描：
+%1
+
+并用完整转换结果替换以下目录中的内容：
+%2
+
+现有输出仅在它为空或属于既有转换结果时才会被替换。是否继续？</source>
+        <translation>即將唯讀掃描：
+%1
+
+並用完整轉換結果取代以下目錄中的內容：
+%2
+
+現有輸出僅在它為空或屬於既有轉換結果時才會被取代。是否繼續？</translation>
+    </message>
+    <message>
+        <source>无法开始导入</source>
+        <translation>無法開始匯入</translation>
+    </message>
+    <message>
+        <source>当前无法开始导入资源。</source>
+        <translation>目前無法開始匯入資源。</translation>
+    </message>
+    <message>
+        <source>资源目录当前不可写，且无法恢复导入状态：%1</source>
+        <translation>資源目錄目前不可寫，且無法恢復匯入狀態：%1</translation>
+    </message>
+    <message>
+        <source>请从“游戏”菜单重新选择输出目录。</source>
+        <translation>請從「遊戲」選單重新選擇輸出目錄。</translation>
+    </message>
+    <message>
+        <source>[导入] 输出已保存，但更新资源目录失败：%1</source>
+        <translation>[匯入] 輸出已儲存，但更新資源目錄失敗：%1</translation>
+    </message>
+    <message>
+        <source>
+
+转换结果已保存，但未切换到新目录：%1</source>
+        <translation>
+
+轉換結果已儲存，但未切換到新目錄：%1</translation>
     </message>
 </context>
 <context>
@@ -3188,6 +3412,26 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
         <source>试玩</source>
         <translation>試玩</translation>
     </message>
+    <message>
+        <source>会话信息</source>
+        <translation>工作階段資訊</translation>
+    </message>
+    <message>
+        <source>暂无试玩输出</source>
+        <translation>尚無試玩輸出</translation>
+    </message>
+    <message>
+        <source>未设置场景</source>
+        <translation>未設定場景</translation>
+    </message>
+    <message>
+        <source>请先选择游戏或 MOD</source>
+        <translation>請先選擇遊戲或 MOD</translation>
+    </message>
+    <message>
+        <source>选择…</source>
+        <translation>選擇…</translation>
+    </message>
 </context>
 <context>
     <name>DialogueEditorWindow</name>
@@ -3613,6 +3857,18 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
     <message>
         <source>部分文件无法读取，未更新引用。</source>
         <translation>部分文件無法讀取，未更新引用。</translation>
+    </message>
+    <message>
+        <source>无法写入当前游戏的对话目录。</source>
+        <translation>無法寫入目前遊戲的對話目錄。</translation>
+    </message>
+    <message>
+        <source>切换游戏或资源目录</source>
+        <translation>切換遊戲或資源目錄</translation>
+    </message>
+    <message>
+        <source>当前对话已修改。切换游戏或资源目录前是否保存？</source>
+        <translation>目前對話已修改。切換遊戲或資源目錄前是否儲存？</translation>
     </message>
 </context>
 <context>
@@ -4729,6 +4985,10 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
         <source>当前设置无需更改。</source>
         <translation>目前設定不需要變更。</translation>
     </message>
+    <message>
+        <source>选择要用 UPEdit-JXQY 打开的文件类型。仅对当前 Windows 用户生效。关闭窗口不会自动应用更改。</source>
+        <translation>選擇要用 UPEdit-JXQY 開啟的檔案類型。僅對目前 Windows 使用者生效。關閉視窗不會自動套用變更。</translation>
+    </message>
 </context>
 <context>
     <name>FilePickerHelper</name>
@@ -5010,12 +5270,36 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
         <translation>查找資源</translation>
     </message>
     <message>
+        <source>对白头像</source>
+        <translation>對白頭像</translation>
+    </message>
+    <message>
+        <source>编号 %1</source>
+        <translation>編號 %1</translation>
+    </message>
+    <message>
+        <source>无编号</source>
+        <translation>無編號</translation>
+    </message>
+    <message>
         <source>没有匹配的资源，请换一个文件名或路径。</source>
         <translation>沒有匹配的資源，請換一個文件名或路徑。</translation>
     </message>
     <message>
         <source>输入文件名或路径。项目和基础内容一起查找，同名文件只显示当前生效版本。</source>
         <translation>輸入文件名或路徑。項目和基礎內容一起查找，同名文件只顯示當前生效版本。</translation>
+    </message>
+    <message>
+        <source>图下的编号可以直接用在对白脚本里。</source>
+        <translation>圖下的編號可以直接用在對白腳本裡。</translation>
+    </message>
+    <message>
+        <source>按文件名或路径查找。</source>
+        <translation>按檔案名稱或路徑查找。</translation>
+    </message>
+    <message>
+        <source>找不到资源目录。请在“游戏 → 选择资源目录”中选择资源根目录或游戏文件夹。</source>
+        <translation>找不到資源目錄。請在「遊戲 → 選擇資源目錄」中選擇資源根目錄或遊戲資料夾。</translation>
     </message>
 </context>
 <context>
@@ -6027,6 +6311,30 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
     <message>
         <source>部分文件无法读取，未更新引用。</source>
         <translation>部分文件無法讀取，未更新引用。</translation>
+    </message>
+    <message>
+        <source>双击左侧列表打开物品或商店，也可以新建。</source>
+        <translation>按兩下左側清單開啟物品或商店，也可以新增。</translation>
+    </message>
+    <message>
+        <source>请先选择游戏，再打开该游戏物品或商店目录中的文件。</source>
+        <translation>請先選擇遊戲，再開啟該遊戲物品或商店目錄中的檔案。</translation>
+    </message>
+    <message>
+        <source>只能删除当前游戏中的文件。</source>
+        <translation>只能刪除目前遊戲中的檔案。</translation>
+    </message>
+    <message>
+        <source>新物品必须保存到当前游戏的物品目录。</source>
+        <translation>新物品必須儲存到目前遊戲的物品目錄。</translation>
+    </message>
+    <message>
+        <source>切换游戏或资源目录</source>
+        <translation>切換遊戲或資源目錄</translation>
+    </message>
+    <message>
+        <source>当前物品或商店已修改。切换游戏或资源目录前是否保存？</source>
+        <translation>目前物品或商店已修改。切換遊戲或資源目錄前是否儲存？</translation>
     </message>
 </context>
 <context>
@@ -7598,6 +7906,14 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
         <source>选择图片创建动画（按选择顺序）</source>
         <translation>選擇圖片建立動畫（按選擇順序）</translation>
     </message>
+    <message>
+        <source>当前游戏优先使用依赖包的界面，无法直接覆盖这张图片。请检查界面设置或使用另存为。</source>
+        <translation>目前遊戲優先使用相依包的介面，無法直接覆寫這張圖片。請檢查介面設定或使用另存新檔。</translation>
+    </message>
+    <message>
+        <source>这张图片属于其他游戏，请切换游戏或使用另存为。</source>
+        <translation>這張圖片屬於其他遊戲，請切換遊戲或使用另存新檔。</translation>
+    </message>
 </context>
 <context>
     <name>ImageFramePreviewWidget</name>
@@ -8911,6 +9227,32 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
         <source>请检查关联路径和参数：文件使用相对路径，数值使用非负整数，概率为0至100。当前输入已保留。</source>
         <translation>請檢查關聯路徑和參數：文件使用相對路徑，數值使用非負整數，概率為0至100。當前輸入已保留。</translation>
     </message>
+    <message>
+        <source>双击左侧列表打开武功，也可以新建。</source>
+        <translation>按兩下左側清單開啟武功，也可以新增。</translation>
+    </message>
+    <message>
+        <source>请先选择游戏，再打开该游戏武功目录中的文件。</source>
+        <translation>請先選擇遊戲，再開啟該遊戲武功目錄中的檔案。</translation>
+    </message>
+    <message>
+        <source>只能删除当前游戏中的武功文件。</source>
+        <translation>只能刪除目前遊戲中的武功檔案。</translation>
+    </message>
+    <message>
+        <source>
+删除本地副本后，依赖游戏中的同名武功将重新生效。</source>
+        <translation>
+刪除本機副本後，依賴遊戲中的同名武功將重新生效。</translation>
+    </message>
+    <message>
+        <source>切换游戏或资源目录</source>
+        <translation>切換遊戲或資源目錄</translation>
+    </message>
+    <message>
+        <source>当前武功已修改。切换游戏或资源目录前是否保存？</source>
+        <translation>目前武功已修改。切換遊戲或資源目錄前是否儲存？</translation>
+    </message>
 </context>
 <context>
     <name>MagicRangePreview</name>
@@ -9459,13 +9801,13 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
     </message>
     <message>
         <location line="+8"/>
-        <source>资源引用搜索...</source>
-        <translation>資源引用搜尋...</translation>
+        <source>错误资源引用检查…</source>
+        <translation>錯誤資源引用檢查…</translation>
     </message>
     <message>
         <location line="+3"/>
-        <source>扫描当前活动内容根中的已知资源引用</source>
-        <translation>掃描目前作用中內容根目錄中的已知資源引用</translation>
+        <source>找出当前游戏中缺失或无效的资源引用</source>
+        <translation>找出目前遊戲中缺少或無效的資源引用</translation>
     </message>
     <message>
         <location line="+8"/>
@@ -9515,11 +9857,6 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
         <location line="+9"/>
         <source>工具(&amp;T)</source>
         <translation>工具(&amp;T)</translation>
-    </message>
-    <message>
-        <location line="+4"/>
-        <source>查找</source>
-        <translation>尋找</translation>
     </message>
     <message>
         <location line="+89"/>
@@ -10212,25 +10549,25 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
         <location line="+224"/>
         <location line="+19"/>
         <location line="+56"/>
-        <source>资源引用搜索</source>
-        <translation>資源引用搜尋</translation>
+        <source>错误资源引用检查</source>
+        <translation>錯誤資源引用檢查</translation>
     </message>
     <message>
         <location line="-74"/>
-        <source>请先打开项目或配置可用的资源目录。</source>
-        <translation>請先開啟專案或設定可用的資源目錄。</translation>
+        <source>请先打开要检查的游戏或 MOD。</source>
+        <translation>請先開啟要檢查的遊戲或 MOD。</translation>
     </message>
     <message>
         <location line="+11"/>
-        <source>资源目录中存在未能安全恢复的保存事务，无法枚举资源引用：
+        <source>资源目录的保存事务恢复失败，无法检查资源引用。
 %1</source>
-        <translation>資源目錄中存在無法安全恢復的儲存交易，無法列舉資源參照：
+        <translation>資源目錄的儲存交易恢復失敗，無法檢查資源引用。
 %1</translation>
     </message>
     <message>
         <location line="+5"/>
-        <source>正在枚举资源引用...</source>
-        <translation>正在列舉資源引用...</translation>
+        <source>正在检查资源引用…</source>
+        <translation>正在檢查資源引用…</translation>
     </message>
     <message>
         <location line="+0"/>
@@ -10239,15 +10576,15 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
     </message>
     <message>
         <location line="+18"/>
-        <source>正在扫描 %1
+        <source>正在检查 %1
 %2 / %3</source>
-        <translation>正在掃描 %1
+        <translation>正在檢查 %1
 %2 / %3</translation>
     </message>
     <message>
         <location line="+17"/>
-        <source>资源引用搜索已取消；项目和文件均未修改。</source>
-        <translation>資源引用搜尋已取消；專案和檔案均未修改。</translation>
+        <source>资源引用检查已取消</source>
+        <translation>資源引用檢查已取消</translation>
     </message>
     <message>
         <location line="+7"/>
@@ -10268,8 +10605,8 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
     </message>
     <message>
         <location line="+23"/>
-        <source>资源引用搜索完成：静态引用 %1，缺失 %2，问题 %3。</source>
-        <translation>資源引用搜尋完成：靜態引用 %1，缺少 %2，問題 %3。</translation>
+        <source>资源引用检查完成</source>
+        <translation>資源引用檢查完成</translation>
     </message>
     <message>
         <location line="+11"/>
@@ -10579,8 +10916,8 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
     </message>
     <message>
         <location line="+38"/>
-        <source>设置游戏资源文件夹路径，编辑器将从此目录加载图片和INI等资源</source>
-        <translation>設定遊戲資源資料夾，編輯器將由此載入圖片與 INI 等資源</translation>
+        <source>选择包含游戏或 MOD 文件夹的目录（例如 assets）</source>
+        <translation>選擇包含遊戲或 MOD 資料夾的目錄（例如 assets）</translation>
     </message>
     <message>
         <location line="+19"/>
@@ -11626,6 +11963,896 @@ UPEdit 系列作品，由 Upwinded 開發。</translation>
     <message>
         <source>正在准备当前列表，包括未保存的修改…</source>
         <translation>正在準備當前列表，包括未保存的修改…</translation>
+    </message>
+    <message>
+        <source>资源</source>
+        <translation>資源</translation>
+    </message>
+    <message>
+        <source>打开资源目录…</source>
+        <translation>開啟資源資料夾…</translation>
+    </message>
+    <message>
+        <source>先选存放游戏或 MOD 文件夹的目录（例如 assets）。有多个游戏或 MOD 时，再从列表选择。</source>
+        <translation>先選擇存放遊戲或 MOD 資料夾的目錄（例如 assets）。如果有多個遊戲或 MOD，再從清單選擇。</translation>
+    </message>
+    <message>
+        <source>当前游戏或 MOD：%1</source>
+        <translation>目前遊戲或 MOD：%1</translation>
+    </message>
+    <message>
+        <source>选择游戏或 MOD</source>
+        <translation>選擇遊戲或 MOD</translation>
+    </message>
+    <message>
+        <source>选择你要编辑的游戏或 MOD</source>
+        <translation>選擇要編輯的遊戲或 MOD</translation>
+    </message>
+    <message>
+        <source>已打开 %1</source>
+        <translation>已開啟 %1</translation>
+    </message>
+    <message>
+        <source>找不到资源目录，或无法打开。
+%1</source>
+        <translation>找不到資源資料夾，或無法開啟。
+%1</translation>
+    </message>
+    <message>
+        <source>选择游戏或 MOD…</source>
+        <translation>選擇遊戲或 MOD…</translation>
+    </message>
+    <message>
+        <source>在当前资源目录中选择或切换游戏</source>
+        <translation>在目前的資源資料夾中選擇或切換遊戲</translation>
+    </message>
+    <message>
+        <source>删除当前游戏或 MOD…</source>
+        <translation>刪除目前的遊戲或 MOD…</translation>
+    </message>
+    <message>
+        <source>确认后将当前游戏或 MOD 目录移入系统回收站</source>
+        <translation>確認後將目前的遊戲或 MOD 資料夾移至資源回收筒</translation>
+    </message>
+    <message>
+        <source>资源目录 %1
+请选择要编辑的游戏或 MOD。</source>
+        <translation>資源資料夾 %1
+請選擇要編輯的遊戲或 MOD。</translation>
+    </message>
+    <message>
+        <source>资源目录 %1</source>
+        <translation>資源資料夾 %1</translation>
+    </message>
+    <message>
+        <source>删除游戏或 MOD</source>
+        <translation>刪除遊戲或 MOD</translation>
+    </message>
+    <message>
+        <source>将“%1”移入系统回收站？
+
+%2</source>
+        <translation>將「%1」移至資源回收筒？
+
+%2</translation>
+    </message>
+    <message>
+        <source>移入回收站</source>
+        <translation>移至資源回收筒</translation>
+    </message>
+    <message>
+        <source>只能删除资源目录下的实际游戏子目录。</source>
+        <translation>請選擇資源資料夾下的實際遊戲子資料夾。</translation>
+    </message>
+    <message>
+        <source>试玩或资源转换仍在进行，请稍后再删除。</source>
+        <translation>試玩或資源轉換仍在進行，請稍後再刪除。</translation>
+    </message>
+    <message>
+        <source>当前游戏已切换，请重新选择后再删除。</source>
+        <translation>目前的遊戲已切換，請重新選擇後再刪除。</translation>
+    </message>
+    <message>
+        <source>资源转换尚未结束，请稍后再删除。</source>
+        <translation>資源轉換尚未結束，請稍後再刪除。</translation>
+    </message>
+    <message>
+        <source>无法读取当前资源目录。
+%1</source>
+        <translation>無法讀取目前的資源資料夾。
+%1</translation>
+    </message>
+    <message>
+        <source>该目录包含资源集合的公共资源，无法删除。</source>
+        <translation>此資料夾含有共用資源，無法刪除。</translation>
+    </message>
+    <message>
+        <source>选中的游戏资源已改变，请重新选择后再试。</source>
+        <translation>選取的遊戲資源已變更，請重新選擇。</translation>
+    </message>
+    <message>
+        <source>以下游戏或 MOD 仍引用该资源，无法删除。
+%1</source>
+        <translation>以下遊戲或 MOD 仍參照此資源，無法刪除。
+%1</translation>
+    </message>
+    <message>
+        <source>无法将目录移入系统回收站。
+%1</source>
+        <translation>無法將資料夾移至資源回收筒。
+%1</translation>
+    </message>
+    <message>
+        <source>无法删除游戏或 MOD</source>
+        <translation>無法刪除遊戲或 MOD</translation>
+    </message>
+    <message>
+        <source>已移入系统回收站 %1</source>
+        <translation>已移至資源回收筒 %1</translation>
+    </message>
+    <message>
+        <source>打开外部文件</source>
+        <translation>開啟外部檔案</translation>
+    </message>
+    <message>
+        <source>此文件不属于当前游戏。仍要打开吗？
+%1</source>
+        <translation>此檔案不屬於目前的遊戲。仍要開啟嗎？
+%1</translation>
+    </message>
+    <message>
+        <source>发布资源</source>
+        <translation>發佈資源</translation>
+    </message>
+    <message>
+        <source>请先切换到要发布的游戏或 MOD。</source>
+        <translation>請先切換到要發佈的遊戲或 MOD。</translation>
+    </message>
+    <message>
+        <source>发布前确认</source>
+        <translation>發佈前確認</translation>
+    </message>
+    <message>
+        <source>以下内容尚未保存，直接发布只会包含磁盘上的版本。
+
+%1</source>
+        <translation>以下內容尚未儲存，直接發佈只會包含磁碟上的版本。
+
+%1</translation>
+    </message>
+    <message>
+        <source>使用已保存版本</source>
+        <translation>使用已儲存版本</translation>
+    </message>
+    <message>
+        <source>MOD</source>
+        <translation>MOD</translation>
+    </message>
+    <message>
+        <source>NPC 与物体</source>
+        <translation>NPC 與物件</translation>
+    </message>
+    <message>
+        <source>、</source>
+        <translation>、</translation>
+    </message>
+    <message>
+        <source>使用说明</source>
+        <translation>使用說明</translation>
+    </message>
+    <message>
+        <source>例如 MY_MOD，仅使用英文字母、数字和下划线</source>
+        <translation>例如 MY_MOD，僅使用英文字母、數字和底線</translation>
+    </message>
+    <message>
+        <source>保存</source>
+        <translation>儲存</translation>
+    </message>
+    <message>
+        <source>保存全部</source>
+        <translation>全部儲存</translation>
+    </message>
+    <message>
+        <source>保存当前编辑页</source>
+        <translation>儲存目前編輯頁</translation>
+    </message>
+    <message>
+        <source>公共资源</source>
+        <translation>共用資源</translation>
+    </message>
+    <message>
+        <source>内容依赖</source>
+        <translation>內容相依</translation>
+    </message>
+    <message>
+        <source>创建位置</source>
+        <translation>建立位置</translation>
+    </message>
+    <message>
+        <source>创建并编辑</source>
+        <translation>建立並編輯</translation>
+    </message>
+    <message>
+        <source>创建游戏配置。选择基础游戏可复用它的资源，独立游戏需要自行添加地图、脚本和素材。</source>
+        <translation>建立遊戲設定。選擇基礎遊戲可沿用它的資源，獨立遊戲需要自行加入地圖、腳本和素材。</translation>
+    </message>
+    <message>
+        <source>删除…</source>
+        <translation>刪除…</translation>
+    </message>
+    <message>
+        <source>发布设置</source>
+        <translation>發佈設定</translation>
+    </message>
+    <message>
+        <source>另存为…</source>
+        <translation>另存新檔…</translation>
+    </message>
+    <message>
+        <source>名称</source>
+        <translation>名稱</translation>
+    </message>
+    <message>
+        <source>在“游戏”菜单中选择资源目录，打开已有游戏，或新建游戏和 MOD。
+
+双击左侧的文件，或从“内容编辑”选择编辑器。保存依赖资源时，会在当前游戏中创建副本。
+
+从“试玩”选择场景，在“发布”中填写版本信息并生成资源包。</source>
+        <translation>在「遊戲」選單中選擇資源目錄，開啟現有遊戲，或建立新遊戲和 MOD。
+
+按兩下左側檔案，或從「內容編輯」選擇編輯器。儲存相依資源時，會在目前遊戲中建立副本。
+
+從「試玩」選擇場景，在「發佈」中填寫版本資訊並產生資源包。</translation>
+    </message>
+    <message>
+        <source>在当前游戏中查找脚本并预览替换结果</source>
+        <translation>搜尋目前遊戲的腳本並預覽取代結果</translation>
+    </message>
+    <message>
+        <source>基础游戏</source>
+        <translation>基礎遊戲</translation>
+    </message>
+    <message>
+        <source>导入已有游戏</source>
+        <translation>匯入現有遊戲</translation>
+    </message>
+    <message>
+        <source>导入已有游戏…</source>
+        <translation>匯入現有遊戲…</translation>
+    </message>
+    <message>
+        <source>将“%1”复制到以下目录？保留原文件，不复制玩家存档和编辑器数据。
+%2</source>
+        <translation>將「%1」複製到下列目錄？保留原始檔案，略過玩家存檔和編輯器資料。
+%2</translation>
+    </message>
+    <message>
+        <source>尚未切换游戏。可以稍后打开目录 %1。</source>
+        <translation>尚未切換遊戲。可以稍後開啟目錄 %1。</translation>
+    </message>
+    <message>
+        <source>已关闭资源目录</source>
+        <translation>已關閉資源目錄</translation>
+    </message>
+    <message>
+        <source>当前游戏：%1</source>
+        <translation>目前遊戲：%1</translation>
+    </message>
+    <message>
+        <source>恢复默认布局</source>
+        <translation>還原預設配置</translation>
+    </message>
+    <message>
+        <source>所有修改已保存</source>
+        <translation>所有修改已儲存</translation>
+    </message>
+    <message>
+        <source>打开所在目录</source>
+        <translation>開啟所在目錄</translation>
+    </message>
+    <message>
+        <source>打开文件</source>
+        <translation>開啟檔案</translation>
+    </message>
+    <message>
+        <source>打开文件…</source>
+        <translation>開啟檔案…</translation>
+    </message>
+    <message>
+        <source>打开游戏资源</source>
+        <translation>開啟遊戲資源</translation>
+    </message>
+    <message>
+        <source>搜索游戏名称、ID 或文件夹</source>
+        <translation>搜尋遊戲名稱、ID 或資料夾</translation>
+    </message>
+    <message>
+        <source>文件夹</source>
+        <translation>資料夾</translation>
+    </message>
+    <message>
+        <source>新建失败</source>
+        <translation>建立失敗</translation>
+    </message>
+    <message>
+        <source>新建游戏或 MOD</source>
+        <translation>新增遊戲或 MOD</translation>
+    </message>
+    <message>
+        <source>新建游戏或 MOD…</source>
+        <translation>新增遊戲或 MOD…</translation>
+    </message>
+    <message>
+        <source>无法写入游戏配置。%1</source>
+        <translation>無法寫入遊戲設定。%1</translation>
+    </message>
+    <message>
+        <source>无法复制文件 %1</source>
+        <translation>無法複製檔案 %1</translation>
+    </message>
+    <message>
+        <source>无法复制目录 %1</source>
+        <translation>無法複製目錄 %1</translation>
+    </message>
+    <message>
+        <source>无法完成导入，请检查游戏配置和目标目录。</source>
+        <translation>無法完成匯入，請檢查遊戲設定和目標目錄。</translation>
+    </message>
+    <message>
+        <source>无法导入游戏</source>
+        <translation>無法匯入遊戲</translation>
+    </message>
+    <message>
+        <source>无法读取资源目录</source>
+        <translation>無法讀取資源目錄</translation>
+    </message>
+    <message>
+        <source>无，创建独立游戏</source>
+        <translation>無，建立獨立遊戲</translation>
+    </message>
+    <message>
+        <source>显示公共资源包</source>
+        <translation>顯示共用資源包</translation>
+    </message>
+    <message>
+        <source>更换目录…</source>
+        <translation>變更目錄…</translation>
+    </message>
+    <message>
+        <source>最近打开的游戏</source>
+        <translation>最近開啟的遊戲</translation>
+    </message>
+    <message>
+        <source>最近编辑的文件</source>
+        <translation>最近編輯的檔案</translation>
+    </message>
+    <message>
+        <source>正在复制游戏资源…</source>
+        <translation>正在複製遊戲資源…</translation>
+    </message>
+    <message>
+        <source>没有匹配的游戏。可更换目录或新建游戏。</source>
+        <translation>沒有符合的遊戲。可變更目錄或新增遊戲。</translation>
+    </message>
+    <message>
+        <source>游戏</source>
+        <translation>遊戲</translation>
+    </message>
+    <message>
+        <source>游戏 ID</source>
+        <translation>遊戲 ID</translation>
+    </message>
+    <message>
+        <source>游戏(&amp;G)</source>
+        <translation>遊戲(&amp;G)</translation>
+    </message>
+    <message>
+        <source>游戏名称</source>
+        <translation>遊戲名稱</translation>
+    </message>
+    <message>
+        <source>游戏已添加</source>
+        <translation>遊戲已加入</translation>
+    </message>
+    <message>
+        <source>游戏管理</source>
+        <translation>遊戲管理</translation>
+    </message>
+    <message>
+        <source>游戏管理与切换…</source>
+        <translation>管理與切換遊戲…</translation>
+    </message>
+    <message>
+        <source>游戏设置</source>
+        <translation>遊戲設定</translation>
+    </message>
+    <message>
+        <source>游戏配置无效，请检查 game_profile.ini。</source>
+        <translation>遊戲設定無效，請檢查 game_profile.ini。</translation>
+    </message>
+    <message>
+        <source>版本</source>
+        <translation>版本</translation>
+    </message>
+    <message>
+        <source>生成资源包…</source>
+        <translation>產生資源包…</translation>
+    </message>
+    <message>
+        <source>类型</source>
+        <translation>類型</translation>
+    </message>
+    <message>
+        <source>编辑游戏配置原文…</source>
+        <translation>編輯遊戲設定原文…</translation>
+    </message>
+    <message>
+        <source>脚本搜索与替换...</source>
+        <translation>腳本搜尋與取代…</translation>
+    </message>
+    <message>
+        <source>设置当前游戏的基本信息、资源依赖和运行规则</source>
+        <translation>設定目前遊戲的基本資訊、資源相依及執行規則</translation>
+    </message>
+    <message>
+        <source>设置试玩地图、玩家起点和默认场景</source>
+        <translation>設定試玩地圖、玩家起點和預設場景</translation>
+    </message>
+    <message>
+        <source>试玩(&amp;P)</source>
+        <translation>試玩(&amp;P)</translation>
+    </message>
+    <message>
+        <source>试玩当前内容或默认场景</source>
+        <translation>試玩目前內容或預設場景</translation>
+    </message>
+    <message>
+        <source>试玩指定场景</source>
+        <translation>試玩指定場景</translation>
+    </message>
+    <message>
+        <source>该 ID 或目录已存在，或无法读取资源目录。</source>
+        <translation>該 ID 或目錄已存在，或無法讀取資源目錄。</translation>
+    </message>
+    <message>
+        <source>该 ID 或目录已存在，请换一个 ID。</source>
+        <translation>該 ID 或目錄已存在，請更換 ID。</translation>
+    </message>
+    <message>
+        <source>请先移除链接或目录联接。%1</source>
+        <translation>請先移除連結或目錄接合點。%1</translation>
+    </message>
+    <message>
+        <source>请填写可用的游戏 ID。</source>
+        <translation>請填寫可用的遊戲 ID。</translation>
+    </message>
+    <message>
+        <source>请检查目录权限、游戏 ID 和基础游戏是否仍然可用。</source>
+        <translation>請檢查目錄權限、遊戲 ID 和基礎遊戲是否仍然可用。</translation>
+    </message>
+    <message>
+        <source>请选择存放各个游戏的上级目录。</source>
+        <translation>請選擇存放各遊戲的上層目錄。</translation>
+    </message>
+    <message>
+        <source>请选择独立的游戏目录和有效的资源根目录。</source>
+        <translation>請選擇獨立的遊戲目錄和有效的資源根目錄。</translation>
+    </message>
+    <message>
+        <source>资源目录  %1</source>
+        <translation>資源目錄  %1</translation>
+    </message>
+    <message>
+        <source>进入编辑</source>
+        <translation>進入編輯</translation>
+    </message>
+    <message>
+        <source>选择含 game_profile.ini 的游戏文件夹</source>
+        <translation>選擇含 game_profile.ini 的遊戲資料夾</translation>
+    </message>
+    <message>
+        <source>选择存放游戏或 MOD 的文件夹，例如 assets。也可以直接打开某个游戏的文件夹。</source>
+        <translation>選擇存放遊戲或 MOD 的資料夾，例如 assets。也可以直接開啟某個遊戲的資料夾。</translation>
+    </message>
+    <message>
+        <source>选择导入到的资源根目录</source>
+        <translation>選擇匯入的資源根目錄</translation>
+    </message>
+    <message>
+        <source>选择或新建游戏</source>
+        <translation>選擇或新增遊戲</translation>
+    </message>
+    <message>
+        <source>选择新游戏的资源根目录</source>
+        <translation>選擇新遊戲的資源根目錄</translation>
+    </message>
+    <message>
+        <source>选择游戏…</source>
+        <translation>選擇遊戲…</translation>
+    </message>
+    <message>
+        <source>选择资源目录</source>
+        <translation>選擇資源目錄</translation>
+    </message>
+    <message>
+        <source>选择资源目录…</source>
+        <translation>選擇資源目錄…</translation>
+    </message>
+    <message>
+        <source>请先关闭该游戏的文件。
+%1</source>
+        <translation>請先關閉該遊戲的檔案。
+%1</translation>
+    </message>
+    <message>
+        <source>当前游戏还没有地图，请先创建或导入地图。</source>
+        <translation>目前遊戲還沒有地圖，請先建立或匯入地圖。</translation>
+    </message>
+    <message>
+        <source>请先选择游戏或 MOD。</source>
+        <translation>請先選擇遊戲或 MOD。</translation>
+    </message>
+    <message>
+        <source>选择其他地图…</source>
+        <translation>選擇其他地圖…</translation>
+    </message>
+    <message>
+        <source>公共资源不能单独试玩，请切换到游戏或 MOD</source>
+        <translation>共用資源無法單獨試玩，請切換到遊戲或 MOD</translation>
+    </message>
+    <message>
+        <source>当前商店：%1</source>
+        <translation>目前商店：%1</translation>
+    </message>
+    <message>
+        <source>当前地图不在当前游戏目录中，无法直接试玩。</source>
+        <translation>這張地圖不在目前的遊戲目錄中，無法直接試玩。</translation>
+    </message>
+    <message>
+        <source>当前地图：未保存地图</source>
+        <translation>目前地圖：未儲存地圖</translation>
+    </message>
+    <message>
+        <source>当前对话不在当前游戏目录中，无法直接试玩。</source>
+        <translation>這段對話不在目前的遊戲目錄中，無法直接試玩。</translation>
+    </message>
+    <message>
+        <source>当前对话没有匹配的地图场景。请在试玩设置中添加该地图后再试玩。</source>
+        <translation>目前對話沒有符合的地圖場景。請先在試玩設定中新增該地圖。</translation>
+    </message>
+    <message>
+        <source>当前对话：%1</source>
+        <translation>目前對話：%1</translation>
+    </message>
+    <message>
+        <source>当前武功不在当前游戏目录中，无法直接试玩。</source>
+        <translation>這項武功不在目前的遊戲目錄中，無法直接試玩。</translation>
+    </message>
+    <message>
+        <source>当前武功：%1</source>
+        <translation>目前武功：%1</translation>
+    </message>
+    <message>
+        <source>当前物品或商店不在当前游戏目录中，无法直接试玩。</source>
+        <translation>這個物品或商店不在目前的遊戲目錄中，無法直接試玩。</translation>
+    </message>
+    <message>
+        <source>当前物品：%1</source>
+        <translation>目前物品：%1</translation>
+    </message>
+    <message>
+        <source>当前脚本匹配多个场景，请在“试玩设置”中指定默认场景。</source>
+        <translation>目前腳本符合多個場景，請在「試玩設定」中指定預設場景。</translation>
+    </message>
+    <message>
+        <source>所选场景：%1</source>
+        <translation>所選場景：%1</translation>
+    </message>
+    <message>
+        <source>正在准备对话“%1”的试玩…</source>
+        <translation>正在準備試玩對話「%1」…</translation>
+    </message>
+    <message>
+        <source>正在准备当前商店“%1”的试玩…</source>
+        <translation>正在準備試玩商店「%1」…</translation>
+    </message>
+    <message>
+        <source>正在准备当前武功“%1”的试玩…</source>
+        <translation>正在準備試玩武功「%1」…</translation>
+    </message>
+    <message>
+        <source>正在准备当前物品“%1”的试玩…</source>
+        <translation>正在準備試玩物品「%1」…</translation>
+    </message>
+    <message>
+        <source>没有找到可用于当前地图的场景环境。请在试玩设置中补充或选择匹配场景。</source>
+        <translation>找不到適用於目前地圖的場景。請在試玩設定中新增或選擇符合的場景。</translation>
+    </message>
+    <message>
+        <source>试玩…</source>
+        <translation>試玩…</translation>
+    </message>
+    <message>
+        <source>试玩当前商店</source>
+        <translation>試玩目前商店</translation>
+    </message>
+    <message>
+        <source>试玩当前对话</source>
+        <translation>試玩目前對話</translation>
+    </message>
+    <message>
+        <source>试玩当前武功</source>
+        <translation>試玩目前武功</translation>
+    </message>
+    <message>
+        <source>试玩当前物品</source>
+        <translation>試玩目前物品</translation>
+    </message>
+    <message>
+        <source>试玩所选场景</source>
+        <translation>試玩所選場景</translation>
+    </message>
+    <message>
+        <source>试玩设置已保存</source>
+        <translation>試玩設定已儲存</translation>
+    </message>
+    <message>
+        <source>试玩默认场景</source>
+        <translation>試玩預設場景</translation>
+    </message>
+    <message>
+        <source>请先在试玩设置中指定默认场景</source>
+        <translation>請先在試玩設定中指定預設場景</translation>
+    </message>
+    <message>
+        <source>请先把已打开的 %1 列表保存到当前游戏目录后再试玩。</source>
+        <translation>試玩前請先將已開啟的 %1 列表儲存到目前的遊戲目錄。</translation>
+    </message>
+    <message>
+        <source>请先把当前列表保存到当前游戏目录后再试玩。</source>
+        <translation>試玩前請先將目前列表儲存到目前的遊戲目錄。</translation>
+    </message>
+    <message>
+        <source>请先把当前地图保存到当前游戏目录后再试玩。</source>
+        <translation>試玩前請先將目前地圖儲存到目前的遊戲目錄。</translation>
+    </message>
+    <message>
+        <source>请先把当前脚本保存到当前游戏目录后再试玩。</source>
+        <translation>試玩前請先將目前腳本儲存到目前的遊戲目錄。</translation>
+    </message>
+    <message>
+        <source>请先选择游戏或 MOD</source>
+        <translation>請先選擇遊戲或 MOD</translation>
+    </message>
+    <message>
+        <source>请在试玩设置中为匹配的地图填写玩家起点，并按需选择 NPC 和物体列表。</source>
+        <translation>請在試玩設定中為符合的地圖填寫玩家起點，並視需要選擇 NPC 和物件列表。</translation>
+    </message>
+    <message>
+        <source>请在试玩设置中填写玩家起点，并按需选择 NPC 和物体列表。</source>
+        <translation>請在試玩設定中填寫玩家起點，並視需要選擇 NPC 和物件列表。</translation>
+    </message>
+    <message>
+        <source>请在试玩设置中指定默认场景，或打开要试玩的地图、脚本。</source>
+        <translation>請在試玩設定中指定預設場景，或開啟要試玩的地圖或腳本。</translation>
+    </message>
+    <message>
+        <source>请检查试玩设置和相关资源。展开详情可查看原因。</source>
+        <translation>請檢查試玩設定和相關資源。展開詳細資料可查看原因。</translation>
+    </message>
+    <message>
+        <source>选择一张地图开始试玩</source>
+        <translation>選擇一張地圖開始試玩</translation>
+    </message>
+    <message>
+        <source>选择地图试玩…</source>
+        <translation>選擇地圖試玩…</translation>
+    </message>
+    <message>
+        <source>（包含尚未保存的修改）</source>
+        <translation>（包含尚未儲存的修改）</translation>
+    </message>
+    <message>
+        <source>，保存后在游戏中打开对应界面</source>
+        <translation>，儲存後在遊戲中開啟對應介面</translation>
+    </message>
+    <message>
+        <source>，请在引用图片的内容中查看效果</source>
+        <translation>，請在使用圖片的內容中查看效果</translation>
+    </message>
+    <message>
+        <source>，请在试玩设置中选择要加载的列表</source>
+        <translation>，請在試玩設定中選擇要載入的列表</translation>
+    </message>
+    <message>
+        <source>试玩场景“%1”</source>
+        <translation>試玩場景「%1」</translation>
+    </message>
+    <message>
+        <source>将当前游戏导出到 Android 的 Download 目录结构</source>
+        <translation>將目前遊戲匯出到 Android 的 Download 目錄結構</translation>
+    </message>
+    <message>
+        <source>查找游戏脚本，可包含依赖资源。仅能替换当前游戏中的脚本</source>
+        <translation>尋找遊戲腳本，可包含依賴資源。僅能取代目前遊戲中的腳本</translation>
+    </message>
+    <message>
+        <source>选择资源根目录（如 assets）或游戏文件夹（含 game_profile.ini）</source>
+        <translation>選擇資源根目錄（如 assets）或遊戲資料夾（含 game_profile.ini）</translation>
+    </message>
+    <message>
+        <source>版本 %1</source>
+        <translation>版本 %1</translation>
+    </message>
+    <message>
+        <source>依赖游戏 %1</source>
+        <translation>依賴遊戲 %1</translation>
+    </message>
+    <message>
+        <source>选择资源根目录（例如 assets）来管理多个游戏，或直接选择含 game_profile.ini 的游戏文件夹。</source>
+        <translation>選擇資源根目錄（例如 assets）來管理多個遊戲，或直接選擇含 game_profile.ini 的遊戲資料夾。</translation>
+    </message>
+    <message>
+        <source>管理或切换游戏
+%1</source>
+        <translation>管理或切換遊戲
+%1</translation>
+    </message>
+    <message>
+        <source>无法确定当前游戏及其依赖的资源目录。</source>
+        <translation>無法確定目前遊戲及其依賴的資源目錄。</translation>
+    </message>
+    <message>
+        <source>未找到当前游戏目录，请重新选择游戏。</source>
+        <translation>未找到目前遊戲目錄，請重新選擇遊戲。</translation>
+    </message>
+    <message>
+        <source>请先将入口脚本保存到当前游戏目录：%1</source>
+        <translation>請先將入口腳本儲存到目前遊戲目錄：%1</translation>
+    </message>
+    <message>
+        <source>资源导入和转换期间不能打开内容文件。</source>
+        <translation>資源匯入和轉換期間不能開啟內容檔案。</translation>
+    </message>
+    <message>
+        <source>导入并转换资源</source>
+        <translation>匯入並轉換資源</translation>
+    </message>
+    <message>
+        <source>请先在“游戏”菜单中选择资源目录和要导出的游戏。</source>
+        <translation>請先在「遊戲」選單中選擇資源目錄和要匯出的遊戲。</translation>
+    </message>
+    <message>
+        <source>没有可导出的游戏</source>
+        <translation>沒有可匯出的遊戲</translation>
+    </message>
+    <message>
+        <source>请选择含 game_profile.ini 的游戏文件夹，并确认已填写游戏 ID。</source>
+        <translation>請選擇含 game_profile.ini 的遊戲資料夾，並確認已填寫遊戲 ID。</translation>
+    </message>
+    <message>
+        <source>未设置原始资源目录</source>
+        <translation>未設定原始資源目錄</translation>
+    </message>
+    <message>
+        <source>找不到原始资源目录，无法开始转换。</source>
+        <translation>找不到原始資源目錄，無法開始轉換。</translation>
+    </message>
+    <message>
+        <source>正在导入资源</source>
+        <translation>正在匯入資源</translation>
+    </message>
+    <message>
+        <source>正在转换资源，请等待完成后再更换目录。</source>
+        <translation>正在轉換資源，請等待完成後再更換目錄。</translation>
+    </message>
+    <message>
+        <source>已有资源导入任务正在运行。</source>
+        <translation>已有資源匯入任務正在執行。</translation>
+    </message>
+    <message>
+        <source>游戏或资源目录已变化，请重新打开资源格式转换窗口。</source>
+        <translation>遊戲或資源目錄已變更，請重新開啟資源格式轉換視窗。</translation>
+    </message>
+    <message>
+        <source>请先关闭当前游戏的所有文档，再替换游戏资源。</source>
+        <translation>請先關閉目前遊戲的所有文件，再取代遊戲資源。</translation>
+    </message>
+    <message>
+        <source>请先关闭所有内容或资源编辑窗口，再开始导入资源。</source>
+        <translation>請先關閉所有內容或資源編輯視窗，再開始匯入資源。</translation>
+    </message>
+    <message>
+        <source>正在导入并转换资源，请勿切换游戏或打开文件</source>
+        <translation>正在匯入並轉換資源，請勿切換遊戲或開啟檔案</translation>
+    </message>
+    <message>
+        <source>资源尚未导入，原有文件保持不变</source>
+        <translation>資源尚未匯入，原有檔案保持不變</translation>
+    </message>
+    <message>
+        <source>转换期间游戏或目录已变化。已保留转换结果，仍使用原目录。</source>
+        <translation>轉換期間遊戲或目錄已變更。已保留轉換結果，仍使用原目錄。</translation>
+    </message>
+    <message>
+        <source>读取转换结果或保存资源目录失败。</source>
+        <translation>讀取轉換結果或儲存資源目錄失敗。</translation>
+    </message>
+    <message>
+        <source>游戏资源已导入并重新加载</source>
+        <translation>遊戲資源已匯入並重新載入</translation>
+    </message>
+    <message>
+        <source>该目录包含多个游戏共用的资源，无法删除。</source>
+        <translation>該目錄包含多個遊戲共用的資源，無法刪除。</translation>
+    </message>
+    <message>
+        <source>资源根目录下有重复的游戏 ID。请先修改其中一个游戏的 ID，再打开游戏。</source>
+        <translation>資源根目錄下有重複的遊戲 ID。請先修改其中一個遊戲的 ID，再開啟遊戲。</translation>
+    </message>
+    <message>
+        <source>找不到游戏</source>
+        <translation>找不到遊戲</translation>
+    </message>
+    <message>
+        <source>无法找到 ID 为“%1”的游戏。</source>
+        <translation>無法找到 ID 為「%1」的遊戲。</translation>
+    </message>
+    <message>
+        <source>重新选择游戏</source>
+        <translation>重新選擇遊戲</translation>
+    </message>
+    <message>
+        <source>当前资源目录中已找不到“%1”，请重新选择游戏。</source>
+        <translation>目前資源目錄中已找不到「%1」，請重新選擇遊戲。</translation>
+    </message>
+    <message>
+        <source>资源目录设置无效</source>
+        <translation>資源目錄設定無效</translation>
+    </message>
+    <message>
+        <source>原始资源目录不存在或不可读取：
+%1</source>
+        <translation>原始資源目錄不存在或不可讀取：
+%1</translation>
+    </message>
+    <message>
+        <source>已创建配置文件 %1</source>
+        <translation>已建立設定檔 %1</translation>
+    </message>
+    <message>
+        <source>无法创建配置文件 %1</source>
+        <translation>無法建立設定檔 %1</translation>
+    </message>
+    <message>
+        <source>保存试玩设置失败</source>
+        <translation>儲存試玩設定失敗</translation>
+    </message>
+    <message>
+        <source>试玩设置无效</source>
+        <translation>試玩設定無效</translation>
+    </message>
+    <message>
+        <source>资源目录设置已保存</source>
+        <translation>資源目錄設定已儲存</translation>
+    </message>
+    <message>
+        <source>无法打开配置文件 %1</source>
+        <translation>無法開啟設定檔 %1</translation>
+    </message>
+    <message>
+        <source>已打开配置文件 %1</source>
+        <translation>已開啟設定檔 %1</translation>
+    </message>
+    <message>
+        <source>无法保存配置文件。仍要关闭并放弃未保存的设置吗？</source>
+        <translation>無法儲存設定檔。仍要關閉並放棄未儲存的設定嗎？</translation>
+    </message>
+    <message>
+        <source>资源目录中存在未能安全恢复的保存事务。为避免覆盖可恢复数据，仍使用原资源目录：
+%1</source>
+        <translation>資源目錄中存在未能安全恢復的儲存事務。為避免覆蓋可恢復資料，仍使用原資源目錄：
+%1</translation>
     </message>
 </context>
 <context>
@@ -14262,6 +15489,46 @@ NPC 資料將儲存到執行時模板/編輯目標:
     <message>
         <source>无法保存列表：%1</source>
         <translation>無法保存列表：%1</translation>
+    </message>
+    <message>
+        <source>保存地图及列表</source>
+        <translation>儲存地圖及清單</translation>
+    </message>
+    <message>
+        <source>地图</source>
+        <translation>地圖</translation>
+    </message>
+    <message>
+        <source>地图编辑器 - 未命名 *</source>
+        <translation>地圖編輯器 - 未命名 *</translation>
+    </message>
+    <message>
+        <source>打开地图…</source>
+        <translation>開啟地圖…</translation>
+    </message>
+    <message>
+        <source>新建地图…</source>
+        <translation>新增地圖…</translation>
+    </message>
+    <message>
+        <source>当前地图仍有可撤销的未保存 MPC 资源，切换资源目录会使其引用失效。
+
+请先保存并关闭当前地图，或放弃这些 MPC 修改后再切换资源目录。</source>
+        <translation>目前地圖仍有可復原的未儲存 MPC 資源，切換資源目錄會使其引用失效。
+
+請先儲存並關閉目前地圖，或放棄這些 MPC 修改後再切換資源目錄。</translation>
+    </message>
+    <message>
+        <source>请先打开地图，并将副本保存在当前游戏中。</source>
+        <translation>請先開啟地圖，並將副本儲存在目前遊戲中。</translation>
+    </message>
+    <message>
+        <source>请先选择有效的游戏目录，并确保地图 MPC 路径不包含绝对路径或 ..。</source>
+        <translation>請先選擇有效的遊戲目錄，並確保地圖 MPC 路徑不包含絕對路徑或 ..。</translation>
+    </message>
+    <message>
+        <source>地图 MPC 路径必须相对于当前游戏目录，不能使用绝对路径或 ..。</source>
+        <translation>地圖 MPC 路徑必須相對於目前遊戲目錄，不能使用絕對路徑或 ..。</translation>
     </message>
 </context>
 <context>
@@ -17113,6 +18380,14 @@ NPC 資料將儲存到執行時模板/編輯目標:
         <source>未找到小地图按钮配置，此按钮无法编辑。</source>
         <translation>未找到小地圖按鈕配置，此按鈕無法編輯。</translation>
     </message>
+    <message>
+        <source>游戏资源或功能设置已变化，请重新选择页面。未保存的修改已保留。</source>
+        <translation>遊戲資源或功能設定已變更，請重新選擇頁面。未儲存的修改已保留。</translation>
+    </message>
+    <message>
+        <source>无法读取游戏资源：%1</source>
+        <translation>無法讀取遊戲資源：%1</translation>
+    </message>
 </context>
 <context>
     <name>MenuPageContext</name>
@@ -18602,6 +19877,34 @@ NPC 資料將儲存到執行時模板/編輯目標:
         <source>无法创建保存目录：%1</source>
         <translation>無法創建保存目錄：%1</translation>
     </message>
+    <message>
+        <source>打开 NPC 动作资源…</source>
+        <translation>開啟 NPC 動作資源…</translation>
+    </message>
+    <message>
+        <source>打开 NPC 或物体列表…</source>
+        <translation>開啟 NPC 或物件清單…</translation>
+    </message>
+    <message>
+        <source>新建 NPC 列表…</source>
+        <translation>新增 NPC 清單…</translation>
+    </message>
+    <message>
+        <source>新建 NPC 动作资源…</source>
+        <translation>新增 NPC 動作資源…</translation>
+    </message>
+    <message>
+        <source>新建物体列表…</source>
+        <translation>新增物件清單…</translation>
+    </message>
+    <message>
+        <source>无法在当前游戏中创建资源目录。</source>
+        <translation>無法在目前遊戲中建立資源目錄。</translation>
+    </message>
+    <message>
+        <source>请选择当前游戏目录中的 NPC 文件。</source>
+        <translation>請選擇目前遊戲目錄中的 NPC 檔案。</translation>
+    </message>
 </context>
 <context>
     <name>ProjectExplorerWidget</name>
@@ -18708,6 +20011,14 @@ NPC 資料將儲存到執行時模板/編輯目標:
         <location line="+2"/>
         <source>对话</source>
         <translation>對話</translation>
+    </message>
+    <message>
+        <source>文件</source>
+        <translation>檔案</translation>
+    </message>
+    <message>
+        <source>打开资源目录，选一个游戏或 MOD。</source>
+        <translation>開啟資源資料夾，選一個遊戲或 MOD。</translation>
     </message>
 </context>
 <context>
@@ -18899,6 +20210,46 @@ NPC 資料將儲存到執行時模板/編輯目標:
     <message>
         <source>首次试玩：新建场景，选择地图和玩家起点，并设为默认。场景可以供多个脚本共用。应用后回到脚本，点击“试玩当前脚本”开始执行。</source>
         <translation>首次試玩：新增場景，選擇地圖和玩家起點，並設為預設。場景可以供多個腳本共用。套用後回到腳本，點擊「試玩目前腳本」開始執行。</translation>
+    </message>
+    <message>
+        <source>选择地图和玩家起点，设为默认场景。回到编辑器后，顶部试玩按钮会显示当前目标。</source>
+        <translation>選擇地圖和玩家起點，設為預設場景。回到編輯器後，頂部試玩按鈕會顯示目前目標。</translation>
+    </message>
+    <message>
+        <source>确定删除场景“%1”（%2）吗？点击“应用”后生效，游戏资源文件会保留。</source>
+        <translation>確定刪除場景「%1」（%2）嗎？點選「套用」後生效，遊戲資源檔案會保留。</translation>
+    </message>
+    <message>
+        <source>无法删除所选场景，试玩设置未改变。</source>
+        <translation>無法刪除所選場景，試玩設定未改變。</translation>
+    </message>
+    <message>
+        <source>无法把所选场景设为默认场景，试玩设置未改变。</source>
+        <translation>無法把所選場景設為預設場景，試玩設定未改變。</translation>
+    </message>
+    <message>
+        <source>试玩设置必须是一个对象。</source>
+        <translation>試玩設定必須是一個物件。</translation>
+    </message>
+    <message>
+        <source>试玩设置缺少版本号。</source>
+        <translation>試玩設定缺少版本號。</translation>
+    </message>
+    <message>
+        <source>试玩设置版本号必须是 32 位整数。</source>
+        <translation>試玩設定版本號必須是 32 位整數。</translation>
+    </message>
+    <message>
+        <source>不支持试玩设置版本 %1。</source>
+        <translation>不支援試玩設定版本 %1。</translation>
+    </message>
+    <message>
+        <source>请选择地图文件。</source>
+        <translation>請選擇地圖檔案。</translation>
+    </message>
+    <message>
+        <source>试玩设置无效。</source>
+        <translation>試玩設定無效。</translation>
     </message>
 </context>
 <context>
@@ -19215,6 +20566,50 @@ NPC 資料將儲存到執行時模板/編輯目標:
         <source>取消</source>
         <translation>取消</translation>
     </message>
+    <message>
+        <source>场景 ID“%1”已存在，请输入当前游戏内唯一的 ID。</source>
+        <translation>場景 ID「%1」已存在，請輸入目前遊戲內唯一的 ID。</translation>
+    </message>
+    <message>
+        <source>无法选择资源</source>
+        <translation>無法選擇資源</translation>
+    </message>
+    <message>
+        <source>游戏目录不可用，请重新选择游戏。</source>
+        <translation>遊戲目錄不可用，請重新選擇遊戲。</translation>
+    </message>
+    <message>
+        <source>无法选择地图</source>
+        <translation>無法選擇地圖</translation>
+    </message>
+    <message>
+        <source>请选择 MAP 格式的二进制地图。</source>
+        <translation>請選擇 MAP 格式的二進位地圖。</translation>
+    </message>
+    <message>
+        <source>%1必须相对于游戏目录，不能使用绝对路径或 ..。</source>
+        <translation>%1必須相對於遊戲目錄，不能使用絕對路徑或 ..。</translation>
+    </message>
+    <message>
+        <source>物体列表路径</source>
+        <translation>物體列表路徑</translation>
+    </message>
+    <message>
+        <source>物体列表（可选）：</source>
+        <translation>物體列表（可選）：</translation>
+    </message>
+    <message>
+        <source>当前游戏内唯一，区分大小写</source>
+        <translation>目前遊戲內唯一，區分大小寫</translation>
+    </message>
+    <message>
+        <source>选择…</source>
+        <translation>選擇…</translation>
+    </message>
+    <message>
+        <source>从当前游戏和依赖资源中选择文件</source>
+        <translation>從目前遊戲和依賴資源中選擇檔案</translation>
+    </message>
 </context>
 <context>
     <name>ProjectSettingsDialog</name>
@@ -19371,6 +20766,70 @@ NPC 資料將儲存到執行時模板/編輯目標:
         <location line="+7"/>
         <source>当前资源集合包含多个资源包，请明确选择活动资源包。</source>
         <translation>目前資源集合包含多個資源包，請明確選擇作用中資源包。</translation>
+    </message>
+    <message>
+        <source>导入素材的目录（可选）</source>
+        <translation>匯入素材的資料夾（選填）</translation>
+    </message>
+    <message>
+        <source>资源目录</source>
+        <translation>資源資料夾</translation>
+    </message>
+    <message>
+        <source>当前游戏或 MOD</source>
+        <translation>目前遊戲或 MOD</translation>
+    </message>
+    <message>
+        <source>需要转换素材时，再填写导入目录。</source>
+        <translation>需要轉換素材時，再選擇匯入資料夾。</translation>
+    </message>
+    <message>
+        <source>资源目录不存在或无法打开。</source>
+        <translation>資源資料夾不存在或無法開啟。</translation>
+    </message>
+    <message>
+        <source>请选择要编辑的游戏或 MOD。</source>
+        <translation>請選擇要編輯的遊戲或 MOD。</translation>
+    </message>
+    <message>
+        <source>导入目录不存在或无法读取。</source>
+        <translation>匯入資料夾不存在或無法讀取。</translation>
+    </message>
+    <message>
+        <source>请选择资源目录。</source>
+        <translation>請選擇資源資料夾。</translation>
+    </message>
+    <message>
+        <source>资源目录不存在或无法读取。</source>
+        <translation>資源資料夾不存在或無法讀取。</translation>
+    </message>
+    <message>
+        <source>导入目录和资源目录需要分开。</source>
+        <translation>匯入資料夾和資源資料夾需要分開。</translation>
+    </message>
+    <message>
+        <source>请从目录中选择要编辑的游戏或 MOD。</source>
+        <translation>請從資料夾中選擇要編輯的遊戲或 MOD。</translation>
+    </message>
+    <message>
+        <source>设置资源目录</source>
+        <translation>設定資源目錄</translation>
+    </message>
+    <message>
+        <source>资源目录设置</source>
+        <translation>資源目錄設定</translation>
+    </message>
+    <message>
+        <source>配置文件：</source>
+        <translation>設定檔：</translation>
+    </message>
+    <message>
+        <source>游戏信息：</source>
+        <translation>遊戲資訊：</translation>
+    </message>
+    <message>
+        <source>资源根目录下有重复的游戏 ID，请先修改冲突的 ID。</source>
+        <translation>資源根目錄下有重複的遊戲 ID，請先修改衝突的 ID。</translation>
     </message>
 </context>
 <context>
@@ -21057,6 +22516,142 @@ CRC32：%6
         <source>用于替换 #name；不随当前操控角色切换，也不作为存档变量。</source>
         <translation>用於替換 #name；不隨目前操控角色切換，也不作為存檔變數。</translation>
     </message>
+    <message>
+        <source>依赖的游戏或 MOD（ID）</source>
+        <translation>依賴的遊戲或 MOD（ID）</translation>
+    </message>
+    <message>
+        <source>当前游戏或 MOD</source>
+        <translation>目前遊戲或 MOD</translation>
+    </message>
+    <message>
+        <source>在所选目录中创建 game_profile.ini</source>
+        <translation>在所選資料夾中建立 game_profile.ini</translation>
+    </message>
+    <message>
+        <source>编辑这个游戏或 MOD</source>
+        <translation>編輯這個遊戲或 MOD</translation>
+    </message>
+    <message>
+        <source>在左侧显示这个游戏或 MOD 的文件</source>
+        <translation>在左側顯示這個遊戲或 MOD 的檔案</translation>
+    </message>
+    <message>
+        <source>（未打开资源目录）</source>
+        <translation>（尚未開啟資源資料夾）</translation>
+    </message>
+    <message>
+        <source>伙伴行为</source>
+        <translation>夥伴行為</translation>
+    </message>
+    <message>
+        <source>升级提示与特效</source>
+        <translation>升級提示與特效</translation>
+    </message>
+    <message>
+        <source>发布信息</source>
+        <translation>發佈資訊</translation>
+    </message>
+    <message>
+        <source>发布设置</source>
+        <translation>發佈設定</translation>
+    </message>
+    <message>
+        <source>启动视频</source>
+        <translation>啟動影片</translation>
+    </message>
+    <message>
+        <source>团队说明</source>
+        <translation>團隊說明</translation>
+    </message>
+    <message>
+        <source>基本信息</source>
+        <translation>基本資訊</translation>
+    </message>
+    <message>
+        <source>战斗与升级</source>
+        <translation>戰鬥與升級</translation>
+    </message>
+    <message>
+        <source>战斗规则</source>
+        <translation>戰鬥規則</translation>
+    </message>
+    <message>
+        <source>新游戏入口</source>
+        <translation>新遊戲入口</translation>
+    </message>
+    <message>
+        <source>标题画面</source>
+        <translation>標題畫面</translation>
+    </message>
+    <message>
+        <source>游戏信息</source>
+        <translation>遊戲資訊</translation>
+    </message>
+    <message>
+        <source>游戏规则</source>
+        <translation>遊戲規則</translation>
+    </message>
+    <message>
+        <source>游戏设置</source>
+        <translation>遊戲設定</translation>
+    </message>
+    <message>
+        <source>游戏 ID</source>
+        <translation>遊戲 ID</translation>
+    </message>
+    <message>
+        <source>游戏类型</source>
+        <translation>遊戲類型</translation>
+    </message>
+    <message>
+        <source>版本、封面与简介</source>
+        <translation>版本、封面與簡介</translation>
+    </message>
+    <message>
+        <source>生成资源包…</source>
+        <translation>產生資源包…</translation>
+    </message>
+    <message>
+        <source>界面与功能</source>
+        <translation>介面與功能</translation>
+    </message>
+    <message>
+        <source>界面与启动</source>
+        <translation>介面與啟動</translation>
+    </message>
+    <message>
+        <source>经验规则</source>
+        <translation>經驗規則</translation>
+    </message>
+    <message>
+        <source>脚本兼容</source>
+        <translation>腳本相容</translation>
+    </message>
+    <message>
+        <source>脚本兼容规则</source>
+        <translation>腳本相容規則</translation>
+    </message>
+    <message>
+        <source>资源与存档</source>
+        <translation>資源與存檔</translation>
+    </message>
+    <message>
+        <source>资源依赖与存档</source>
+        <translation>資源相依與存檔</translation>
+    </message>
+    <message>
+        <source>剑侠情缘二</source>
+        <translation>劍俠情緣二</translation>
+    </message>
+    <message>
+        <source>月影传说</source>
+        <translation>月影傳說</translation>
+    </message>
+    <message>
+        <source>新剑侠情缘</source>
+        <translation>新劍俠情緣</translation>
+    </message>
 </context>
 <context>
     <name>SaveEditContext</name>
@@ -21736,6 +23331,64 @@ CRC32：%6
         <source>部分文件无法读取，未更新引用。</source>
         <translation>部分文件無法讀取，未更新引用。</translation>
     </message>
+    <message>
+        <source>当前游戏无法覆盖此资源，请检查游戏的资源依赖和界面设置。</source>
+        <translation>目前遊戲無法覆寫此資源，請檢查遊戲的資源相依性和介面設定。</translation>
+    </message>
+    <message>
+        <source>文件属于其他游戏</source>
+        <translation>檔案屬於其他遊戲</translation>
+    </message>
+    <message>
+        <source>请切换到对应游戏后再保存，或使用“另存为”。
+%1</source>
+        <translation>請切換到對應遊戲後再儲存，或使用「另存新檔」。
+%1</translation>
+    </message>
+    <message>
+        <source>打开脚本…</source>
+        <translation>開啟腳本…</translation>
+    </message>
+    <message>
+        <source>新建脚本…</source>
+        <translation>新增腳本…</translation>
+    </message>
+    <message>
+        <source>请先选择游戏或 MOD。</source>
+        <translation>請先選擇遊戲或 MOD。</translation>
+    </message>
+    <message>
+        <source>当前脚本没有命名函数。</source>
+        <translation>目前腳本沒有命名函式。</translation>
+    </message>
+    <message>
+        <source>无法在当前游戏中创建脚本目录。</source>
+        <translation>無法在目前遊戲中建立腳本目錄。</translation>
+    </message>
+    <message>
+        <source>只能重命名当前游戏中未被外部修改的脚本。要为依赖脚本改名，请先使用“复制脚本”。</source>
+        <translation>只能重新命名目前遊戲中未被外部修改的腳本。要為依賴腳本改名，請先使用「複製腳本」。</translation>
+    </message>
+    <message>
+        <source>只能删除当前游戏中未被外部修改的脚本。</source>
+        <translation>只能刪除目前遊戲中未被外部修改的腳本。</translation>
+    </message>
+    <message>
+        <source>复制脚本</source>
+        <translation>複製腳本</translation>
+    </message>
+    <message>
+        <source>新建脚本</source>
+        <translation>新增腳本</translation>
+    </message>
+    <message>
+        <source>复制脚本…</source>
+        <translation>複製腳本…</translation>
+    </message>
+    <message>
+        <source>无法创建脚本目录，请检查游戏目录是否可写。</source>
+        <translation>無法建立腳本目錄，請檢查遊戲目錄是否可寫。</translation>
+    </message>
 </context>
 <context>
     <name>ScriptProjectSearch</name>
@@ -21823,6 +23476,38 @@ CRC32：%6
         <location line="+8"/>
         <source>脚本替换事务失败：%1</source>
         <translation>腳本取代交易失敗：%1</translation>
+    </message>
+    <message>
+        <source>当前目录没有 script 文件夹，可勾选“包含依赖资源”再搜索。</source>
+        <translation>目前目錄沒有 script 資料夾，可勾選「包含相依資源」再搜尋。</translation>
+    </message>
+    <message>
+        <source>当前游戏目录不可用</source>
+        <translation>目前遊戲目錄不可用</translation>
+    </message>
+    <message>
+        <source>当前游戏目录已变化，请重新搜索</source>
+        <translation>目前遊戲目錄已變更，請重新搜尋</translation>
+    </message>
+    <message>
+        <source>所选文件不能替换：%1</source>
+        <translation>所選檔案不能取代：%1</translation>
+    </message>
+    <message>
+        <source>文件有未保存的修改，请保存后重新搜索：%1</source>
+        <translation>檔案有未儲存的修改，請儲存後重新搜尋：%1</translation>
+    </message>
+    <message>
+        <source>替换前无法读取文件：%1</source>
+        <translation>取代前無法讀取檔案：%1</translation>
+    </message>
+    <message>
+        <source>无法准备替换脚本：%1</source>
+        <translation>無法準備取代腳本：%1</translation>
+    </message>
+    <message>
+        <source>脚本替换失败：%1</source>
+        <translation>腳本取代失敗：%1</translation>
     </message>
 </context>
 <context>
@@ -21994,6 +23679,76 @@ CRC32：%6
         <source>状态</source>
         <translation>狀態</translation>
     </message>
+    <message>
+        <source>正在搜索脚本…</source>
+        <translation>正在搜尋腳本…</translation>
+    </message>
+    <message>
+        <source>脚本搜索与替换</source>
+        <translation>腳本搜尋與取代</translation>
+    </message>
+    <message>
+        <source>搜索已取消，未修改任何文件。</source>
+        <translation>搜尋已取消，未修改任何檔案。</translation>
+    </message>
+    <message>
+        <source>依赖资源，只读</source>
+        <translation>依賴資源，唯讀</translation>
+    </message>
+    <message>
+        <source>有未保存修改，不能替换</source>
+        <translation>有未儲存修改，不能取代</translation>
+    </message>
+    <message>
+        <source>内容相同</source>
+        <translation>內容相同</translation>
+    </message>
+    <message>
+        <source>已搜索 %1 个脚本，%2 个文件中有 %3 处匹配。</source>
+        <translation>已搜尋 %1 個腳本，%2 個檔案中有 %3 筆符合項目。</translation>
+    </message>
+    <message>
+        <source>依赖资源仅供查看。</source>
+        <translation>依賴資源僅供檢視。</translation>
+    </message>
+    <message>
+        <source>替换所选文件</source>
+        <translation>取代所選檔案</translation>
+    </message>
+    <message>
+        <source>确认替换</source>
+        <translation>確認取代</translation>
+    </message>
+    <message>
+        <source>脚本替换失败</source>
+        <translation>腳本取代失敗</translation>
+    </message>
+    <message>
+        <source>当前目录  %1
+只搜索磁盘中的脚本。依赖脚本仅供查看，批量替换只修改本地脚本。</source>
+        <translation>目前目錄  %1
+只搜尋磁碟中的腳本。依賴腳本僅供檢視，批次取代只修改本機腳本。</translation>
+    </message>
+    <message>
+        <source>包含依赖资源</source>
+        <translation>包含相依資源</translation>
+    </message>
+    <message>
+        <source>同一相对路径只显示生效的版本。只能替换当前目录中的脚本。</source>
+        <translation>同一相對路徑只顯示生效的版本。只能取代目前目錄中的腳本。</translation>
+    </message>
+    <message>
+        <source>输入要查找的内容</source>
+        <translation>輸入要查詢的內容</translation>
+    </message>
+    <message>
+        <source>关闭</source>
+        <translation>關閉</translation>
+    </message>
+    <message>
+        <source>将直接修改 %1 个文件中的 %2 处内容。批量替换无法撤销，请核对预览后再确认。</source>
+        <translation>將直接修改 %1 個檔案中的 %2 處內容。批次取代無法復原，請核對預覽後再確認。</translation>
+    </message>
 </context>
 <context>
     <name>ScriptVariableHints</name>
@@ -22029,6 +23784,14 @@ CRC32：%6
         <location line="+266"/>
         <source>剧情图分析因未知异常而失败。</source>
         <translation>劇情圖分析因未知例外而失敗。</translation>
+    </message>
+    <message>
+        <source>没有可显示的剧情图。</source>
+        <translation>沒有可顯示的劇情圖。</translation>
+    </message>
+    <message>
+        <source>剧情分析尚未全部完成，仅显示已生成的部分。</source>
+        <translation>劇情分析尚未全部完成，僅顯示已生成的部分。</translation>
     </message>
 </context>
 <context>
@@ -22451,6 +24214,26 @@ CRC32：%6
         <location line="+3"/>
         <source>脚本解析警告</source>
         <translation>腳本解析警告</translation>
+    </message>
+    <message>
+        <source>游戏或依赖目录的标识、顺序或编号无效</source>
+        <translation>遊戲或依賴目錄的標識、順序或編號無效</translation>
+    </message>
+    <message>
+        <source>入口脚本不在当前游戏或依赖目录中</source>
+        <translation>入口腳本不在目前遊戲或依賴目錄中</translation>
+    </message>
+    <message>
+        <source>已打开的脚本必须来自当前游戏目录</source>
+        <translation>已開啟的腳本必須來自目前遊戲目錄</translation>
+    </message>
+    <message>
+        <source>已取消游戏剧情分析</source>
+        <translation>已取消遊戲劇情分析</translation>
+    </message>
+    <message>
+        <source>当前游戏和依赖目录中都找不到目标脚本</source>
+        <translation>目前遊戲和依賴目錄中都找不到目標腳本</translation>
     </message>
 </context>
 <context>
@@ -22936,6 +24719,10 @@ CRC32：%6
         <source>过期</source>
         <translation>過期</translation>
     </message>
+    <message>
+        <source>无法读取剧情图所需的游戏资源。</source>
+        <translation>無法讀取劇情圖所需的遊戲資源。</translation>
+    </message>
 </context>
 <context>
     <name>TranslationManager</name>
@@ -23268,6 +25055,10 @@ CRC32：%6
     <message>
         <source>这个脚本名已被使用，请换一个名称。</source>
         <translation>這個指令碼名已被使用，請換一個名稱。</translation>
+    </message>
+    <message>
+        <source>无法在当前游戏中创建脚本目录。</source>
+        <translation>無法在目前遊戲中建立腳本目錄。</translation>
     </message>
 </context>
 <context>

@@ -3,6 +3,7 @@
 #include "SaveLoad.h"
 #include "ControllerPromptPresenter.h"
 #include "../GameManager/GameManager.h"
+#include "Option.h"
 #include <chrono>
 
 System::System(bool focusOptionsValue)

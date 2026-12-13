@@ -3,6 +3,7 @@
 #include "../../File/log.h"
 #include "../../libconvert/libconvert.h"
 #include "../GameManager/GameManager.h"
+#include "../Menu/MemoMemu.h"
 #include "../GameManager/SaveFileManager.h"
 
 #include <algorithm>

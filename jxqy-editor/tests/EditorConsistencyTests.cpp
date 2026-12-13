@@ -16,9 +16,13 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
+#include <QGroupBox>
+#include <QtCore/qtestsupport_core.h>
+#include <QTreeView>
 #include <QLineEdit>
 #include <QLabel>
 #include <QMessageBox>
@@ -26,6 +30,7 @@
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QTabWidget>
+#include <QSpinBox>
 #include <QTimer>
 #include <QUndoStack>
 #include <cstdio>
@@ -53,7 +58,7 @@ bool fixture(const QString& root)
 
 bool openedBytesGuard()
 {
-    QTemporaryDir directory;
+    QTemporaryDir directory(QDir::current().filePath("case-XXXXXX"));
     const QString source = directory.filePath("source");
     const QString target = directory.filePath("target");
     const QString temp = directory.filePath("staged");
@@ -92,7 +97,7 @@ bool openedBytesGuard()
 
 bool imageAndEntitySaving()
 {
-    QTemporaryDir directory;
+    QTemporaryDir directory(QDir::current().filePath("case-XXXXXX"));
     const QString root = directory.path();
     if (!check(fixture(root), "create save fixture")) return false;
     ImageEditorWindow image;
@@ -103,6 +108,20 @@ bool imageAndEntitySaving()
     QMetaObject::invokeMethod(&image, "onDuplicateFrames", Qt::DirectConnection);
     auto* undo = image.findChild<QUndoStack*>("imageEditUndoStack");
     if (!check(undo && undo->canUndo() && !undo->isClean(), "image has pending undoable edit")) return false;
+    auto* interval = image.findChild<QSpinBox*>("intervalSpinBox");
+    auto* directions = image.findChild<QSpinBox*>("directionSpinBox");
+    if (!check(interval && directions && interval->value() == 80 && directions->value() == 1,
+        "new image shows its actual timing and directions")) return false;
+    interval->setValue(120);
+    directions->setValue(3);
+    undo->undo();
+    undo->undo();
+    if (!check(interval->value() == 80 && directions->value() == 1 && undo->canUndo(),
+        "timing edits undo without clearing earlier frame history")) return false;
+    undo->redo();
+    undo->redo();
+    if (!check(interval->value() == 120 && directions->value() == 3,
+        "redo restores edited timing and directions")) return false;
     const int undoIndex = undo->index();
     writeRawFile(imagePath, "outside image bytes");
     expectedWarning = "其它程序";
@@ -145,7 +164,7 @@ bool imageAndEntitySaving()
 
 bool overwriteConfirmationStillChecksPublication()
 {
-    QTemporaryDir directory;
+    QTemporaryDir directory(QDir::current().filePath("case-XXXXXX"));
     const QString path = directory.filePath("target");
     const QString staged = directory.filePath("staged");
     writeRawFile(path, "opened");
@@ -186,7 +205,7 @@ bool overwriteConfirmationStillChecksPublication()
 
 bool typedContentOverwrite()
 {
-    QTemporaryDir directory;
+    QTemporaryDir directory(QDir::current().filePath("case-XXXXXX"));
     const QString root = directory.path();
     if (!check(fixture(root), "create typed overwrite fixture")) return false;
     auto verify = [&](const QString& path, const QByteArray& expected, const std::function<bool()>& save)
@@ -238,7 +257,7 @@ bool typedContentOverwrite()
 
 bool mapGroupSaving()
 {
-    QTemporaryDir directory;
+    QTemporaryDir directory(QDir::current().filePath("case-XXXXXX"));
     const QString root = directory.path();
     if (!check(fixture(root), "create map save fixture")) return false;
     MapEditorWindow map;
@@ -246,8 +265,14 @@ bool mapGroupSaving()
     const QString mapPath = root + "/map/first.map";
     const QString npcPath = root + "/ini/save/first.npc";
     const QString objectPath = root + "/ini/save/first.obj";
-    if (!check(map.openMapFile(mapPath) && map.loadNpcListFromFile(npcPath, false) &&
-        map.loadObjectListFromFile(objectPath, false), "open map save group")) return false;
+    const QString runtimePath = root + "/save/game/first.npc";
+    const QByteArray runtimeNpc = QByteArray(readRawFile(npcPath)).replace("Merchant", "Runtime NPC");
+    if (!check(QDir().mkpath(QFileInfo(runtimePath).path()) && writeRawFile(runtimePath, runtimeNpc) &&
+        map.openMapFile(mapPath), "open map when a runtime list also exists")) return false;
+    const auto documents = map.currentProjectDocuments();
+    if (!check(std::any_of(documents.cbegin(), documents.cend(), [&](const auto& document)
+        { return document.type == ProjectDocumentType::NpcList && document.filePath == npcPath; }),
+        "the map editor loads the new-game NPC list before runtime data")) return false;
     map.findChild<QCheckBox*>("mapSaveNpcWithMapCheck")->setChecked(true);
     map.findChild<QCheckBox*>("mapSaveObjectWithMapCheck")->setChecked(true);
     map.getMapEditorRef().setTileTrap(0, 0, 11);
@@ -263,13 +288,22 @@ bool mapGroupSaving()
     allowOverwrite = true;
     const bool overwritten = map.saveMapFile();
     allowOverwrite = false;
-    return check(overwritten && readRawFile(mapPath) != originalMap && readRawFile(npcPath).contains("Merchant"),
-        "confirmed stale list permits the complete map group to save");
+    if (!check(overwritten && readRawFile(mapPath) != originalMap && readRawFile(npcPath).contains("Merchant"),
+        "confirmed stale list permits the complete map group to save")) return false;
+    const QByteArray savedMap = readRawFile(mapPath);
+    if (!writeRawFile(objectPath, "external unchanged list"))
+        return false;
+    QMetaObject::invokeMethod(&map, "onTileAboutToBeEdited", Q_ARG(int, 0), Q_ARG(int, 0));
+    map.getMapEditorRef().setTileTrap(0, 0, 12);
+    QMetaObject::invokeMethod(&map, "onTileEdited", Q_ARG(int, 0), Q_ARG(int, 0));
+    return check(map.saveAllModified() && readRawFile(mapPath) != savedMap &&
+        readRawFile(objectPath) == "external unchanged list" && readRawFile(runtimePath) == runtimeNpc,
+        "save all writes the edited map and leaves clean companion files and runtime data alone");
 }
 
 bool inheritedDocumentsAndGroupSave()
 {
-    QTemporaryDir directory;
+    QTemporaryDir directory(QDir::current().filePath("case-XXXXXX"));
     const QString base = directory.filePath("base");
     const QString project = directory.filePath("project");
     if (!check(fixture(base) && QDir().mkpath(project) && QDir().mkpath(directory.filePath("common")) &&
@@ -290,10 +324,12 @@ bool inheritedDocumentsAndGroupSave()
         readRawFile(base + "/ini/npcres/person.ini").contains("person.mpc") &&
         readRawFile(project + "/ini/npcres/person.ini").contains("changed.mpc"), "resource ordinary save creates only project version")) return false;
     if (!check(npc.saveContentDocument(project + "/ini/save/first.npc") && npc.saveContentDocument(project + "/ini/save/first.obj") &&
-        readRawFile(npcPath) == originalNpc && readRawFile(objectPath) == originalObject, "list saves keep inherited originals")) return false;
+        !QFileInfo::exists(project + "/ini/save/first.npc") && !QFileInfo::exists(project + "/ini/save/first.obj") &&
+        readRawFile(npcPath) == originalNpc && readRawFile(objectPath) == originalObject, "unchanged lists stay inherited")) return false;
     // Reloading the changed NPC list must not discard pending input in another document.
     npc.findChild<QLineEdit*>("npcResourceImageEdit")->setText("pending.mpc");
-    writeRawFile(project + "/ini/save/first.npc", originalNpc + "; refreshed\n");
+    if (!check(QDir().mkpath(project + "/ini/save") &&
+        writeRawFile(project + "/ini/save/first.npc", originalNpc + "; refreshed\n"), "external NPC override")) return false;
     if (!check(npc.reloadContentDocument(project + "/ini/save/first.npc") &&
         npc.findChild<QLineEdit*>("npcResourceImageEdit")->text() == "pending.mpc", "refresh preserves unrelated resource draft")) return false;
     // Multi-document close-save rejects the whole group when one file became stale.
@@ -316,9 +352,18 @@ bool inheritedDocumentsAndGroupSave()
         "confirmed standalone group saves all current edits only into the project");
 }
 
+bool waitForProjectSelection(AssetBrowser* browser, const QString& path)
+{
+    auto* results = browser->findChild<QTreeView*>("inlineResourceSearchResults");
+    return results && QTest::qWaitFor([&]()
+    {
+        return results->currentIndex().data(Qt::UserRole).toString() == path;
+    }, 5000);
+}
+
 bool renameWithOpenMap()
 {
-    QTemporaryDir directory;
+    QTemporaryDir directory(QDir::current().filePath("case-XXXXXX"));
     const QString root = directory.path();
     if (!check(fixture(root) && writeUtf8TextFile(root + "/script/map/second/hello.lua", "say(\"second\")") &&
         writeUtf8TextFile(root + "/script/map/second/caller.lua", "runscript(\"hello.lua\")") &&
@@ -374,13 +419,23 @@ bool renameWithOpenMap()
     });
     QMetaObject::invokeMethod(map, "onEditEntityProperties", Qt::DirectConnection, Q_ARG(int, 0), Q_ARG(bool, true));
     map->getMapEditorRef().setTileTrap(0, 0, 23);
-    allowRelatedSave = true;
     QString error;
+    auto* browser = main.findChild<AssetBrowser*>("projectFileBrowser");
+    auto* group = browser ? browser->findChild<QGroupBox*>("assetPreviewGroupBox") : nullptr;
+    auto* search = browser ? browser->findChild<QLineEdit*>("searchEdit") : nullptr;
+    auto* type = browser ? browser->findChild<QComboBox*>("filterCombo") : nullptr;
+    if (!check(group && search && type, "find project preview before rename")) return false;
+    group->setChecked(true);
+    type->setCurrentIndex(3);
+    search->setText("hello.lua");
+    allowRelatedSave = true;
     const bool renamed = script->renameContentFile("greeting.lua", &error);
     allowRelatedSave = false;
     if (!check(renamed, qPrintable("rename through MDI preflight: " + error))) return false;
-    const auto* preview = main.findChild<QLabel*>("assetPreviewSummaryLabel");
-    if (!check(preview && preview->text().contains("greeting.lua"), "project preview follows the renamed file")) return false;
+    const auto* preview = browser->findChild<QLabel*>("assetPreviewSummaryLabel");
+    if (!check(waitForProjectSelection(browser, root + "/script/map/first/greeting.lua") &&
+        search->text().isEmpty() && type->currentIndex() == 3 && preview && preview->text().contains("greeting.lua"),
+        "rename reveals the new script and keeps the matching type filter")) return false;
     auto* canvas = map->findChild<MapRenderCanvas*>();
     return check(canvas && canvas->getNpcListRef()[0].scriptFile == "greeting.lua" &&
         canvas->getNpcListRef()[0].name == "Edited merchant" && map->getMapEditor().getTileTrap(0, 0) == 23 &&
@@ -393,7 +448,7 @@ bool renameWithOpenMap()
 
 bool imageSaveAsFromModalFollowsFile()
 {
-    QTemporaryDir directory;
+    QTemporaryDir directory(QDir::current().filePath("case-XXXXXX"));
     const QString root = directory.path();
     if (!check(fixture(root), "create modal Save As fixture")) return false;
     const QString original = root + "/original.img";
@@ -424,15 +479,23 @@ bool imageSaveAsFromModalFollowsFile()
     });
     dialog.exec();
     QApplication::processEvents();
-    const auto* preview = main.findChild<QLabel*>("assetPreviewSummaryLabel");
-    return check(saved && preview && preview->text().contains("renamed.img") &&
-        image->currentFilePath().endsWith("renamed.img"),
+    auto* browser = main.findChild<AssetBrowser*>("projectFileBrowser");
+    if (!check(saved && browser && waitForProjectSelection(browser, root + "/renamed.img"),
+        "Save As selects the new image in the resource list")) return false;
+    auto* group = browser->findChild<QGroupBox*>("assetPreviewGroupBox");
+    const auto* details = browser->findChild<QLabel*>("resourceDetails");
+    const auto* preview = browser->findChild<QLabel*>("assetPreviewSummaryLabel");
+    if (!check(group && !group->isChecked() && details && !details->isHidden() &&
+        details->text().contains("renamed.img") && preview && preview->text().isEmpty(),
+        "collapsed preview identifies the saved image without decoding it")) return false;
+    group->setChecked(true);
+    return check(preview->text().contains("renamed.img") && image->currentFilePath().endsWith("renamed.img"),
         "Save As from a modal follows the current MDI image in the project preview");
 }
 
 bool editingScriptDoesNotAcceptEntity()
 {
-    QTemporaryDir directory;
+    QTemporaryDir directory(QDir::current().filePath("case-XXXXXX"));
     if (!check(fixture(directory.path()), "create entity script fixture")) return false;
     EntityPropertyDialog dialog;
     MapEntityData entity;
@@ -463,7 +526,8 @@ int main(int argc, char** argv)
     application.setOrganizationName("JXQY-Consistency-Tests");
     application.setApplicationName("Editor");
     QTemporaryDir work;
-    QDir::setCurrent(work.path());
+    // Game discovery scans sibling directories. Keep fixtures out of the shared system temp root.
+    if (!work.isValid() || !QDir::setCurrent(work.path())) return 1;
     application.setProperty("configFilePath", work.filePath("editor_config.ini"));
     QTimer guard;
     QObject::connect(&guard, &QTimer::timeout, &application, [&]()

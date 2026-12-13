@@ -66,6 +66,7 @@ public:
 	static bool shouldPersistNPC(const std::shared_ptr<NPC>& npc);
 	std::shared_ptr<NPC> findPlayerNPC();
 
+	std::shared_ptr<NPC> findFirstNPC(const std::string& npcName) const;
 	std::vector<std::shared_ptr<NPC>> findNPC(const std::string & npcName);
 	std::vector<std::shared_ptr<NPC>> findNPC(int launcherKind);
 	std::vector<std::shared_ptr<NPC>> findNPC(Point pos, int radius);

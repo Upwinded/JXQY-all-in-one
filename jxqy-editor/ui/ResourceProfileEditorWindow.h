@@ -12,6 +12,7 @@
 #include "CloseTransactionParticipant.h"
 
 class QLineEdit;
+class QTabBar;
 class QByteArray;
 class QSpinBox;
 class QCheckBox;
@@ -39,6 +40,17 @@ public:
 
     // 设置 assets 根目录并扫描资源包。
     bool setAssetsBasePath(const QString& path);
+    QString currentPackRoot() const;
+    bool hasPendingChanges() const { return m_hasUnsavedChanges; }
+    bool saveChanges();
+    void showSettings(bool publishing);
+    void showInterfaceSettings();
+    void exportPackage() { onExportOnlinePackage(); }
+    void setExportPreflight(std::function<bool(const QString&)> preflight);
+    void setManifestPreflight(std::function<bool(const QByteArray&)> preflight)
+    {
+        m_manifestPreflight = std::move(preflight);
+    }
     void setProjectResourceContext(
         const QString& activeResourcePackId,
         bool projectOpen,
@@ -55,6 +67,7 @@ public:
     void commitCloseTransaction(const ClosePlan& plan) override;
 
 signals:
+    void profileSaved(const QString& message);
     void activateResourcePackRequested(
         const QString& resourcePackId,
         const QString& resourcePackEntryKey);
@@ -128,8 +141,10 @@ private:
     GameProfile collectProfileFromUi() const;
     void updateVideoList();
     void markModified();
+    void setModified(bool modified);
     bool confirmSaveIfModified();
     void updateProjectResourceContextUi();
+    int activePackIndex() const;
     bool validateProfileForSave(const GameProfile& profile, const QString& packRoot);
     bool saveProfileTransaction(
         GameProfile& profile,
@@ -155,9 +170,9 @@ private:
     void updateExperiencePreview(const GameProfile& profile, bool resolved);
     void updateGameplayFeatureDefaults(const GameProfile& profile);
     void updateProfilePreviews();
+    void chooseDependency(bool interfaceOnly);
 
     // 获取当前选中资源包的根目录
-    QString currentPackRoot() const;
 
     // 为 QLineEdit 创建带"..."按钮的包装 widget，用于 QFormLayout
     QWidget* createPickerRow(
@@ -173,7 +188,15 @@ private:
     QString m_assetsBasePath;
     QList<ResourcePackInfo> m_packs;
     int m_currentPackIndex = -1;
+    QTabBar* m_sections = nullptr;
+    bool m_publishing = false;
+    void updateSections();
     bool m_hasUnsavedChanges = false;
+    std::function<bool(const QString&)> m_exportPreflight;
+    std::function<bool(const QByteArray&)> m_manifestPreflight;
+    QByteArray m_loadedManifest;
+    GameProfile m_originalForm;
+    bool m_loadedManifestExists = false;
     bool m_updatingFromCode = false;
 
     // UI 控件
@@ -250,6 +273,7 @@ private:
 
     // [Resource] / [Save]
     QLineEdit* m_dependencyIdEdit = nullptr;
+    QLabel* m_dependencyStatus = nullptr;
     QCheckBox* m_resourceOnlyCheck = nullptr;
     QCheckBox* m_textEncodingConvertedCheck = nullptr;
     QLineEdit* m_saveNamespaceEdit = nullptr;

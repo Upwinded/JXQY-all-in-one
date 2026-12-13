@@ -1565,78 +1565,42 @@ int EngineBase::saveImageToFile(_shared_image image, const std::string & fileNam
 	return saveImageToFile(image, w, h, fileName);
 }
 
+_shared_surface EngineBase::readImageSurface(
+	const _shared_image& image, int w, int h, SDL_PixelFormat format)
+{
+	if (!image || w <= 0 || h <= 0 || !canPrepareRenderFrame()) return nullptr;
+
+	std::lock_guard<std::recursive_mutex> locker(renderTargetSessionMutex);
+	SDL_Renderer* activeRenderer = renderer.load();
+	if (!activeRenderer || !canPrepareRenderFrame()) return nullptr;
+
+	auto temporaryTarget = make_shared_image(
+		SDL_CreateTexture(activeRenderer, format, SDL_TEXTUREACCESS_TARGET, w, h));
+	if (!temporaryTarget) return nullptr;
+	SDL_Texture* originalTarget = SDL_GetRenderTarget(activeRenderer);
+	if (!SetRenderTarget(activeRenderer, temporaryTarget.get())) return nullptr;
+
+	SDL_BlendMode blendMode;
+	const bool canDraw = SDL_GetTextureBlendMode(image.get(), &blendMode) &&
+		SDL_SetTextureBlendMode(image.get(), SDL_BLENDMODE_NONE);
+	const bool rendered = canDraw && SDL_RenderTexture(activeRenderer, image.get(), nullptr, nullptr);
+	const bool blendRestored = canDraw && SDL_SetTextureBlendMode(image.get(), blendMode);
+	auto surface = make_shared_surface(rendered ? SDL_RenderReadPixels(activeRenderer, nullptr) : nullptr);
+	// Restore the caller's target even when drawing or reading pixels failed.
+	if (!restoreAcceptedRenderTarget(activeRenderer, originalTarget, temporaryTarget) ||
+		!blendRestored || !surface)
+	{
+		GameLog::write("reading pixels error\n");
+		return nullptr;
+	}
+	return surface;
+}
+
 int EngineBase::saveImageToMem(_shared_image image, int w, int h, std::unique_ptr<char[]>& data)
 {
-	if (image == nullptr ||
-		w <= 0 ||
-		h <= 0 ||
-		!canPrepareRenderFrame())
-	{
-		return -1;
-	}
-
-	_shared_surface surface = nullptr;
-	{
-		std::lock_guard<std::recursive_mutex> locker(
-			renderTargetSessionMutex);
-		SDL_Renderer* activeRenderer = renderer.load();
-		if (activeRenderer == nullptr ||
-			!canPrepareRenderFrame())
-		{
-			return -1;
-		}
-		auto temporaryTarget = make_shared_image(
-			SDL_CreateTexture(
-				activeRenderer,
-				SDL_PIXELFORMAT_ARGB8888,
-				SDL_TEXTUREACCESS_TARGET,
-				w,
-				h));
-		if (temporaryTarget == nullptr)
-		{
-			return -1;
-		}
-		SDL_Texture* originalTarget =
-			SDL_GetRenderTarget(activeRenderer);
-		if (SetRenderTarget(
-			activeRenderer,
-			temporaryTarget.get()) == 0)
-		{
-			return -1;
-		}
-
-		SDL_BlendMode blendMode;
-		SDL_GetTextureBlendMode(
-			image.get(),
-			&blendMode);
-		SDL_SetTextureBlendMode(
-			image.get(),
-			SDL_BLENDMODE_NONE);
-		const bool rendered = SDL_RenderTexture(
-			activeRenderer,
-			image.get(),
-			nullptr,
-			nullptr);
-		SDL_SetTextureBlendMode(
-			image.get(),
-			blendMode);
-		surface = make_shared_surface(
-			rendered
-				? SDL_RenderReadPixels(
-					activeRenderer,
-					nullptr)
-				: nullptr);
-		if (!restoreAcceptedRenderTarget(
-			activeRenderer,
-			originalTarget,
-			temporaryTarget) ||
-			surface == nullptr)
-		{
-			GameLog::write(
-				"reading pixels error\n");
-			return -1;
-		}
-	}
+	if (w <= 0 || h <= 0 || w > (INT_MAX - 256) / 4 / h) return -1;
+	auto surface = readImageSurface(image, w, h, SDL_PIXELFORMAT_ARGB8888);
+	if (!surface) return -1;
 
 	int rwSize = w * h * 4 + 256;
 	std::unique_ptr<char[]> rwData = std::make_unique<char[]>(rwSize);
@@ -3105,76 +3069,11 @@ _shared_image EngineBase::endSaveScreen()
 
 int EngineBase::saveImageToPixels(_shared_image image, int w, int h, std::unique_ptr<char[]>& s)
 {
-	if (w <= 0 ||
-		h <= 0 ||
-		image == nullptr ||
-		!canPrepareRenderFrame())
-	{
-		return -1;
-	}
-
-	int pitch = SaveBMPPixelBytes * w;
-	int size = h * pitch;
-	_shared_surface surface = nullptr;
-	{
-		std::lock_guard<std::recursive_mutex> locker(
-			renderTargetSessionMutex);
-		SDL_Renderer* activeRenderer = renderer.load();
-		if (activeRenderer == nullptr ||
-			!canPrepareRenderFrame())
-		{
-			return -1;
-		}
-		auto temporaryTarget = make_shared_image(
-			SDL_CreateTexture(
-				activeRenderer,
-				SaveBMPFormat,
-				SDL_TEXTUREACCESS_TARGET,
-				w,
-				h));
-		if (temporaryTarget == nullptr)
-		{
-			return -1;
-		}
-		SDL_Texture* originalTarget =
-			SDL_GetRenderTarget(activeRenderer);
-		if (SetRenderTarget(
-			activeRenderer,
-			temporaryTarget.get()) == 0)
-		{
-			return -1;
-		}
-
-		SDL_BlendMode blendMode;
-		SDL_GetTextureBlendMode(
-			image.get(),
-			&blendMode);
-		SDL_SetTextureBlendMode(
-			image.get(),
-			SDL_BLENDMODE_NONE);
-		const bool rendered = SDL_RenderTexture(
-			activeRenderer,
-			image.get(),
-			nullptr,
-			nullptr);
-		SDL_SetTextureBlendMode(
-			image.get(),
-			blendMode);
-		surface = make_shared_surface(
-			rendered
-				? SDL_RenderReadPixels(
-					activeRenderer,
-					nullptr)
-				: nullptr);
-		if (!restoreAcceptedRenderTarget(
-			activeRenderer,
-			originalTarget,
-			temporaryTarget) ||
-			surface == nullptr)
-		{
-			return -1;
-		}
-	}
+	if (w <= 0 || h <= 0 || w > INT_MAX / SaveBMPPixelBytes / h) return -1;
+	const int pitch = SaveBMPPixelBytes * w;
+	const int size = h * pitch;
+	auto surface = readImageSurface(image, w, h, SaveBMPFormat);
+	if (!surface || surface->pitch < pitch || surface->h < h) return -1;
 
 	auto buffer = std::make_unique<char[]>(size);
 	if (!SDL_LockSurface(surface.get()))
@@ -3188,7 +3087,7 @@ int EngineBase::saveImageToPixels(_shared_image image, int w, int h, std::unique
 			buffer.get() + y * pitch,
 			(static_cast<char*>(
 				surface.get()->pixels)) +
-				y * surface.get()->pitch,
+				static_cast<size_t>(y) * surface->pitch,
 			pitch);
 	}
 

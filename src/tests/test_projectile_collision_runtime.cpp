@@ -83,6 +83,21 @@ bool runProjectileCollisionRuntimeTests()
 			&& target->life == (expected ? 900 : 1000), message);
 	};
 
+	begin({0, 0});
+	auto stationary = projectile({0, 0}, {0, 0});
+	target->setScriptHidden(true);
+	ok = check(!CollisionDetector::detectCollision(target, stationary),
+		"a hidden scene member cannot be hit") && ok;
+	target->setScriptHidden(false);
+	manager.npcManager->removeNPCOnlyFromList(target);
+	ok = check(!CollisionDetector::detectCollision(target, stationary),
+		"a retained target cannot be hit while detached from the scene") && ok;
+	manager.npcManager->addNPC(target, true);
+	auto explosion = projectile({0, 0}, {0, 0});
+	explosion->doing = ekExploding;
+	manager.effectManager->effectList.push_back(explosion);
+	ok = collide(stationary, true, "a rejoined target can be hit after a non-flying effect") && ok;
+
 	// The target is stationary; no reserved walking tile can mask a broad-phase miss.
 	begin({32, 16});
 	auto edge = projectile({15, 7}, {17, 7});

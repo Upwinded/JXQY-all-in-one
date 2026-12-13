@@ -14,7 +14,9 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
+#include <QScrollArea>
 #include <QSignalBlocker>
+#include <QTabWidget>
 #include <QVBoxLayout>
 #include <climits>
 
@@ -55,7 +57,7 @@ QWidget* MagicEditorWindow::createLinkedEffectsPage()
         auto changed = [this]()
         {
             if (refreshing) return;
-            linkedErrorLabel->setVisible(!linkedInputsValid());
+            updateLinkedInputError();
             updateWindowTitle();
             updateActionStates();
             emit documentStatesChanged();
@@ -150,6 +152,11 @@ QString MagicEditorWindow::linkedEditorValue(const QString& key) const
 
 bool MagicEditorWindow::linkedInputsValid() const
 {
+    return invalidLinkedInput().isEmpty();
+}
+
+QString MagicEditorWindow::invalidLinkedInput() const
+{
     for (auto it = linkedEditors.begin(); it != linkedEditors.end(); ++it)
     {
         const QString value = linkedEditorValue(it.key());
@@ -157,17 +164,49 @@ bool MagicEditorWindow::linkedInputsValid() const
         if (MagicDocument::linkedFileKeys().contains(it.key()))
         {
             QString normalized;
-            if (!value.trimmed().isEmpty() && !EditorAssetPath::normalizeResourcePath(value.trimmed(), normalized)) return false;
+            if (!value.trimmed().isEmpty() &&
+                !EditorAssetPath::normalizeResourcePath(value.trimmed(), normalized))
+                return it.key();
         }
         else
         {
             bool valid;
             const qlonglong number = value.toLongLong(&valid);
             const bool time = it.key() == "FlyInterval" || it.key() == "SecondMagicDelay" || it.key() == "ParasiticInterval";
-            if (!valid || number < 0 || (!time && number > INT_MAX) || (it.key() == "RandMagicProbability" && number > 100)) return false;
+            if (!valid || number < 0 || (!time && number > INT_MAX) ||
+                (it.key() == "RandMagicProbability" && number > 100))
+                return it.key();
         }
     }
-    return true;
+    return {};
+}
+
+void MagicEditorWindow::updateLinkedInputError()
+{
+    const QString key = invalidLinkedInput();
+    if (key.isEmpty())
+    {
+        linkedErrorLabel->hide();
+        return;
+    }
+    const auto* label = findChild<QLabel*>("magicLinkedLabel_" + key);
+    linkedErrorLabel->setText(tr("请检查「%1」的输入。").arg(label ? label->text() : key));
+    linkedErrorLabel->show();
+}
+
+void MagicEditorWindow::focusInvalidLinkedInput()
+{
+    QWidget* editor = linkedEditors.value(invalidLinkedInput());
+    if (!editor)
+        return;
+    auto* tabs = findChild<QTabWidget*>("magicEditorTabs");
+    tabs->setCurrentWidget(findChild<QWidget*>("magicLinkedEffectsPage"));
+    updateLinkedInputError();
+    if (auto* scrollArea = findChild<QScrollArea*>("magicEditorScroll"))
+        scrollArea->ensureWidgetVisible(editor);
+    editor->setFocus(Qt::OtherFocusReason);
+    if (auto* lineEdit = qobject_cast<QLineEdit*>(editor))
+        lineEdit->selectAll();
 }
 
 void MagicEditorWindow::appendLinkedEdits(MagicDocument& pending) const

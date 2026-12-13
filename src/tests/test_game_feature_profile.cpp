@@ -249,7 +249,17 @@ int main()
 		global.applyResourceManifestFeatures(original);
 		ok = check(global.feature.sharePartnerHealingMagic && global.feature.sharePartnerDrugEffects,
 			"all three originals share healing and medicines even with an old disabled medicine setting") && ok;
+		ok = check(!global.feature.allowFriendlyMagicTargets,
+			"all three originals use support skills without selecting an ally") && ok;
 	}
+
+	ResourceManifest derivedGame;
+	derivedGame.type = GAME_XJXQY;
+	derivedGame.typeDefined = true;
+	derivedGame.dependencyId = "XJXQY";
+	global.applyResourceManifestFeatures(derivedGame);
+	ok = check(global.feature.allowFriendlyMagicTargets && !global.feature.sharePartnerHealingMagic,
+		"a mod derived from an original restores its directed support rules") && ok;
 
 	ResourceManifest independentBehavior;
 	independentBehavior.uiProfile = "JXQY2";
@@ -541,7 +551,7 @@ int main()
 	const std::string levelUpText =
 		"[Game]\nId=LEVEL_UP_TEST\nType=2\n\n"
 		"[LevelUp]\n"
-		"Message={name}升到{level}级\n"
+		"Message={name}升到{level}级！\n"
 		"RandomEffects= first.ini,second.ini ,, third.ini \n"
 		"MaleEffect=male.ini\n"
 		"FemaleEffect=female.ini\n";
@@ -550,7 +560,7 @@ int main()
 		levelUpManifest.loadFromBuffer(
 			levelUpText.c_str(),
 			static_cast<int>(levelUpText.size())) &&
-		levelUpManifest.levelUpMessage == "{name}升到{level}级" &&
+		levelUpManifest.levelUpMessage == "{name}升到{level}级！" &&
 		levelUpManifest.levelUpRandomEffects ==
 			std::vector<std::string>{
 				"first.ini", "second.ini", "third.ini" } &&
@@ -568,7 +578,7 @@ int main()
 		levelUpManifest.loadFromBuffer(emptyLevelUpText.data(),
 			static_cast<int>(emptyLevelUpText.size())) &&
 			!levelUpManifest.levelUpMessageDefined &&
-			levelUpManifest.levelUpMessage == "{name}的等级得到提升！" &&
+			levelUpManifest.levelUpMessage == "{name}的等级得到提升" &&
 			levelUpManifest.levelUpEffectMode == LevelUpEffectMode::Replace &&
 			levelUpManifest.levelUpRandomEffects.empty() &&
 			levelUpManifest.levelUpMaleEffect.empty() &&

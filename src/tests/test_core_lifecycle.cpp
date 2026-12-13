@@ -17,6 +17,7 @@
 #include "../Game/GameManager/ScriptRuntimeState.h"
 #include "../Game/GameManager/SaveGeneration.h"
 #include "../Game/GameManager/GameManager.h"
+#include "../Game/Menu/Menu.h"
 #include "../Game/Data/ColorStyle.h"
 #include "../Game/Data/WaterEffect.h"
 #include "../Game/Data/NPCAction/ActionReleaseTiming.h"
@@ -9125,6 +9126,24 @@ bool runSaveFeedbackRenderingTests()
 	const bool previousTheme = Config::useQingyuUi;
 	bool ok = check(logicalScreen != nullptr, "create the actual logical frame target");
 	{
+		auto sample = engine->createCanvasImage(3, 2);
+		const auto previous = SDL_GetRenderTarget(renderer);
+		std::unique_ptr<char[]> pixels, bmp;
+		SDL_BlendMode blend = SDL_BLENDMODE_NONE;
+		ok = check(sample && SDL_SetRenderTarget(renderer, sample.get()) &&
+			SDL_SetRenderDrawColor(renderer, 12, 34, 56, 255) && SDL_RenderClear(renderer) &&
+			SDL_SetTextureBlendMode(sample.get(), SDL_BLENDMODE_BLEND) &&
+			SDL_SetRenderTarget(renderer, logicalScreen.get()) &&
+			engine->saveImageToPixels(sample, 3, 2, pixels) == 24 && pixels &&
+			static_cast<unsigned char>(pixels[0]) == 56 && static_cast<unsigned char>(pixels[22]) == 12 &&
+			SDL_GetRenderTarget(renderer) == logicalScreen.get() &&
+			engine->saveImageToMem(sample, 3, 2, bmp) > 2 && bmp && bmp[0] == 'B' && bmp[1] == 'M' &&
+			SDL_GetRenderTarget(renderer) == logicalScreen.get() &&
+			SDL_GetTextureBlendMode(sample.get(), &blend) && blend == SDL_BLENDMODE_BLEND,
+			"raw pixel and BMP exports restore the caller's target and texture blend mode") && ok;
+		SDL_SetRenderTarget(renderer, previous);
+	}
+	{
 		class SaveFeedbackGame final : public GameManager
 		{
 		public:
@@ -11281,6 +11300,25 @@ bool runActorStateScriptContracts()
 		&& player->destinationMapPosition == Point{1,1} && player->keepAttackPosition == Point{2,2}
 		&& owner->destinationMapPosition == Point{4,9},
 		"destination and keep-attack update all named NPCs but not the player; empty destination uses the owner and wildcard") && ok;
+	// FollowPlayer binds the player, even when the element name or display name
+	// also belongs to a normal NPC. FollowNpc remains a name-based lookup.
+	first->npcName = "player";
+	ok = check(execute("followplayer('Owner')") == LUA_OK
+		&& owner->isFollower() && owner->resolveFollowTarget() == player,
+		"FollowPlayer targets the actual player instead of the internal element name") && ok;
+	player->npcName = "Renamed";
+	ok = check(owner->resolveFollowTarget() == player
+		&& execute("npcfollowplayer('Owner')") == LUA_OK && owner->resolveFollowTarget() == player,
+		"player follow survives a rename and supports the script alias") && ok;
+	gameManager.player = std::make_shared<Player>();
+	ok = check(owner->resolveFollowTarget() == gameManager.player,
+		"FollowPlayer resolves the current player after the player object changes") && ok;
+	gameManager.player = player;
+	ok = check(execute("follownpc('Owner','player')") == LUA_OK && owner->resolveFollowTarget() == first,
+		"an explicit name replaces a player follow and may literally be player") && ok;
+	player->npcName = first->npcName = "Named";
+	ok = check(execute("follownpc('Owner','Named')") == LUA_OK && owner->resolveFollowTarget() == player,
+		"named follow keeps player-first lookup order for duplicate names") && ok;
 	ok = check(execute("follownpc('Named','Owner'); follownpc('Named');") == LUA_OK
 		&& player->followNPC == "Owner" && owner->followNPC == "Named" && owner->isFollower()
 		&& first->followNPC.empty(), "FollowNpc uses the first named follower or the one-argument script owner") && ok;
@@ -15259,7 +15297,7 @@ bool runEmptyEntityListSaveLoadRoundTripTests()
 	const std::string validGlobalBytes =
 		readVirtualFile(globalVirtualPath);
 	const std::string legacySaveMessage =
-		u8"抱歉，之前有严重bug，旧存档不兼容，需要重开，请谅解！";
+		u8"抱歉，之前有严重bug，旧存档不兼容，需要重开，请谅解";
 	const std::string minimalGlobalState =
 		"[State]\nMap=" + mapName +
 		"\nNpc=\nObj=\nChr=" +
@@ -17896,15 +17934,15 @@ bool runCameraViewportResizeTests()
 			{ 0, 0 }) +
 		gameManager.camera->offset;
 	bool ok = check(
-		std::abs(leftEdgeCameraWorldPosition.x - 352.0f) < 0.001f &&
-			std::abs(leftOddRowCameraWorldPosition.x - 352.0f) < 0.001f &&
-			std::abs(rightEdgeCameraWorldPosition.x - 2848.0f) < 0.001f &&
-			std::abs(rightOddRowCameraWorldPosition.x - 2848.0f) < 0.001f &&
-			std::abs(leftEvenRowEdgeX + 32.0f) < 0.001f &&
-			std::abs(leftOddRowEdgeX) < 0.001f &&
-			std::abs(rightEvenRowEdgeX - 608.0f) < 0.001f &&
-			std::abs(rightOddRowEdgeX - 640.0f) < 0.001f,
-		"player-follow camera insets both horizontal map edges by half a tile");
+		std::abs(leftEdgeCameraWorldPosition.x - 320.0f) < 0.001f &&
+			std::abs(leftOddRowCameraWorldPosition.x - 320.0f) < 0.001f &&
+			std::abs(rightEdgeCameraWorldPosition.x - 2816.0f) < 0.001f &&
+			std::abs(rightOddRowCameraWorldPosition.x - 2816.0f) < 0.001f &&
+			std::abs(leftEvenRowEdgeX) < 0.001f &&
+			std::abs(leftOddRowEdgeX - 32.0f) < 0.001f &&
+			std::abs(rightEvenRowEdgeX - 640.0f) < 0.001f &&
+			std::abs(rightOddRowEdgeX - 672.0f) < 0.001f,
+		"player-follow camera reaches both ends of the original horizontal extent");
 	auto snapCameraWorldX = [&gameManager](Point playerPosition)
 	{
 		gameManager.player->setPosition(playerPosition);
@@ -17922,18 +17960,18 @@ bool runCameraViewportResizeTests()
 	const float leftFollowingOddX = snapCameraWorldX({ 5, 51 });
 	const float rightFollowingEvenX = snapCameraWorldX({ 43, 50 });
 	const float rightClampedEvenX = snapCameraWorldX({ 45, 50 });
-	const float rightBoundaryOddX = snapCameraWorldX({ 43, 51 });
+	const float rightFollowingOddX = snapCameraWorldX({ 43, 51 });
 	const float rightClampedOddX = snapCameraWorldX({ 44, 51 });
 	ok = check(
-		std::abs(leftClampedEvenX - 352.0f) < 0.001f &&
-			std::abs(leftBoundaryEvenX - 352.0f) < 0.001f &&
+		std::abs(leftClampedEvenX - 320.0f) < 0.001f &&
+			std::abs(leftBoundaryEvenX - 320.0f) < 0.001f &&
 			std::abs(leftFollowingEvenX - 384.0f) < 0.001f &&
-			std::abs(leftClampedOddX - 352.0f) < 0.001f &&
+			std::abs(leftClampedOddX - 320.0f) < 0.001f &&
 			std::abs(leftFollowingOddX - 352.0f) < 0.001f &&
 			std::abs(rightFollowingEvenX - 2752.0f) < 0.001f &&
-			std::abs(rightClampedEvenX - 2848.0f) < 0.001f &&
-			std::abs(rightBoundaryOddX - 2784.0f) < 0.001f &&
-			std::abs(rightClampedOddX - 2848.0f) < 0.001f,
+			std::abs(rightClampedEvenX - 2816.0f) < 0.001f &&
+			std::abs(rightFollowingOddX - 2784.0f) < 0.001f &&
+			std::abs(rightClampedOddX - 2816.0f) < 0.001f,
 		"camera follow enters and leaves both parity-specific edge clamps without reversal") && ok;
 	gameManager.player->setPosition({ 20, 50 });
 	gameManager.camera->snapToFollowTarget();
@@ -18008,11 +18046,11 @@ bool runCameraViewportResizeTests()
 			std::abs(interiorOddRowCameraWorldPosition.x - 1312.0f) < 0.001f &&
 			std::abs(interiorEvenRowPlayerScreenPosition.x - 320.0f) < 0.001f &&
 			std::abs(interiorOddRowPlayerScreenPosition.x - 320.0f) < 0.001f &&
-			std::abs(centeredEvenRowCameraWorldPosition.x - 256.0f) < 0.001f &&
-			std::abs(centeredOddRowCameraWorldPosition.x - 256.0f) < 0.001f &&
-			std::abs(scrollableMapCameraX - 352.0f) < 0.001f &&
-			std::abs(centeredAtThresholdCameraX - 416.0f) < 0.001f &&
-			std::abs(restoredScrollableMapCameraX - 352.0f) < 0.001f,
+			std::abs(centeredEvenRowCameraWorldPosition.x - 224.0f) < 0.001f &&
+			std::abs(centeredOddRowCameraWorldPosition.x - 224.0f) < 0.001f &&
+			std::abs(scrollableMapCameraX - 320.0f) < 0.001f &&
+			std::abs(centeredAtThresholdCameraX - 384.0f) < 0.001f &&
+			std::abs(restoredScrollableMapCameraX - 320.0f) < 0.001f,
 		"camera follow, clamped edges, and centered maps stay continuous across row parity and viewport thresholds") && ok;
 	gameManager.map->data->head.width = 50;
 	gameManager.player->setPosition({ 25, 95 });
@@ -22201,6 +22239,15 @@ bool runQingyuUiTests(bool interactionOnly)
 					const auto source = equipment->item[4];
 					const auto target = bag->item.back();
 					const int equipmentIndex = source->dragIndex;
+					ok = check(game.menu->toolTip->supportsFullDetails()
+						&& game.goodsManager.goodsListExists(equipmentIndex)
+						&& !game.menu->handleInventoryToolTip(equipment, source, erClick | erDragEnd, equipmentIndex)
+						&& !game.menu->handleInventoryToolTip(equipment, source, erClick | erDropped, equipmentIndex),
+						"drag completion never consumes the click as an item detail request") && ok;
+#ifdef __MOBILE__
+					ok = check(!game.menu->handleInventoryToolTip(equipment, source, erClick, equipmentIndex),
+						"touch clicks remain available for the equipment action") && ok;
+#endif
 					const Point press{ source->rect.x + source->rect.w / 2, source->rect.y + source->rect.h / 2 };
 					const Point release{ target->rect.x + target->rect.w / 2, target->rect.y + target->rect.h / 2 };
 					constexpr EventTouchID finger = 731;

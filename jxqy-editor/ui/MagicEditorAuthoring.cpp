@@ -64,7 +64,7 @@ bool MagicEditorWindow::authoringTarget(const QString& target, QString& error) c
         !isMagicFilePath(target) || !EditorAssetPath::isLexicallyInside(directory, target) ||
         !EditorAssetPath::isInside(assetsBasePath, target))
     {
-        error = tr("请选择项目资源后再编辑武功。文件必须位于当前项目的武功目录。");
+        error = tr("请先选择游戏，再打开该游戏武功目录中的文件。");
         return false;
     }
     if (!resolution.recoveryErrors.isEmpty())
@@ -228,7 +228,7 @@ bool MagicEditorWindow::deleteMagicFile(QString* errorMessage)
         return false;
     };
     if (!authoringTarget(filePath, error) || loadedSourcePath != filePath)
-        return fail(error.isEmpty() ? tr("只能删除当前项目中的武功文件。") : error);
+        return fail(error.isEmpty() ? tr("只能删除当前游戏中的武功文件。") : error);
     if (readBytes(filePath) != loadedBytes) return fail(tr("文件已被外部修改，请重新打开后再删除。"));
     const auto report = currentReferences();
     const bool restoresBase = !ContentAuthoring::fallback(assetsBasePath,
@@ -246,6 +246,7 @@ bool MagicEditorWindow::deleteMagicFile(QString* errorMessage)
     lease.release();
     const QString oldPath = filePath;
     document = MagicDocument();
+    pendingLevels.reset();
     filePath.clear();
     loadedSourcePath.clear();
     loadedBytes.clear();
@@ -360,7 +361,7 @@ void MagicEditorWindow::setupAuthoringActions()
             }
         }
         QString message = tr("将“%1”移入系统回收站。未保存的修改也会放弃。是否继续？").arg(displayName());
-        if (restoresBase) message += tr("\n删除的是当前项目版本；基础资源中的同名武功会重新生效。");
+        if (restoresBase) message += tr("\n删除本地副本后，依赖游戏中的同名武功将重新生效。");
         if (!report.dynamicReferences.isEmpty()) message += tr("\n另有 %1 处动态武功调用需自行检查，不会自动改写。").arg(report.dynamicReferences.size());
         if (QMessageBox::question(this, tr("删除武功"), message, QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
         QString error;

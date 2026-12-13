@@ -88,13 +88,13 @@
      <bool>false</bool>
     </property>
     <property name="title">
-     <string>当前项目导入/转换</string>
+     <string>导入并转换资源</string>
     </property>
     <layout class="QVBoxLayout" name="projectContextLayout">
      <item>
       <widget class="QLabel" name="projectContextLabel">
        <property name="text">
-        <string>项目资源上下文</string>
+        <string>转换目录</string>
        </property>
        <property name="wordWrap">
         <bool>true</bool>
@@ -107,7 +107,7 @@
      <item>
       <widget class="QCheckBox" name="confirmProjectOutputCheckBox">
        <property name="text">
-        <string>我确认转换只读取原始资源，并将完整结果原子发布到上述活动内容根</string>
+        <string>我确认原始资源只读，完整转换结果将替换上述输出目录中的内容</string>
        </property>
       </widget>
      </item>

@@ -55,6 +55,8 @@ private:
 		std::string releaseNotes;
 		std::string targetDirectoryName;
 		bool replacing = false;
+		std::uint64_t downloadSize = 0;
+		std::size_t incrementalChainStartIndex = 0;
 		OnlineUpdate::ResourceDownloadPlan::ArtifactKind artifactKind =
 			OnlineUpdate::ResourceDownloadPlan::ArtifactKind::Full;
 	};
@@ -69,7 +71,9 @@ private:
 		OnlineUpdate::RequestedResourceDownloadMode requestedDownloadMode =
 			OnlineUpdate::RequestedResourceDownloadMode::IfNeeded;
 		bool includesCommon = false;
-		OnlineUpdate::InstalledResourceArtifactMap installedArtifacts;
+		bool updateInstalled = false;
+		std::size_t completedItems = 0;
+		std::uint64_t completedBytes = 0;
 		OnlineUpdate::InstalledResourceRootMap installedResourceRoots;
 		std::vector<OnlineUpdate::ResourceInstallTarget> targets;
 		std::vector<ResourceInstallConfirmationItem> items;
@@ -107,6 +111,7 @@ private:
 
 	struct ResourceInstallWorkerResult
 	{
+		bool includesCommon = false;
 		ResourceInstallOperation operation =
 			ResourceInstallOperation::OnlineDownload;
 		std::atomic<std::uint64_t> completedBytes{ 0 };
@@ -191,6 +196,9 @@ private:
 	void startConfirmedResourceImport();
 	bool cleanupPendingResourceImportWorkspace();
 	bool beginResourceDownloadConfirmation(bool promptedByEntry = false);
+	void beginInstalledUpdateConfirmation();
+	void showResourceDownloadConfirmation(ResourceInstallConfirmation confirmation, bool promptedByEntry);
+	void activateResourceDialogBack();
 	void beginProgramDownloadConfirmation();
 	void beginResourceRemovalConfirmation();
 	void beginSaveManagement();
@@ -212,6 +220,9 @@ private:
 		ResourceInstallConfirmation& confirmation,
 		std::string& errorText,
 		bool forceReinstallIfCurrent = true) const;
+	bool buildPlannedResourceConfirmation(
+		const OnlineUpdate::ResourceDownloadPlan& plan, bool considerCommon,
+		ResourceInstallConfirmation& confirmation, std::string& errorText) const;
 	void startConfirmedResourceDownload();
 	void startPreparedProgramUpdate();
 	void pollResourceInstall();
@@ -223,6 +234,7 @@ private:
 	void dismissResourceInstallDialog();
 	void refreshResourceInstallDialogControls();
 	void moveResourceInstallConfirmationPage(int offset);
+	int resourceInstallItemsPerPage() const;
 	void configureFocus();
 	bool navigateResourceSelection(UIFocusDirection direction);
 	void moveSelection(int offset);
@@ -278,11 +290,12 @@ private:
 	Rect getExternalResourceConfirmButtonRect() const;
 	Rect getExternalResourceCancelButtonRect() const;
 	Rect getResourceInstallDialogRect() const;
+	static FlatTextButtonStyle makeHeaderActionButtonStyle(bool enabled = true);
+	struct InstallButtonLayout;
+	InstallButtonLayout getInstallButtonLayout() const;
+	void configureInstallDialogFocus();
 	Rect getResourceInstallPrimaryButtonRect() const;
-	Rect getResourceInstallSecondaryButtonRect() const;
-	Rect getResourceInstallBackButtonRect() const;
 	Rect getResourceInstallPreviousPageButtonRect() const;
-	Rect getResourceInstallNextPageButtonRect() const;
 	Rect getExternalLinkRect(int index) const;
 	Rect getEnableExternalButtonRect() const;
 	Rect getExternalResourcePathHintRect() const;
@@ -321,10 +334,16 @@ private:
 		int height = 0;
 	};
 
+	struct SingleTextCache
+	{
+		std::string key;
+		CachedTextImage value;
+	};
+
 	const CachedTextImage* getCachedTextImage(const std::string& text, int fontSize,
-		unsigned int color, int maxWidth, int minimumFontSize);
+		unsigned int color, int maxWidth, int minimumFontSize, SingleTextCache* single = nullptr);
 	void drawCenteredText(const std::string& text, int centerX, int y, int fontSize,
-		unsigned int color, int maxWidth = -1, int minimumFontSize = 14);
+		unsigned int color, int maxWidth = -1, int minimumFontSize = 14, SingleTextCache* single = nullptr);
 
 	static constexpr int ResourcePackItemHeight = 104;
 	static constexpr int CompactMobileResourcePackItemHeight = 88;
@@ -403,6 +422,7 @@ private:
 	};
 
 	std::map<std::string, CachedTextImage> textCache;
+	SingleTextCache installProgressCache;
 	_shared_image backgroundImage = nullptr;
 	_shared_image itemFrameImage = nullptr;
 	_shared_image selectedItemFrameImage = nullptr;
@@ -418,12 +438,21 @@ private:
 	std::shared_ptr<FlatTextButton> saveExportButton;
 	std::shared_ptr<FlatTextButton> saveImportButton;
 	std::shared_ptr<FlatTextButton> displaySettingsButton;
+	static constexpr int FontSettingsRow = 4;
+	static constexpr int AutomaticUpdateCheckSettingsRow = FontSettingsRow + 1;
+#if defined(__MOBILE__)
+	static constexpr int FirstDisplaySettingsRow = FontSettingsRow;
+#else
+	static constexpr int FirstDisplaySettingsRow = 0;
+#endif
 #if defined(__ANDROID__)
-	static constexpr int DisplaySettingsRowCount = 6;
+	static constexpr int AndroidExitSettingsRow = AutomaticUpdateCheckSettingsRow + 1;
+	static constexpr int DisplaySettingsRowCount = AndroidExitSettingsRow + 1;
 	bool pendingCloseAndroidProcessOnExit = false;
 #else
-	static constexpr int DisplaySettingsRowCount = 5;
+	static constexpr int DisplaySettingsRowCount = AutomaticUpdateCheckSettingsRow + 1;
 #endif
+	bool pendingAutomaticUpdateCheckEnabled = true;
 	std::array<std::shared_ptr<FlatTextButton>, DisplaySettingsRowCount>
 		displaySettingsPreviousButtons;
 	std::array<std::shared_ptr<FlatTextButton>, DisplaySettingsRowCount>
@@ -490,6 +519,8 @@ private:
 	std::unique_ptr<GameLoading::ExclusiveLoadingRunner> catalogCheckRunner;
 	std::shared_ptr<CatalogCheckWorkerResult> catalogCheckWorkerResult;
 	CatalogCheckState catalogCheckState = CatalogCheckState::NotChecked;
+	std::size_t installedUpdateCount = 0;
+	std::string installedUpdateNotice;
 	std::string catalogStatusText;
 	bool programUpdateDialogPending = false;
 	ResourceInstallDialogState resourceInstallDialogState =

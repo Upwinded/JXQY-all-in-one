@@ -8,6 +8,7 @@
 #include <QFileInfo>
 #include <QHeaderView>
 #include <QLabel>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -53,6 +54,8 @@ ProjectExplorerWidget::ProjectExplorerWidget(QWidget* parent)
         this, &ProjectExplorerWidget::onRelativeFileDoubleClicked);
     connect(m_assetBrowser, &AssetBrowser::resolvedFileOpenRequested,
         this, &ProjectExplorerWidget::fileOpenRequested);
+    connect(m_assetBrowser, &AssetBrowser::resourceActionRequested,
+        this, &ProjectExplorerWidget::resourceActionRequested);
     connect(m_documentTree, &QTreeWidget::itemDoubleClicked,
         this, &ProjectExplorerWidget::onDocumentItemDoubleClicked);
 
@@ -64,8 +67,10 @@ void ProjectExplorerWidget::setContentRoot(const QString& path)
 {
     const QString normalizedPath = path.trimmed().isEmpty()
         ? QString() : EditorAssetPath::normalizedAbsolutePath(path);
-    m_contentRoot = QFileInfo(normalizedPath).isDir()
-        ? normalizedPath : QString();
+    const QString nextPath = QFileInfo(normalizedPath).isDir() ? normalizedPath : QString();
+    if (nextPath != m_contentRoot && !nextPath.isEmpty())
+        m_tabs->setCurrentIndex(0);
+    m_contentRoot = nextPath;
     m_emptyProjectLabel->setVisible(m_contentRoot.isEmpty());
     m_assetBrowser->setVisible(!m_contentRoot.isEmpty());
     m_assetBrowser->setAssetsBasePath(m_contentRoot);
@@ -84,10 +89,23 @@ void ProjectExplorerWidget::setDocuments(
     rebuildDocumentItems();
 }
 
+void ProjectExplorerWidget::showDocumentListTab(bool show)
+{
+    if (!show)
+        m_tabs->setCurrentIndex(0);
+    m_tabs->setTabVisible(1, show);
+    m_tabs->tabBar()->setVisible(show);
+}
+
 void ProjectExplorerWidget::revealFile(const QString& path)
 {
-    if (!m_contentRoot.isEmpty() && EditorAssetPath::isLexicallyInside(m_contentRoot, path))
-        m_assetBrowser->revealRelativePath(QDir(m_contentRoot).relativeFilePath(path));
+    // Save As can notify the document registry while it still holds the write lease.
+    // Resolve the resource list once the save has returned and released that lease.
+    QMetaObject::invokeMethod(this, [this, root = m_contentRoot, path]()
+    {
+        if (root == m_contentRoot && !root.isEmpty() && EditorAssetPath::isLexicallyInside(root, path))
+            m_assetBrowser->revealRelativePath(QDir(root).relativeFilePath(path));
+    }, Qt::QueuedConnection);
 }
 
 void ProjectExplorerWidget::changeEvent(QEvent* event)
@@ -99,10 +117,10 @@ void ProjectExplorerWidget::changeEvent(QEvent* event)
 
 void ProjectExplorerWidget::retranslateUi()
 {
-    m_tabs->setTabText(0, tr("项目文件"));
+    m_tabs->setTabText(0, tr("文件"));
     m_tabs->setTabText(1, tr("已打开文档"));
     m_emptyProjectLabel->setText(
-        tr("打开项目后自动载入项目资源。新项目请先选择要编辑的资源包。"));
+        tr("打开资源目录，选一个游戏或 MOD。"));
     m_documentTree->setHeaderLabels(
         {tr("文档"), tr("类型"), tr("状态")});
     rebuildDocumentItems();

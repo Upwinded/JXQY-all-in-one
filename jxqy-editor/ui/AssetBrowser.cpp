@@ -2,7 +2,10 @@
 #include "ui_AssetBrowser.h"
 #include "AssetDragDrop.h"
 #include "FilePickerHelper.h"
+#include "ResourceBrowserModel.h"
+#include "../core/MenuPageContext.h"
 #include "../core/EditorAssetPath.h"
+#include "../core/GameProfile.h"
 
 #include <QAbstractItemView>
 #include <QApplication>
@@ -13,7 +16,17 @@
 #include <QGroupBox>
 #include <QHeaderView>
 #include <QLabel>
+#include <QButtonGroup>
+#include <QCheckBox>
+#include <QFutureWatcher>
+#include <QPromise>
+#include <QSignalBlocker>
+#include <QThreadPool>
+#include <QToolButton>
+#include <QStyle>
 #include <QMediaPlayer>
+#include <QMenu>
+#include <QDesktopServices>
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -28,6 +41,8 @@
 
 #include <algorithm>
 #include <limits>
+#include <memory>
+#include <utility>
 
 namespace
 {
@@ -162,6 +177,10 @@ bool DarkFileSystemProxyModel::filterAcceptsRow(
     const QModelIndex sourceIndex = source->index(sourceRow, 0, sourceParent);
     const auto* fileSystem = qobject_cast<const QFileSystemModel*>(source);
 
+    if (fileSystem && EditorAssetPath::isInternalResourceName(fileSystem->fileName(sourceIndex)) &&
+        EditorAssetPath::isLexicallyInside(assetsBasePath, fileSystem->filePath(sourceIndex)))
+        return false;
+
     // QFileSystemModel loads subdirectories lazily. Keep directory navigation
     // available so recursive filtering can discover matching files after expand.
     if (fileSystem && fileSystem->isDir(sourceIndex))
@@ -180,7 +199,7 @@ AssetBrowser::AssetBrowser(QWidget* parent)
         1, globPatterns(AssetPreviewLoader::imageSuffixes()).join(','));
     ui->filterCombo->setItemData(2, "*.ini");
     ui->filterCombo->setItemData(3, "*.txt,*.lua");
-    ui->filterCombo->setItemData(4, "*.map");
+    ui->filterCombo->setItemData(4, "*.map,*.tmx");
     ui->filterCombo->setItemData(
         5, globPatterns(AssetPreviewLoader::audioSuffixes()).join(','));
     ui->filterCombo->setItemData(6, "*.avi,*.mp4,*.mkv");
@@ -193,7 +212,9 @@ AssetBrowser::AssetBrowser(QWidget* parent)
 
     proxyModel = new DarkFileSystemProxyModel(this);
     proxyModel->setSourceModel(fileSystemModel);
-    proxyModel->setRecursiveFilteringEnabled(true);
+    // Directories are accepted explicitly, including the ancestors of the root.
+    // Recursive acceptance would make hidden metadata folders reappear for matching children.
+    proxyModel->setRecursiveFilteringEnabled(false);
     proxyModel->setFilterCaseSensitivity(Qt::CaseInsensitive);
 
     ui->treeView->setModel(proxyModel);
@@ -284,6 +305,7 @@ AssetBrowser::AssetBrowser(QWidget* parent)
 
 AssetBrowser::~AssetBrowser()
 {
+    if (listing) listing->cancel();
     stopAndClearAudio();
     proxyModel->setSourceModel(nullptr);
     delete ui;
@@ -381,6 +403,18 @@ void AssetBrowser::changeEvent(QEvent* event)
         ui->retranslateUi(this);
         ui->filterCombo->setCurrentIndex(filterIndex);
         updatePathLabel();
+        if (resourceModel)
+        {
+            updateResourceControls();
+            resourceResults->viewport()->update();
+            if (filePane->currentWidget() == resourceResults)
+            {
+                if (const auto* entry = resourceModel->entry(resourceResults->currentIndex()))
+                    showResourceDetails(*entry);
+            }
+            else if (filePane->currentWidget() == resourceStatus && listingError.isEmpty())
+                resourceStatus->setText(listing ? tr("正在查找资源…") : tr("没有匹配的文件"));
+        }
         updatePreviewTranslations();
     }
     QWidget::changeEvent(event);
@@ -410,21 +444,47 @@ void AssetBrowser::updatePreviewTranslations()
 
 void AssetBrowser::updatePathLabel()
 {
-    ui->pathLabel->setText(assetsBasePath.isEmpty() || !QDir(assetsBasePath).exists()
-        ? tr("资源目录: 未设置")
-        : tr("资源包：%1").arg(QFileInfo(assetsBasePath).fileName()));
+    if (assetsBasePath.isEmpty() || !QDir(assetsBasePath).exists())
+    {
+        ui->pathLabel->setText(tr("资源目录: 未设置"));
+    }
+    else
+    {
+        GameProfile profile;
+        profile.loadFromFile(ResourcePackScanner::manifestPath(assetsBasePath));
+        ui->pathLabel->setText(profile.name.isEmpty() ? QFileInfo(assetsBasePath).fileName() : profile.name);
+    }
     ui->pathLabel->setToolTip(assetsBasePath);
 }
 
 void AssetBrowser::setAssetsBasePath(const QString& path)
 {
     clearPreview();
+    if (resourceModel)
+    {
+        const QSignalBlocker blockText(ui->searchEdit);
+        const QSignalBlocker blockType(ui->filterCombo);
+        if (assetsBasePath != path)
+        {
+            ui->searchEdit->clear();
+            ui->filterCombo->setCurrentIndex(0);
+            const QSignalBlocker blockOverrides(overridesOnly);
+            const QSignalBlocker blockDependencies(includeDependencies);
+            overridesOnly->setChecked(false);
+            includeDependencies->setChecked(true);
+            includeDependencies->setEnabled(true);
+            resourceResults->collapseAll();
+            expandedCategories.clear();
+        }
+        invalidateResourceList();
+    }
     assetsBasePath = path;
     proxyModel->setAssetsBasePath(path);
     updatePathLabel();
 
     if (path.isEmpty() || !QDir(path).exists())
     {
+        if (resourceModel) updateResourceView();
         fileSystemModel->setRootPath("");
         ui->treeView->setRootIndex(
             proxyModel->mapFromSource(fileSystemModel->index("")));
@@ -444,16 +504,242 @@ QString AssetBrowser::getAssetsBasePath() const
 
 void AssetBrowser::enableProjectResourceSearch()
 {
-    ui->searchEdit->hide();
-    auto* search = new QPushButton(tr("查找资源…"), this);
-    search->setObjectName("projectFindResourceButton");
-    search->setToolTip(tr("搜索项目和基础内容，同名文件只显示当前生效版本。"));
-    ui->filterLayout->addWidget(search);
-    connect(search, &QPushButton::clicked, this, [this]()
+    if (resourceModel) return;
+    ui->pathLabel->setTextFormat(Qt::PlainText);
+    ui->pathLabel->setStyleSheet({});
+    ui->pathLabel->setMargin(4);
+    auto titleFont = ui->pathLabel->font();
+    titleFont.setBold(true);
+    ui->pathLabel->setFont(titleFont);
+    ui->filterLayout->removeWidget(ui->searchEdit);
+    ui->mainLayout->insertWidget(1, ui->searchEdit);
+    ui->searchEdit->setClearButtonEnabled(true);
+    ui->filterCombo->setMinimumWidth(92);
+    ui->filterCombo->setMaximumWidth(150);
+    ui->filterCombo->setItemData(3, "*.txt,*.lua,*.script");
+    ui->filterCombo->addItem(tr("人物与物体"), "*.npc,*.obj,*_npc.ini,*_obj.ini");
+    ui->filterCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    includeDependencies = new QCheckBox(this);
+    includeDependencies->setObjectName("includeDependencies");
+    includeDependencies->setChecked(true);
+    ui->filterLayout->addWidget(includeDependencies);
+    localScope = new QLabel(this);
+    ui->filterLayout->addWidget(localScope);
+    ui->filterLayout->addStretch();
+
+    auto* modes = new QHBoxLayout;
+    auto* buttons = new QButtonGroup(this);
+    categoriesButton = new QToolButton(this);
+    categoriesButton->setObjectName("resourceCategoriesButton");
+    directoryButton = new QToolButton(this);
+    directoryButton->setObjectName("resourceDirectoryButton");
+    for (auto* button : {categoriesButton, directoryButton})
     {
-        const QString path = FilePickerHelper::chooseResourceFile(this, assetsBasePath, {}, currentSuffixes);
+        button->setCheckable(true);
+        button->setStyleSheet("QToolButton:checked { background: palette(highlight); color: palette(highlighted-text);"
+                              "border: 1px solid palette(highlight); border-radius: 2px; font-weight: bold; }");
+        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        buttons->addButton(button);
+        modes->addWidget(button);
+    }
+    categoriesButton->setChecked(true);
+    overridesOnly = new QToolButton(this);
+    overridesOnly->setObjectName("localOverridesOnly");
+    overridesOnly->setCheckable(true);
+    modes->addWidget(overridesOnly);
+    refreshButton = new QToolButton(this);
+    refreshButton->setObjectName("refreshResourcesButton");
+    refreshButton->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
+    modes->addWidget(refreshButton);
+    ui->mainLayout->insertLayout(3, modes);
+    portraitsButton = new QPushButton(this);
+    portraitsButton->setObjectName("projectDialoguePortraitButton");
+    ui->mainLayout->insertWidget(4, portraitsButton);
+
+    filePane = new QStackedWidget;
+    auto* tree = browserSplitter->replaceWidget(0, filePane);
+    filePane->addWidget(tree);
+    resourceResults = new QTreeView(filePane);
+    resourceResults->setObjectName("inlineResourceSearchResults");
+    resourceModel = new ResourceBrowserModel(resourceResults);
+    resourceResults->setModel(resourceModel);
+    resourceResults->setUniformRowHeights(true);
+    resourceResults->setStyleSheet("QTreeView::item { padding-top: 3px; padding-bottom: 3px; }");
+    resourceResults->setHeaderHidden(true);
+    resourceResults->setIndentation(14);
+    resourceResults->setTextElideMode(Qt::ElideLeft);
+    resourceResults->setSelectionBehavior(QAbstractItemView::SelectRows);
+    resourceResults->setDragDropMode(QAbstractItemView::DragOnly);
+    resourceResults->setDefaultDropAction(Qt::CopyAction);
+    resourceResults->header()->setStretchLastSection(false);
+    resourceResults->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    resourceResults->header()->setSectionResizeMode(1, QHeaderView::Fixed);
+    resourceResults->setColumnWidth(1, fontMetrics().height() * 4);
+    resourceResults->setExpandsOnDoubleClick(false);
+    filePane->addWidget(resourceResults);
+    resourceStatus = new QLabel(filePane);
+    resourceStatus->setObjectName("resourceSearchStatus");
+    resourceStatus->setAlignment(Qt::AlignCenter);
+    resourceStatus->setWordWrap(true);
+    resourceStatus->setTextFormat(Qt::PlainText);
+    filePane->addWidget(resourceStatus);
+    resourceDetails = new QLabel(this);
+    resourceDetails->setObjectName("resourceDetails");
+    resourceDetails->setTextFormat(Qt::PlainText);
+    resourceDetails->setMargin(4);
+    resourceDetails->setBackgroundRole(QPalette::AlternateBase);
+    resourceDetails->setAutoFillBackground(true);
+    resourceDetails->setWordWrap(true);
+    resourceDetails->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    resourceDetails->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    ui->mainLayout->addWidget(resourceDetails);
+
+    connect(categoriesButton, &QToolButton::toggled, this, [this]()
+    {
+        updateResourceControls();
+        invalidateResourceList();
+        updateResourceView();
+    });
+    connect(includeDependencies, &QCheckBox::toggled, this, [this]()
+    {
+        invalidateResourceList();
+        updateResourceView();
+    });
+    connect(overridesOnly, &QToolButton::toggled, this, [this](bool checked)
+    {
+        includeDependencies->setEnabled(!checked);
+        invalidateResourceList();
+        updateResourceView();
+    });
+    resourceResults->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(resourceResults, &QTreeView::customContextMenuRequested, this, [this](const QPoint& pos)
+    {
+        const auto index = resourceResults->indexAt(pos);
+        resourceResults->setCurrentIndex(index);
+        if (const auto* file = resourceModel->entry(index))
+            showResourceMenu(*file, resourceResults->viewport()->mapToGlobal(pos));
+    });
+    ui->treeView->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(ui->treeView, &QTreeView::customContextMenuRequested, this, [this](const QPoint& pos)
+    {
+        const auto index = proxyModel->mapToSource(ui->treeView->indexAt(pos));
+        if (!index.isValid() || fileSystemModel->isDir(index)) return;
+        const auto file = fileSystemModel->filePath(index);
+        const auto relative = QDir(assetsBasePath).relativeFilePath(file);
+        showResourceMenu({relative, file, assetsBasePath, MenuPageContext::resolve(assetsBasePath).inheritedSource(relative)},
+            ui->treeView->viewport()->mapToGlobal(pos));
+    });
+    connect(refreshButton, &QToolButton::clicked, this, [this]()
+    {
+        invalidateResourceList();
+        updateResourceView();
+    });
+    connect(resourceResults, &QTreeView::expanded, this, [this](const QModelIndex& index)
+    {
+        expandedCategories.insert(index.row());
+        requestResourceList();
+        updatePortraitButton();
+    });
+    connect(resourceResults, &QTreeView::collapsed, this, [this](const QModelIndex& index)
+    {
+        expandedCategories.remove(index.row());
+        updatePortraitButton();
+    });
+    connect(resourceResults, &QTreeView::clicked, this, [this](const QModelIndex& index)
+    {
+        if (resourceModel->isGrouped() && !index.parent().isValid())
+        {
+            const auto group = index.siblingAtColumn(0);
+            resourceResults->setExpanded(group, !resourceResults->isExpanded(group));
+        }
+    });
+    connect(resourceResults->selectionModel(), &QItemSelectionModel::currentChanged, this,
+        [this](const QModelIndex& index)
+        {
+            const auto* entry = resourceModel->entry(index);
+            if (!entry)
+            {
+                resourceDetails->hide();
+                clearPreview();
+                return;
+            }
+            showResourceDetails(*entry);
+            if (previewGroupBox->isChecked()) previewFile(entry->rootPath, entry->resourcePath);
+        });
+    connect(resourceResults, &QTreeView::activated, this, [this](const QModelIndex& index)
+    {
+        if (const auto* file = resourceModel->entry(index))
+        {
+            const QString path = file->sourcePath;
+            emit resolvedFileOpenRequested(path);
+        }
+    });
+    previewGroupBox->setCheckable(true);
+    connect(previewGroupBox, &QGroupBox::toggled, this, [this](bool expanded)
+    {
+        previewSummaryLabel->setVisible(expanded);
+        previewStatusLabel->setVisible(expanded);
+        previewStack->setVisible(expanded);
+        previewGroupBox->setMaximumHeight(expanded ? QWIDGETSIZE_MAX : previewGroupBox->fontMetrics().height() + 14);
+        if (expanded) showCurrentPreview();
+        else clearPreview();
+        if (filePane->currentWidget() == resourceResults)
+        {
+            if (const auto* file = resourceModel->entry(resourceResults->currentIndex()))
+                showResourceDetails(*file);
+        }
+    });
+    previewGroupBox->setChecked(false);
+    connect(portraitsButton, &QPushButton::clicked, this, [this]()
+    {
+        const QString path = FilePickerHelper::chooseResourceFile(this, assetsBasePath,
+            {"asf/portrait", "mpc/portrait"}, globPatterns(AssetPreviewLoader::imageSuffixes()), {}, nullptr,
+            categoriesButton->isChecked() && includeDependencies->isChecked());
         if (!path.isEmpty()) emit resolvedFileOpenRequested(path);
     });
+    updateResourceControls();
+    updateResourceView();
+}
+
+void AssetBrowser::updateResourceControls()
+{
+    ui->searchEdit->setPlaceholderText(tr("搜索文件名或路径…"));
+    const QStringList labels{tr("全部类型"), tr("图片"), tr("INI 文件"), tr("脚本与文本"), tr("地图"), tr("音频"), tr("视频"), tr("人物与物体")};
+    for (int i = 0; i < labels.size(); ++i)
+        ui->filterCombo->setItemText(i, labels[i]);
+    categoriesButton->setText(tr("按分类"));
+    directoryButton->setText(tr("按目录"));
+    directoryButton->setToolTip(tr("浏览当前游戏的实际文件夹"));
+    refreshButton->setToolTip(tr("刷新资源列表"));
+    portraitsButton->setText(tr("浏览对白头像…"));
+    includeDependencies->setVisible(categoriesButton->isChecked());
+    includeDependencies->setText(tr("包含依赖资源"));
+    overridesOnly->setVisible(categoriesButton->isChecked());
+    overridesOnly->setText(tr("仅看本地覆盖"));
+    localScope->setVisible(!categoriesButton->isChecked());
+    localScope->setText(tr("仅当前游戏"));
+}
+
+void AssetBrowser::updatePortraitButton()
+{
+    portraitsButton->setVisible(ui->filterCombo->currentIndex() == 1 ||
+        (filePane->currentWidget() == resourceResults && resourceModel->isGrouped() &&
+            resourceResults->isExpanded(resourceModel->index(ResourceBrowserModel::Images, 0))));
+}
+
+void AssetBrowser::showCurrentPreview()
+{
+    if (filePane->currentWidget() == resourceResults)
+    {
+        if (const auto* file = resourceModel->entry(resourceResults->currentIndex()))
+            previewFile(file->rootPath, file->resourcePath);
+    }
+    else if (filePane->currentWidget() == ui->treeView)
+    {
+        const auto index = proxyModel->mapToSource(ui->treeView->currentIndex());
+        if (index.isValid() && !fileSystemModel->isDir(index))
+            previewRelativePath(getRelativePath(fileSystemModel->filePath(index)));
+    }
 }
 
 void AssetBrowser::setFilterSuffix(const QString& suffix)
@@ -470,23 +756,186 @@ void AssetBrowser::setFilterSuffixes(const QStringList& suffixes)
 
 void AssetBrowser::onSearchTextChanged(const QString& text)
 {
-    proxyModel->setFilterFixedString(text);
+    if (resourceModel)
+    {
+        pendingSelection.clear();
+        updateResourceView();
+    }
+    else proxyModel->setFilterFixedString(text);
+}
+
+void AssetBrowser::invalidateResourceList()
+{
+    if (listing)
+    {
+        listing->cancel();
+        listing->deleteLater();
+        listing = nullptr;
+    }
+    listingError.clear();
+    pendingSelection.clear();
+    resourceModel->clear();
+}
+
+void AssetBrowser::requestResourceList()
+{
+    if (listing || resourceModel->isLoaded() || !listingError.isEmpty() || assetsBasePath.isEmpty()) return;
+    auto context = MenuPageContext::resolve(assetsBasePath);
+    if (!context.recoveryErrors.isEmpty())
+    {
+        listingError = context.recoveryErrors.join('\n');
+        resourceStatus->setText(listingError);
+        filePane->setCurrentWidget(resourceStatus);
+        return;
+    }
+    dependencyUiFirst = !context.readRoots.isEmpty() &&
+        EditorAssetPath::logicalComparisonKey(context.readRoots.first()) != EditorAssetPath::logicalComparisonKey(assetsBasePath);
+    const auto fullContext = context;
+    if (!categoriesButton->isChecked() || !includeDependencies->isChecked() || overridesOnly->isChecked())
+        context.readRoots = context.contentRoots = {context.activeRoot};
+
+    // Resolve the game on the GUI thread. Only file enumeration uses the worker.
+    auto* watcher = new QFutureWatcher<QList<ContentFileEntry>>(this);
+    listing = watcher;
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher]()
+    {
+        watcher->deleteLater();
+        if (listing != watcher || watcher->isCanceled()) return;
+        listing = nullptr;
+        resourceModel->setFiles(watcher->result(), assetsBasePath);
+        updateResourceView();
+    });
+    auto promise = std::make_shared<QPromise<QList<ContentFileEntry>>>();
+    promise->start();
+    watcher->setFuture(promise->future());
+    QThreadPool::globalInstance()->start([promise, context, fullContext]()
+    {
+        const auto cancelled = [&]() { return promise->isCanceled(); };
+        auto files = ContentAuthoring::files(context, {}, {}, nullptr, cancelled);
+        for (auto& file : files)
+        {
+            if (cancelled()) break;
+            if (EditorAssetPath::isLexicallyInside(context.activeRoot, file.sourcePath))
+                file.fallbackPath = fullContext.inheritedSource(file.resourcePath);
+        }
+        if (!cancelled()) promise->addResult(std::move(files));
+        promise->finish();
+    });
+}
+
+void AssetBrowser::updateResourceView()
+{
+    clearPreview();
+    resourceDetails->hide();
+    const QString query = ui->searchEdit->text().trimmed().replace('\\', '/');
+    if (!categoriesButton->isChecked() && query.isEmpty())
+    {
+        filePane->setCurrentWidget(ui->treeView);
+        updatePortraitButton();
+        return;
+    }
+
+    resourceModel->filter(query, currentSuffixes, categoriesButton->isChecked() && overridesOnly->isChecked());
+    resourceResults->setRootIsDecorated(resourceModel->isGrouped());
+    if (!resourceModel->isGrouped() || !pendingSelection.isEmpty() || !expandedCategories.isEmpty())
+        requestResourceList();
+
+    if (!listingError.isEmpty() || resourceModel->rowCount() == 0)
+    {
+        resourceStatus->setText(!listingError.isEmpty() ? listingError :
+            listing ? tr("正在查找资源…") : tr("没有匹配的文件"));
+        filePane->setCurrentWidget(resourceStatus);
+    }
+    else
+    {
+        filePane->setCurrentWidget(resourceResults);
+        if (resourceModel->isGrouped())
+        {
+            const QSignalBlocker blockExpansion(resourceResults);
+            for (int row : std::as_const(expandedCategories))
+                resourceResults->expand(resourceModel->index(row, 0));
+        }
+        if (resourceModel->isLoaded() && !pendingSelection.isEmpty())
+        {
+            const auto selected = resourceModel->findFile(pendingSelection);
+            pendingSelection.clear();
+            if (selected.isValid())
+            {
+                if (selected.parent().isValid()) resourceResults->expand(selected.parent());
+                resourceResults->setCurrentIndex(selected);
+                resourceResults->scrollTo(selected);
+            }
+        }
+    }
+    updatePortraitButton();
+}
+
+void AssetBrowser::showResourceMenu(const ContentFileEntry& file, const QPoint& position)
+{
+    const QString relative = file.resourcePath;
+    const QString source = file.sourcePath;
+    const QString local = QDir(assetsBasePath).filePath(relative);
+    const bool dependency = !EditorAssetPath::isLexicallyInside(assetsBasePath, source);
+    const auto first = relative.section('/', 0, 0).toLower();
+    QMenu menu(this);
+    menu.setObjectName("resourceFileMenu");
+    auto* open = menu.addAction(tr("打开"));
+    auto* locate = menu.addAction(tr("在文件夹中显示"));
+    if (first != "game_profile.ini" && first != "save" && !first.startsWith('.'))
+    {
+        menu.addSeparator();
+        const bool hidden = MenuPageContext::isUiResource(relative) &&
+            !EditorAssetPath::isLexicallyInside(assetsBasePath, MenuPageContext::resolve(assetsBasePath).readable(relative)) &&
+            (dependency ? dependencyUiFirst : !file.fallbackPath.isEmpty());
+        if (hidden)
+            menu.addAction(tr("界面依赖优先，打开游戏设置…"))->setData("settings");
+        if (!hidden && dependency && !QFileInfo::exists(local))
+            menu.addAction(tr("创建本地副本"))->setData("copy");
+        else if (!dependency && !file.fallbackPath.isEmpty())
+            menu.addAction(tr("恢复使用依赖资源…"))->setData("restore");
+        else if (!dependency)
+        {
+            menu.addAction(tr("重命名文件…"))->setData("rename");
+            menu.addAction(tr("删除本地文件…"))->setData("delete");
+        }
+    }
+    auto* selected = menu.exec(position);
+    if (!selected) return;
+    if (selected == open) emit resolvedFileOpenRequested(source);
+    else if (selected == locate) QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(source).absolutePath()));
+    else emit resourceActionRequested(selected->data().toString(), source, relative);
+}
+
+void AssetBrowser::showResourceDetails(const ContentFileEntry& file)
+{
+    const auto source = resourceModel->sourceName(file.rootPath);
+    const auto target = ui->pathLabel->text();
+    const auto suffix = QFileInfo(file.resourcePath).suffix().toLower();
+    QStringList lines{file.resourcePath, resourceModel->stateName(file) + "  " + tr("来源：%1").arg(source)};
+    static const QStringList editableImages{"mpc", "asf", "shd", "img", "imp", "pic", "png"};
+    if (AssetPreviewLoader::audioSuffixes().contains(suffix) ||
+        (AssetPreviewLoader::imageSuffixes().contains(suffix) && !editableImages.contains(suffix)))
+        lines.append(tr("仅预览"));
+    else if (dependencyUiFirst && MenuPageContext::isUiResource(file.resourcePath))
+        lines.append(tr("界面依赖优先，本地副本可能不生效"));
+    else if (editableImages.contains(suffix))
+        lines.append(tr("图片保存到：%1（IMG）").arg(target));
+    else if (suffix == "lua" || suffix == "txt" || suffix == "ini" || suffix == "map" || suffix == "tmx" ||
+        suffix == "npc" || suffix == "obj")
+        lines.append(tr("修改将保存到：%1").arg(target));
+    else if (AssetPreviewLoader::textSuffixes().contains(suffix))
+        lines.append(tr("仅预览"));
+    if (previewGroupBox->isChecked()) lines.removeFirst();
+    resourceDetails->setText(lines.join('\n'));
+    resourceDetails->setToolTip(QDir::toNativeSeparators(file.sourcePath));
+    resourceDetails->show();
 }
 
 void AssetBrowser::onFilterChanged(int index)
 {
     const QString filterData = ui->filterCombo->itemData(index).toString();
-    if (filterData.isEmpty())
-    {
-        currentSuffixes.clear();
-        fileSystemModel->setNameFilters({});
-    }
-    else
-    {
-        currentSuffixes = filterData.split(',', Qt::SkipEmptyParts);
-        fileSystemModel->setNameFilters(currentSuffixes);
-    }
-    fileSystemModel->setNameFilterDisables(false);
+    currentSuffixes = filterData.split(',', Qt::SkipEmptyParts);
+    applyFilter();
 }
 
 void AssetBrowser::onFileClicked(const QModelIndex& index)
@@ -502,7 +951,7 @@ void AssetBrowser::onFileClicked(const QModelIndex& index)
         sourceIndex.data(QFileSystemModel::FilePathRole).toString());
     if (relativePath.isEmpty())
         return;
-    previewRelativePath(relativePath);
+    if (!resourceModel || previewGroupBox->isChecked()) previewRelativePath(relativePath);
     emit fileSelected(relativePath);
 }
 
@@ -535,10 +984,31 @@ void AssetBrowser::applyFilter()
 {
     fileSystemModel->setNameFilters(currentSuffixes);
     fileSystemModel->setNameFilterDisables(false);
+    if (resourceModel)
+    {
+        pendingSelection.clear();
+        updateResourceView();
+    }
 }
 
 void AssetBrowser::revealRelativePath(const QString& relativePath)
 {
+    if (resourceModel)
+    {
+        invalidateResourceList();
+        const QString target = QDir::fromNativeSeparators(relativePath);
+        const QString query = ui->searchEdit->text().trimmed().replace('\\', '/');
+        if (!target.contains(query, Qt::CaseInsensitive))
+            ui->searchEdit->clear();
+        if (!currentSuffixes.isEmpty() && !QDir::match(currentSuffixes, QFileInfo(target).fileName()))
+            ui->filterCombo->setCurrentIndex(0);
+        if (categoriesButton->isChecked() || !ui->searchEdit->text().trimmed().isEmpty())
+        {
+            pendingSelection = target;
+            updateResourceView();
+            return;
+        }
+    }
     const QString path = QDir(assetsBasePath).filePath(QDir::fromNativeSeparators(relativePath));
     if (!EditorAssetPath::isLexicallyInside(assetsBasePath, path))
         return;
@@ -556,10 +1026,15 @@ void AssetBrowser::revealRelativePath(const QString& relativePath)
         ui->treeView->setCurrentIndex(index);
         ui->treeView->scrollTo(index);
     }
-    previewRelativePath(relativePath);
+    if (!resourceModel || previewGroupBox->isChecked()) previewRelativePath(relativePath);
 }
 
 bool AssetBrowser::previewRelativePath(const QString& relativePath)
+{
+    return previewFile(assetsBasePath, relativePath);
+}
+
+bool AssetBrowser::previewFile(const QString& root, const QString& relativePath)
 {
     stopAndClearAudio();
     currentPreview = {};
@@ -572,7 +1047,7 @@ bool AssetBrowser::previewRelativePath(const QString& relativePath)
     AssetPreviewData preview;
     AssetPreviewFailure failure;
     if (!AssetPreviewLoader::load(
-            assetsBasePath, relativePath, &preview, &failure))
+            root, relativePath, &preview, &failure))
     {
         lastPreviewFailure = failure;
         previewStatusLabel->setText(previewFailureText(failure));

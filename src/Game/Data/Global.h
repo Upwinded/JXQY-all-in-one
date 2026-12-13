@@ -79,6 +79,7 @@ struct GameFeatureFlags
 	bool petrifyVisualEffect = true;
 	bool nativeNpcAttackAtAnimationEnd = false;
 	bool partnerCharacterSystem = false;
+	bool allowFriendlyMagicTargets = true;
 	bool sharePartnerHealingMagic = false;
 	bool sharePartnerDrugEffects = false;
 	bool equipmentSexRestriction = false;

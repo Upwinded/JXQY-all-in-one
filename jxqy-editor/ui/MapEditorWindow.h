@@ -16,6 +16,7 @@
 #include <set>
 #include <utility>
 #include "../core/MapFileEditor.h"
+#include "../core/MapSceneLists.h"
 #include "../core/MpcImageCache.h"
 #include "../core/INIFileEditor.h"
 #include "../core/DesktopRunDocumentSnapshot.h"
@@ -78,10 +79,16 @@ public:
     ClosePlan prepareCloseTransaction() const override;
     bool resolveCloseTransaction(const ClosePlan& plan) override;
     void commitCloseTransaction(const ClosePlan& plan) override;
+    void commitDiscardedClose() override;
 
     bool openMapFile(const QString& fileName);
+    QString currentMapPath() const { return currentMapFileName; }
+    bool isEmptyEditor() const { return !mapEditor.isLoaded() && !isNpcListOpen && !isObjectListOpen && !hasPendingChanges(); }
+    void setupWorkspacePage();
     bool saveMapFile(const QString& fileName);
     bool saveMapFile();
+    bool saveAllModified();
+    bool hasPendingChanges() const { return isModified || isNpcListModified || isObjectListModified; }
     bool copyMapFile(const QString& fileName, QString* errorMessage = nullptr);
     void setCopyPreflight(std::function<bool(const QStringList&, QString&)> preflight) { copyPreflight = std::move(preflight); }
     bool createNewMap(int width, int height);
@@ -130,6 +137,15 @@ public:
     using DocumentPathValidator =
         std::function<bool(const QString& currentPath,
                            const QString& targetPath)>;
+    void setStandaloneListLookup(std::function<bool(const QString&)> lookup)
+    {
+        standaloneListLookup = std::move(lookup);
+    }
+    QString linkedSceneList(bool npc) const
+    {
+        if (npc ? isNpcListOpen : isObjectListOpen) return {};
+        return npc ? linkedNpc : linkedObject;
+    }
     void setDocumentPathValidator(DocumentPathValidator validator)
     {
         documentPathValidator = std::move(validator);
@@ -150,6 +166,7 @@ signals:
     void documentStatesChanged();
     void documentClosed();
     void openScriptFileRequested(const QString& path);
+    void playtestFromTileRequested(const QPoint& tile);
     void editBoundScriptRequested(const QString& path, QWidget* propertyDialog);
 
 private slots:
@@ -368,6 +385,21 @@ public:
 private:
     // 同步 NPC/OBJ Tab 标签与 tooltip（含数量与当前列表文件名），让加载/保存目标可见。
     void updateEntityTabs();
+    void setupSceneSelectors();
+    void updateSceneSelectors();
+    void loadSceneLists();
+    void chooseSceneList(bool npc, const QString& choice);
+    void rememberSceneList(bool npc);
+    QString sceneMapPath() const;
+    MapSceneLists sceneLists;
+    std::function<bool(const QString&)> standaloneListLookup;
+    QString linkedNpc;
+    QString linkedObject;
+    QWidget* sceneSelectors = nullptr;
+    QLabel* sceneMapLabel = nullptr;
+    QComboBox* sceneNpcCombo = nullptr;
+    QComboBox* sceneObjectCombo = nullptr;
+    void showRuntimeEntityLists();
     // 重建实体列表：按过滤词匹配名称/资源/脚本，每项展示名称、坐标与资源/脚本摘要。
     void rebuildEntityList(QListWidget* list, const std::vector<MapEntityData>& entities,
                            const QString& filter, bool isNpc);
@@ -409,6 +441,7 @@ private:
     EditorFileState npcFileState;
     EditorFileState objectFileState;
     bool saveEntityListToFile(const QString& fileName, bool npc, EditorFileState* savedState = nullptr);
+    bool saveMapFile(const QString& fileName, bool includeLinkedLists);
     QHash<QString, QByteArray> mapCopyScripts;
     std::function<bool(const QStringList&, QString&)> copyPreflight;
     QString currentNpcFileName;
@@ -484,6 +517,9 @@ private:
 
     // setupMenuBar 动态创建的菜单与动作。ui->retranslateUi() 不会刷新它们，
     // 由 retranslateDynamicUi() 在 LanguageChange 时集中重新翻译。
+    QWidget* startPage = nullptr;
+    QPushButton* openMapButton = nullptr;
+    QPushButton* newMapButton = nullptr;
     QMenu* mapFileMenu = nullptr;
     QMenu* mapEditMenu = nullptr;
     QMenu* mapViewMenu = nullptr;

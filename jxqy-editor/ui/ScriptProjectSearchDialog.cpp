@@ -7,6 +7,7 @@
 #include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QElapsedTimer>
+#include <QDir>
 #include <QEvent>
 #include <QFormLayout>
 #include <QGridLayout>
@@ -47,6 +48,7 @@ ScriptProjectSearchDialog::ScriptProjectSearchDialog(
     m_rootLabel = new QLabel(this);
     m_rootLabel->setObjectName(QStringLiteral("scriptProjectSearchRootLabel"));
     m_rootLabel->setWordWrap(true);
+    m_rootLabel->setTextFormat(Qt::PlainText);
     layout->addWidget(m_rootLabel);
 
     auto* form = new QFormLayout();
@@ -78,8 +80,11 @@ ScriptProjectSearchDialog::ScriptProjectSearchDialog(
     optionsLayout->addWidget(m_caseSensitiveCheckBox, 0, 0);
     optionsLayout->addWidget(m_wholeWordsCheckBox, 0, 1);
     optionsLayout->addWidget(m_regularExpressionCheckBox, 0, 2);
-    optionsLayout->setColumnStretch(3, 1);
-    optionsLayout->addWidget(m_searchButton, 0, 4);
+    m_includeDependencies = new QCheckBox(this);
+    m_includeDependencies->setObjectName("scriptSearchIncludeDependencies");
+    optionsLayout->addWidget(m_includeDependencies, 0, 3);
+    optionsLayout->setColumnStretch(4, 1);
+    optionsLayout->addWidget(m_searchButton, 0, 5);
     layout->addLayout(optionsLayout);
 
     m_summaryLabel = new QLabel(this);
@@ -152,6 +157,7 @@ ScriptProjectSearchDialog::ScriptProjectSearchDialog(
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
     buttons->setObjectName(
         QStringLiteral("scriptProjectSearchDialogButtons"));
+    m_closeButton = buttons->button(QDialogButtonBox::Close);
     m_publishButton = buttons->addButton(
         QString(), QDialogButtonBox::ActionRole);
     m_publishButton->setObjectName(
@@ -173,17 +179,13 @@ ScriptProjectSearchDialog::ScriptProjectSearchDialog(
     connect(m_queryEdit, &QLineEdit::textChanged, this,
         [this](const QString& text)
         {
-            resetPublishConfirmation();
+            clearResults();
             m_searchButton->setEnabled(!text.isEmpty());
         });
-    connect(m_replacementEdit, &QLineEdit::textChanged,
-        this, &ScriptProjectSearchDialog::resetPublishConfirmation);
-    connect(m_caseSensitiveCheckBox, &QCheckBox::toggled,
-        this, &ScriptProjectSearchDialog::resetPublishConfirmation);
-    connect(m_wholeWordsCheckBox, &QCheckBox::toggled,
-        this, &ScriptProjectSearchDialog::resetPublishConfirmation);
-    connect(m_regularExpressionCheckBox, &QCheckBox::toggled,
-        this, &ScriptProjectSearchDialog::resetPublishConfirmation);
+    connect(m_replacementEdit, &QLineEdit::textChanged, this, &ScriptProjectSearchDialog::clearResults);
+    for (auto* option : {m_caseSensitiveCheckBox, m_wholeWordsCheckBox,
+             m_regularExpressionCheckBox, m_includeDependencies})
+        connect(option, &QCheckBox::toggled, this, &ScriptProjectSearchDialog::clearResults);
     connect(m_resultTable, &QTableWidget::itemSelectionChanged,
         this, &ScriptProjectSearchDialog::updatePreview);
     connect(m_resultTable, &QTableWidget::itemChanged,
@@ -216,16 +218,17 @@ void ScriptProjectSearchDialog::runSearch()
     clearResults();
     ScriptProjectSearchOptions options;
     options.query = m_queryEdit->text();
+    options.includeDependencies = m_includeDependencies->isChecked();
     options.replacement = m_replacementEdit->text();
     options.caseSensitive = m_caseSensitiveCheckBox->isChecked();
     options.wholeWords = m_wholeWordsCheckBox->isChecked();
     options.regularExpression = m_regularExpressionCheckBox->isChecked();
 
     QProgressDialog progress(
-        tr("正在扫描项目脚本..."), tr("取消"), 0, 0, this);
+        tr("正在搜索脚本…"), tr("取消"), 0, 0, this);
     progress.setObjectName(
         QStringLiteral("scriptProjectSearchProgressDialog"));
-    progress.setWindowTitle(tr("项目脚本搜索与替换"));
+    progress.setWindowTitle(tr("脚本搜索与替换"));
     progress.setWindowModality(Qt::WindowModal);
     progress.setMinimumDuration(0);
     progress.setAutoClose(false);
@@ -260,13 +263,13 @@ void ScriptProjectSearchDialog::runSearch()
     {
         clearResults();
         m_summaryLabel->setText(
-            tr("搜索已取消；项目、文档和文件均未修改。"));
+            tr("搜索已取消，未修改任何文件。"));
         return;
     }
     if (!m_report.validationError.isEmpty())
     {
         m_summaryLabel->setText(m_report.validationError);
-        QMessageBox::warning(this, tr("项目脚本搜索与替换"),
+        QMessageBox::warning(this, tr("脚本搜索与替换"),
             m_report.validationError);
         return;
     }
@@ -286,6 +289,7 @@ void ScriptProjectSearchDialog::clearResults()
     m_issueLabel->clear();
     m_issueLabel->setVisible(false);
     m_publishButton->setEnabled(false);
+    m_report = {};
     m_publishResult = ScriptProjectReplaceResult();
 }
 
@@ -301,7 +305,7 @@ void ScriptProjectSearchDialog::populateResults()
         selectionItem->setData(ResultIndexRole, row);
         Qt::ItemFlags flags = Qt::ItemIsEnabled | Qt::ItemIsSelectable;
         const bool blocked = isBlocked(file.filePath);
-        if (file.hasChanges() && !blocked)
+        if (!file.inherited && file.hasChanges() && !blocked)
         {
             flags |= Qt::ItemIsUserCheckable;
             selectionItem->setCheckState(Qt::Checked);
@@ -312,25 +316,16 @@ void ScriptProjectSearchDialog::populateResults()
             row, 1, new QTableWidgetItem(file.relativePath));
         m_resultTable->setItem(row, 2,
             new QTableWidgetItem(QString::number(file.matchCount)));
-        const QString state = blocked
-            ? tr("有未保存修改，不能发布")
-            : (file.hasChanges() ? tr("待替换") : tr("无字节变化"));
+        m_resultTable->item(row, 1)->setToolTip(QDir::toNativeSeparators(file.filePath));
+        const QString state = file.inherited ? tr("依赖资源，只读") :
+            blocked ? tr("有未保存修改，不能替换") :
+            file.hasChanges() ? tr("待替换") : tr("内容相同");
         m_resultTable->setItem(row, 3, new QTableWidgetItem(state));
     }
     m_resultTable->blockSignals(false);
 
-    m_summaryLabel->setText(tr(
-        "已扫描 %1/%2 个候选（脚本 %3，跳过 %4），命中文件 %5，"
-        "匹配 %6，问题 %7；耗时 %8 ms。逐文件查看前后快照并勾选，"
-        "事务替换不会进入当前文档 Undo。")
-        .arg(m_report.scannedFiles)
-        .arg(m_report.totalFiles)
-        .arg(m_report.scriptFiles)
-        .arg(m_report.skippedFiles)
-        .arg(m_report.matchingFiles)
-        .arg(m_report.totalMatches)
-        .arg(m_report.issues.size())
-        .arg(m_report.elapsedMilliseconds));
+    m_summaryLabel->setText(tr("已搜索 %1 个脚本，%2 个文件中有 %3 处匹配。")
+        .arg(m_report.scriptFiles).arg(m_report.matchingFiles).arg(m_report.totalMatches));
     if (!m_report.issues.isEmpty())
     {
         QStringList issueLines;
@@ -364,7 +359,7 @@ void ScriptProjectSearchDialog::updatePreview()
         return;
     const ScriptProjectSearchFileResult& file = m_report.files[resultIndex];
     m_beforePreview->setPlainText(file.beforeText);
-    m_afterPreview->setPlainText(file.afterText);
+    m_afterPreview->setPlainText(file.inherited ? tr("依赖资源仅供查看。") : file.afterText);
     m_beforePreview->document()->setModified(false);
     m_afterPreview->document()->setModified(false);
 }
@@ -392,7 +387,7 @@ void ScriptProjectSearchDialog::resetPublishConfirmation()
     if (m_cancelConfirmationButton)
         m_cancelConfirmationButton->setVisible(false);
     if (m_publishButton)
-        m_publishButton->setText(tr("事务替换所选文件"));
+        m_publishButton->setText(tr("替换所选文件"));
 }
 
 void ScriptProjectSearchDialog::updateConfirmationText()
@@ -400,14 +395,12 @@ void ScriptProjectSearchDialog::updateConfirmationText()
     if (m_confirmedFilePaths.isEmpty())
         return;
     m_confirmationLabel->setText(tr(
-        "将把 %1 个文件中的 %2 处匹配作为一个耐久事务写入。"
-        "此操作不会进入当前文档 Undo。请再次点击“确认事务替换”，"
-        "或取消后调整选择。")
+        "将直接修改 %1 个文件中的 %2 处内容。批量替换无法撤销，请核对预览后再确认。")
         .arg(m_confirmedFilePaths.size())
         .arg(m_confirmedReplacementCount));
     m_confirmationLabel->setVisible(true);
     m_cancelConfirmationButton->setVisible(true);
-    m_publishButton->setText(tr("确认事务替换"));
+    m_publishButton->setText(tr("确认替换"));
 }
 
 QStringList ScriptProjectSearchDialog::selectedFilePaths() const
@@ -436,7 +429,7 @@ void ScriptProjectSearchDialog::publishSelectedFiles()
     const QStringList selectedPaths = selectedFilePaths();
     if (selectedPaths.isEmpty())
     {
-        QMessageBox::information(this, tr("项目脚本搜索与替换"),
+        QMessageBox::information(this, tr("脚本搜索与替换"),
             tr("请至少选择一个有变化且无未保存冲突的文件。"));
         return;
     }
@@ -466,7 +459,7 @@ void ScriptProjectSearchDialog::publishSelectedFiles()
         m_activeContentRoot, m_report, selectedPaths, m_blockedFilePaths);
     if (!m_publishResult.success)
     {
-        QMessageBox::critical(this, tr("项目脚本替换失败"),
+        QMessageBox::critical(this, tr("脚本替换失败"),
             m_publishResult.errorMessage);
         return;
     }
@@ -476,21 +469,23 @@ void ScriptProjectSearchDialog::publishSelectedFiles()
 
 void ScriptProjectSearchDialog::retranslateUi()
 {
-    setWindowTitle(tr("项目脚本搜索与替换"));
-    m_rootLabel->setText(tr(
-        "活动内容根：%1\n只扫描 script/** 中的现有 Lua 文本；依赖根不枚举。")
-        .arg(m_activeContentRoot));
+    setWindowTitle(tr("脚本搜索与替换"));
+    m_rootLabel->setText(tr("当前目录  %1\n只搜索磁盘中的脚本。依赖脚本仅供查看，批量替换只修改本地脚本。")
+        .arg(QDir::toNativeSeparators(m_activeContentRoot)));
+    m_includeDependencies->setText(tr("包含依赖资源"));
+    m_includeDependencies->setToolTip(tr("同一相对路径只显示生效的版本。只能替换当前目录中的脚本。"));
     m_queryLabel->setText(tr("搜索文本："));
     m_replacementLabel->setText(tr("替换文本："));
-    m_queryEdit->setPlaceholderText(tr("输入项目脚本搜索文本"));
+    m_queryEdit->setPlaceholderText(tr("输入要查找的内容"));
     m_replacementEdit->setPlaceholderText(
         tr("替换文本按字面量插入，可为空"));
     m_caseSensitiveCheckBox->setText(tr("区分大小写"));
     m_wholeWordsCheckBox->setText(tr("全字匹配"));
     m_regularExpressionCheckBox->setText(tr("正则"));
     m_searchButton->setText(tr("搜索"));
+    m_closeButton->setText(tr("关闭"));
     if (m_confirmedFilePaths.isEmpty())
-        m_publishButton->setText(tr("事务替换所选文件"));
+        m_publishButton->setText(tr("替换所选文件"));
     else
         updateConfirmationText();
     m_cancelConfirmationButton->setText(tr("取消确认"));

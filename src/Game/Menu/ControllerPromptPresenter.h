@@ -269,7 +269,7 @@ public:
 		return layoutFormattedItems(formatItems(items, theme), options);
 	}
 
-	static const std::vector<ControllerPromptItem>& worldPromptItems()
+	static const std::vector<ControllerPromptItem>& worldPromptItems(bool allowFriendlyMagicTargets = true)
 	{
 		static const std::vector<ControllerPromptItem> items =
 		{
@@ -281,7 +281,16 @@ public:
 			{ GameInput::InputAction::OpenSystemMenu, "系统" },
 			{ GameInput::InputAction::ToggleTouchControls, "长按切换触控" }
 		};
-		return items;
+		static const auto selfCastItems = []
+		{
+			auto filtered = items;
+			filtered.erase(std::remove_if(filtered.begin(), filtered.end(), [](const ControllerPromptItem& item)
+			{
+				return item.action == GameInput::InputAction::CycleFriendlyTarget;
+			}), filtered.end());
+			return filtered;
+		}();
+		return allowFriendlyMagicTargets ? items : selfCastItems;
 	}
 
 	static ControllerPromptDrawOptions bottomBarOptions(Engine* engine);

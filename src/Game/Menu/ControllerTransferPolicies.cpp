@@ -1,6 +1,7 @@
 #include "ControllerTransferPolicies.h"
 
 #include "../GameManager/GameManager.h"
+#include "EquipMenu.h"
 
 #include <string>
 

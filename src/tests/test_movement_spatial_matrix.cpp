@@ -1,4 +1,5 @@
 #include "SpatialRuntimeFixture.h"
+#include "../Game/Config/Config.h"
 #include "MapV3ContractFixture.h"
 #include "../Game/Data/NPCPersistence.h"
 #include <algorithm>

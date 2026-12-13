@@ -11,6 +11,7 @@
 #include "../../src/Resource/ResourceManifest.h"
 
 class QByteArray;
+class INIFileEditor;
 
 // 资源包 Manifest 数据，对应 game_profile.ini。
 // 用于 jxqy-editor 可视化编辑资源清单。
@@ -83,7 +84,7 @@ struct GameProfile
     bool addLifeModeDefined = false;
 
     // [LevelUp]
-    QString levelUpMessage = QString::fromUtf8("{name}的等级得到提升！");
+    QString levelUpMessage = QString::fromUtf8("{name}的等级得到提升");
     bool levelUpMessageDefined = false;
     LevelUpEffectMode levelUpEffectMode = LevelUpEffectMode::Append;
     QStringList levelUpRandomEffects;
@@ -134,7 +135,8 @@ struct GameProfile
         const QString& filePath,
         QByteArray& bytes,
         QByteArray* sourceBytes = nullptr,
-        bool* sourceExists = nullptr) const;
+        bool* sourceExists = nullptr,
+        const GameProfile* originalForm = nullptr) const;
 
     // 保存到当前 manifestPath。
     bool save() const;
@@ -147,6 +149,9 @@ struct GameProfile
 
     // 将 startupVideos 列表转为逗号分隔字符串。
     QString videosToString() const;
+
+private:
+    bool writeFields(INIFileEditor& ini) const;
 };
 
 // 资源包发现结果
@@ -159,6 +164,15 @@ struct ResourcePackInfo
     QString effectiveSaveNamespace;
     bool saveNamespaceAdjusted = false;
     QStringList catalogDiagnostics;
+};
+
+struct GameDependencyCheck
+{
+    QStringList problems;
+    QStringList missing;
+    QStringList contentRoots;
+    QStringList uiRoots;
+    QString description() const;
 };
 
 enum class ResourcePackSelectionStatus
@@ -261,5 +275,8 @@ public:
     static bool resolveEffectiveProfile(
         const QString& assetsPath,
         const GameProfile& profile,
-        GameProfile& effectiveProfile);
+        GameProfile& effectiveProfile,
+        GameDependencyCheck* check = nullptr);
+    static GameDependencyCheck checkDependencies(const QString& collection, const QString& manifestPath,
+        const QByteArray& manifestBytes, GameProfile* effective = nullptr);
 };

@@ -29,7 +29,7 @@ ProjectSettingsDialog::ProjectSettingsDialog(
 {
     setObjectName(QStringLiteral("projectSettingsDialog"));
     setWindowTitle(mode == Mode::CreateProject
-        ? tr("创建项目") : tr("项目设置"));
+        ? tr("设置资源目录") : tr("资源目录设置"));
     setModal(true);
     setMinimumWidth(720);
 
@@ -73,14 +73,14 @@ ProjectSettingsDialog::ProjectSettingsDialog(
     m_gameContextLabel->setWordWrap(true);
 
     auto* formLayout = new QFormLayout;
-    formLayout->addRow(tr("项目文件："), projectFileEdit);
-    formLayout->addRow(tr("原始资源根（可选）："), sourceRow);
-    formLayout->addRow(tr("可编辑资源根："), editableRow);
-    formLayout->addRow(tr("活动资源包："), m_activeResourcePackCombo);
-    formLayout->addRow(tr("游戏/资源上下文："), m_gameContextLabel);
+    formLayout->addRow(tr("配置文件："), projectFileEdit);
+    formLayout->addRow(tr("导入素材的目录（可选）"), sourceRow);
+    formLayout->addRow(tr("资源目录"), editableRow);
+    formLayout->addRow(tr("当前游戏或 MOD"), m_activeResourcePackCombo);
+    formLayout->addRow(tr("游戏信息："), m_gameContextLabel);
 
     auto* sourceHint = new QLabel(
-        tr("原始资源根只记录为导入来源；内容编辑、保存和事务恢复始终使用可编辑资源根。"),
+        tr("需要转换素材时，再填写导入目录。"),
         this);
     sourceHint->setObjectName(QStringLiteral("sourceAssetsRootHint"));
     sourceHint->setWordWrap(true);
@@ -235,13 +235,13 @@ void ProjectSettingsDialog::rebuildResourcePacks()
                  ResourcePackSelectionStatus::InvalidAssetsRoot)
         {
             m_resourceConfigurationError = tr(
-                "可编辑资源根不存在或不可访问。");
+                "资源目录不存在或无法打开。");
         }
         else if (selection.status ==
                  ResourcePackSelectionStatus::ResourceIdConflict)
         {
             m_resourceConfigurationError = tr(
-                "资源集合存在重复 Game.Id。请先修改冲突资源的 ID。");
+                "资源根目录下有重复的游戏 ID，请先修改冲突的 ID。");
         }
         else if (m_availablePacks.isEmpty())
         {
@@ -329,7 +329,7 @@ void ProjectSettingsDialog::updateResourceContext()
     if (currentIndex < 0)
     {
         m_gameContextLabel->setText(
-            tr("请选择一个活动资源包；项目不会保存资源包目录、名称或 Game.Type 副本。"));
+            tr("请选择要编辑的游戏或 MOD。"));
         return;
     }
 
@@ -371,28 +371,28 @@ void ProjectSettingsDialog::updateValidation()
     {
         const QFileInfo sourceInfo(sourceAssetsRoot);
         if (!sourceInfo.isDir() || !sourceInfo.isReadable())
-            error = tr("原始资源根不存在或不可读取。");
+            error = tr("导入目录不存在或无法读取。");
     }
     if (error.isEmpty())
     {
         const QFileInfo editableInfo(editableAssetsRoot);
         if (editableAssetsRoot.isEmpty())
-            error = tr("请选择可编辑资源根。");
+        error = tr("请选择资源目录。");
         else if (!editableInfo.isDir() || !editableInfo.isReadable())
-            error = tr("可编辑资源根不存在或不可读取。");
+        error = tr("资源目录不存在或无法读取。");
     }
     if (error.isEmpty() && !sourceAssetsRoot.isEmpty() &&
         EditorAssetPath::comparisonKey(sourceAssetsRoot) ==
             EditorAssetPath::comparisonKey(editableAssetsRoot))
     {
-        error = tr("原始资源根与可编辑资源根必须分离，不能选择同一目录。");
+        error = tr("导入目录和资源目录需要分开。");
     }
     if (error.isEmpty() && !m_resourceConfigurationError.isEmpty())
         error = m_resourceConfigurationError;
     if (error.isEmpty() &&
         m_activeResourcePackCombo->currentIndex() < 0)
     {
-        error = tr("当前资源集合包含多个资源包，请明确选择活动资源包。");
+        error = tr("请从目录中选择要编辑的游戏或 MOD。");
     }
 
     m_errorLabel->setText(error);

@@ -225,11 +225,11 @@ std::string FishGameState::tip() const
 	case Phase::Pulling:
 		if (continueTip)
 		{
-			return "继续拉线~~~";
+			return "继续拉线";
 		}
-		return reelAvailable ? "可以提竿~~" : "有鱼咬饵，快拉线~~~";
+		return reelAvailable ? "可以提竿" : "有鱼咬饵，快拉线";
 	case Phase::Struggling:
-		return "鱼挣扎过猛，此时切勿轻举妄动!";
+		return "鱼挣扎过猛，此时切勿轻举妄动";
 	default:
 		return "";
 	}

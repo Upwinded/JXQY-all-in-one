@@ -604,7 +604,7 @@ bool virtualPathForSnapshot(
 }
 
 static SavedSceneLaunchPreparationResult prepareSceneLaunch(
-    const ProjectManager& projectManager,
+    const DesktopRunResources& resources,
     const ProjectDocumentRegistry& documentRegistry,
     const ProjectScene& selectedScene,
     EditorRun::TargetKind targetKind,
@@ -612,13 +612,13 @@ static SavedSceneLaunchPreparationResult prepareSceneLaunch(
 {
     SavedSceneLaunchPreparationResult result;
     const QByteArray requestedIdUtf8 =
-        projectManager.activeResourcePackId().toUtf8();
+        resources.gameId.toUtf8();
     const std::string requestedId(
         requestedIdUtf8.constData(),
         static_cast<std::size_t>(
             requestedIdUtf8.size()));
     const QByteArray requestedEntryKeyUtf8 =
-        projectManager.activeResourcePackEntryKey().toUtf8();
+        resources.entryKey.toUtf8();
     const std::string requestedEntryKey(
         requestedEntryKeyUtf8.constData(),
         static_cast<std::size_t>(
@@ -626,10 +626,10 @@ static SavedSceneLaunchPreparationResult prepareSceneLaunch(
     const RuntimeResource::ExactSelectionResult selectionResult =
         requestedEntryKey.empty()
         ? RuntimeResource::resolveExactResourceSelection(
-              hostPath(projectManager.editableAssetsRoot()),
+              hostPath(resources.collectionRoot),
               requestedId)
         : RuntimeResource::resolveResourceCatalogEntrySelection(
-              hostPath(projectManager.editableAssetsRoot()),
+              hostPath(resources.collectionRoot),
               requestedEntryKey);
     PreparedSavedSceneLaunch candidate;
     candidate.targetKind = targetKind;
@@ -669,7 +669,7 @@ static SavedSceneLaunchPreparationResult prepareSceneLaunch(
     else
     {
         const QString authoringRoot = hostPathText(
-            hostPath(projectManager.editableAssetsRoot()));
+             hostPath(resources.collectionRoot));
         if (authoringRoot.isEmpty() ||
             !appendUniqueRoot(
                 candidate.formalRoots,
@@ -680,7 +680,7 @@ static SavedSceneLaunchPreparationResult prepareSceneLaunch(
                     ResourceContextUnavailable,
                 QStringLiteral("resources"),
                 {},
-                projectManager.editableAssetsRoot(),
+                resources.collectionRoot,
                 selectionResult.error,
                 QStringLiteral(
                     "editor_run.resource.routing_path_invalid")
@@ -690,14 +690,14 @@ static SavedSceneLaunchPreparationResult prepareSceneLaunch(
 
         candidate.assetsCollectionRoot = authoringRoot;
         candidate.canonicalActiveResourcePackId =
-            projectManager.activeResourcePackId().trimmed();
+            resources.gameId.trimmed();
         if (candidate.canonicalActiveResourcePackId.isEmpty())
         {
             candidate.canonicalActiveResourcePackId =
                 QStringLiteral("EDITOR_RUN_EMPTY");
         }
         candidate.activeResourcePackEntryKey =
-            projectManager.activeResourcePackEntryKey().trimmed();
+            resources.entryKey.trimmed();
         candidate.activeContentRoot = authoringRoot;
         ResourceContentRoot authoringContentRoot;
         authoringContentRoot.rootPath = authoringRoot;
@@ -806,7 +806,7 @@ static SavedSceneLaunchPreparationResult prepareSceneLaunch(
                  documentSnapshots)
             {
                 if (snapshot.type != documentType ||
-                    !snapshot.includeInOverlay)
+                    (!snapshot.includeInOverlay && !snapshot.dirty))
                 {
                     continue;
                 }
@@ -818,7 +818,9 @@ static SavedSceneLaunchPreparationResult prepareSceneLaunch(
                     sameVirtualPath(
                         virtualPath,
                         expectedVirtualPath,
-                        candidate.activeContentRoot))
+                        candidate.activeContentRoot) &&
+                    (snapshot.includeInOverlay || sameLogicalPath(snapshot.filePath,
+                        QDir(candidate.activeContentRoot).filePath(expectedVirtualPath))))
                 {
                     candidates.append(&snapshot);
                 }
@@ -872,8 +874,14 @@ static SavedSceneLaunchPreparationResult prepareSceneLaunch(
     {
         return result;
     }
-    if (targetKind == EditorRun::TargetKind::Map &&
-        !selectedScene.npcPath.trimmed().isEmpty() &&
+    // Inherited MAP and list editors own the prospective local path, even
+    // before their first save. Match that path before looking up disk files.
+    if (targetKind != EditorRun::TargetKind::Map &&
+        !selectOptionalExplicitAuthority(ProjectDocumentType::Map, QStringLiteral("map"),
+            selectedScene.mapPath, QStringLiteral("editor_run.current_map.snapshot_ambiguous"),
+            QStringLiteral("editor_run.current_map.snapshot_invalid"), explicitMapAuthority))
+        return result;
+    if (!selectedScene.npcPath.trimmed().isEmpty() &&
         !selectOptionalExplicitAuthority(
             ProjectDocumentType::NpcList,
             QStringLiteral("npc"),
@@ -886,8 +894,7 @@ static SavedSceneLaunchPreparationResult prepareSceneLaunch(
     {
         return result;
     }
-    if (targetKind == EditorRun::TargetKind::Map &&
-        !selectedScene.objectPath.trimmed().isEmpty() &&
+    if (!selectedScene.objectPath.trimmed().isEmpty() &&
         !selectOptionalExplicitAuthority(
             ProjectDocumentType::ObjectList,
             QStringLiteral("object"),
@@ -1157,6 +1164,32 @@ static SavedSceneLaunchPreparationResult prepareSceneLaunch(
     for (const DesktopRunDocumentSnapshot& snapshot :
          documentSnapshots)
     {
+        // Scripts referenced by NPCs, objects and traps are loaded later by
+        // the game. Only stage modified buffers in this map's script scopes.
+        if (!snapshot.includeInOverlay && snapshot.dirty &&
+            snapshot.type == ProjectDocumentType::Script && !snapshot.filePath.isEmpty())
+        {
+            QString relative;
+            if (!virtualPathForSnapshot(snapshot, candidate.orderedContentRoots, relative)) continue;
+            const QString mapFolder = "script/map/" + QFileInfo(selectedScene.mapPath).completeBaseName() + '/';
+            if (!relative.startsWith(mapFolder, Qt::CaseInsensitive) &&
+                !relative.startsWith("script/common/", Qt::CaseInsensitive) &&
+                !relative.startsWith("script/goods/", Qt::CaseInsensitive))
+                continue;
+            SavedSceneResolvedReference script;
+            SavedSceneLaunchPreparationIssue issue;
+            if (!resolveReference(SavedSceneReferenceKind::EntryScript, "script", relative,
+                    ProjectDocumentType::Script, candidate.orderedContentRoots, script, issue) ||
+                !sameLogicalPath(script.absolutePath, snapshot.filePath))
+                continue;
+            if (!snapshot.serializationSupported)
+                result.issues.append({SavedSceneLaunchPreparationError::DirtyDocumentSnapshotInvalid,
+                    "script", relative, snapshot.filePath, RuntimeResource::ExactSelectionError::None,
+                    snapshot.diagnosticCode});
+            else
+                appendOverlayFile(candidate, relative, snapshot, totalOverlayBytes, result);
+            continue;
+        }
         if (!snapshot.includeInOverlay)
         {
             continue;
@@ -1266,7 +1299,8 @@ SavedSceneLaunchPreparationResult prepareSavedSceneLaunch(
         if (scene.id == sceneId)
         {
             return prepareSceneLaunch(
-                projectManager,
+                {projectManager.editableAssetsRoot(), projectManager.activeResourcePackId(),
+                 projectManager.activeResourcePackEntryKey()},
                 documentRegistry,
                 scene,
                 EditorRun::TargetKind::Scene,
@@ -1313,10 +1347,11 @@ SavedSceneLaunchPreparationResult prepareTransientSceneLaunch(
         return result;
     }
     const bool targetKindValid =
+        targetKind == EditorRun::TargetKind::Scene ||
         targetKind == EditorRun::TargetKind::Map ||
         targetKind == EditorRun::TargetKind::Script;
     const bool targetPayloadValid =
-        (targetKind == EditorRun::TargetKind::Map &&
+        ((targetKind == EditorRun::TargetKind::Map || targetKind == EditorRun::TargetKind::Scene) &&
          transientScene.entryScriptPath.trimmed().isEmpty()) ||
         (targetKind == EditorRun::TargetKind::Script &&
          !transientScene.entryScriptPath.trimmed().isEmpty());
@@ -1338,9 +1373,28 @@ SavedSceneLaunchPreparationResult prepareTransientSceneLaunch(
         return result;
     }
     return prepareSceneLaunch(
-        projectManager,
+        {projectManager.editableAssetsRoot(), projectManager.activeResourcePackId(),
+         projectManager.activeResourcePackEntryKey()},
         documentRegistry,
         transientScene,
         targetKind,
         documentSnapshots);
+}
+
+SavedSceneLaunchPreparationResult prepareDirectorySceneLaunch(
+    const DesktopRunResources& resources,
+    const ProjectDocumentRegistry& documentRegistry,
+    const ProjectScene& scene, EditorRun::TargetKind targetKind,
+    const QList<DesktopRunDocumentSnapshot>& documentSnapshots)
+{
+    if (resources.collectionRoot.isEmpty() || scene.mapPath.isEmpty())
+    {
+        SavedSceneLaunchPreparationResult result;
+        result.issues.append({
+            SavedSceneLaunchPreparationError::ResourceContextUnavailable,
+            QStringLiteral("mapPath"), scene.mapPath, resources.collectionRoot
+        });
+        return result;
+    }
+    return prepareSceneLaunch(resources, documentRegistry, scene, targetKind, documentSnapshots);
 }

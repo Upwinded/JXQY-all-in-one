@@ -110,7 +110,8 @@ void drawControllerHint(Engine* engine)
 		}
 	}
 	const auto labels = gameManager != nullptr
-		? ControllerPromptPresenter::formatItems(ControllerPromptPresenter::worldPromptItems(),
+		? ControllerPromptPresenter::formatItems(ControllerPromptPresenter::worldPromptItems(
+			gameManager->global.feature.allowFriendlyMagicTargets),
 			ControllerPromptPresenter::captureTheme(engine->inputActions()))
 		: std::vector<std::string>{"手柄已连接"};
 	ControllerPromptPresenter::draw(engine, labels, options, controllerHint->textures);
@@ -171,7 +172,7 @@ bool showApplicationCloseConfirmation(Element& sceneRoot)
 	CloseConfirmationScope confirmationScope(
 		confirmationActive,
 		sceneRoot);
-	auto confirmation = std::make_shared<YesNo>("是否退出游戏？");
+	auto confirmation = std::make_shared<YesNo>("是否退出游戏");
 	if (confirmation->yes == nullptr || confirmation->no == nullptr ||
 		confirmation->label == nullptr)
 	{
@@ -376,6 +377,13 @@ int Game::run()
 		return -1;
 	}
 
+	if (Config::touchLayout.placementFormat != TouchLayout::PlacementFormat::Pixels)
+	{
+		Rect window{};
+		Engine::getInstance()->getWindowSize(window.w, window.h);
+		Config::migrateTouchLayout(Engine::getInstance()->getLogicalSafeArea(), window);
+	}
+
 	auto& resourceManager = ResourceManager::instance();
 	bool bundledFontInstalled = false;
 	const auto installGameFont = [&resourceManager, &bundledFontInstalled](bool preferActiveResource)
@@ -448,7 +456,7 @@ int Game::run()
 				}
 			};
 			drawCenteredText(u8"剑侠情缘", h / 2 - 56, 32, 0xFFD8B870);
-			drawCenteredText(u8"正在加载资源…", h / 2 + 12, 24, 0xFFF1E5CC);
+			drawCenteredText(u8"正在加载资源", h / 2 + 12, 24, 0xFFF1E5CC);
 			if (!engine->isFrameReady())
 			{
 				continue;

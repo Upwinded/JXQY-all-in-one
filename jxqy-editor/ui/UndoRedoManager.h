@@ -598,9 +598,10 @@ public:
     {
     }
 
-    ~UndoRedoManager()
+    ~UndoRedoManager() override
     {
-        clear();
+        // The editor's actions may already be gone during window teardown.
+        discardCommands();
     }
 
     void pushCommand(UndoCommand* command)
@@ -673,16 +674,7 @@ public:
 
     void clear()
     {
-        while (!undoStack.isEmpty())
-        {
-            delete undoStack.pop();
-        }
-
-        while (!redoStack.isEmpty())
-        {
-            delete redoStack.pop();
-        }
-
+        discardCommands();
         currentRevision = UndoRevisionState();
         savedRevision = UndoRevisionState();
 
@@ -818,6 +810,14 @@ signals:
     void redoDescription(const QString& description);
 
 private:
+    void discardCommands()
+    {
+        while (!undoStack.isEmpty())
+            delete undoStack.pop();
+        while (!redoStack.isEmpty())
+            delete redoStack.pop();
+    }
+
     void advanceRevision(UndoDomain domains)
     {
         if (hasUndoDomain(domains, UndoDomain::Map))

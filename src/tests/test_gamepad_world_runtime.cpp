@@ -8,6 +8,7 @@
 #include "../Engine/Engine.h"
 #include "../Game/Data/MobileTouchInteraction.h"
 #include "../Game/GameManager/GameManager.h"
+#include "../Game/Menu/Menu.h"
 #include "../Game/Game.h"
 #include "../Game/Menu/Dialog.h"
 #include "../Game/Menu/EquipMenu.h"
@@ -4450,6 +4451,112 @@ bool runFriendlySupportInputTests()
 	controller.cancelControllerWorldInteraction();
 	ok = check(controller.getFriendlyMagicTarget() == nullptr,
 		"world input cancellation clears the retained support recipient") && ok;
+
+	GamepadWorldRuntimeTestAccess::npcInfoFriendlyTarget(controller, friendly);
+	game.global.feature.allowFriendlyMagicTargets = false;
+	info.magic->level[1].specialKind = mskAddDamageReduceShield;
+	ok = check(controller.getFriendlyMagicTarget() == nullptr,
+		"an original game clears a retained support marker") && ok;
+	setButtonAndRunControllerFrame(gamepad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true, controller, input, now);
+	pulseTriggerThroughController(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, controller, input, now);
+	setButtonAndRunControllerFrame(gamepad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, false, controller, input, now);
+	ok = check(controller.getFriendlyMagicTarget() == nullptr && player.nextAction == nullptr,
+		"the support target chord does not select an ally in an original game") && ok;
+	pulseTriggerThroughController(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, controller, input, now);
+	ok = check(player.nextAction != nullptr && player.nextAction->action == acMagic
+		&& !player.nextAction->requiresFriendlyMagicTarget,
+		"a controller still casts the original self shield without depending on an ally") && ok;
+	player.nextAction.reset();
+	dispatchPointerEventThroughElementTree(controller, AEvent(ET_FINGERDOWN, finger, 140, 140, false));
+	dispatchPointerEventThroughElementTree(controller, AEvent(ET_FINGERMOTION, finger, 260, 140, false));
+	ok = check(controller.getFriendlyMagicTarget() == nullptr,
+		"dragging the original self shield does not preview an ally") && ok;
+	dispatchPointerEventThroughElementTree(controller, AEvent(ET_FINGERUP, finger, 260, 140, false));
+	ok = check(player.nextAction != nullptr && player.nextAction->action == acMagic
+		&& !player.nextAction->requiresFriendlyMagicTarget,
+		"releasing that drag still queues the original self shield") && ok;
+	return ok;
+}
+
+bool testFriendlyTargetGroundRing()
+{
+	VirtualGamepadTest::SDLSession session;
+	auto surface = make_shared_surface(SDL_CreateSurface(160, 120, SDL_PIXELFORMAT_RGBA32));
+	auto* renderer = surface ? SDL_CreateSoftwareRenderer(surface.get()) : nullptr;
+	if (!check(renderer != nullptr, "create software renderer for the support marker"))
+	{
+		return false;
+	}
+	auto* previousRenderer = GamepadWorldRuntimeTestAccess::exchangeRenderer(renderer);
+	const Point previousSize = GamepadWorldRuntimeTestAccess::logicalSize();
+	GamepadWorldRuntimeTestAccess::logicalSize({ 160, 120 });
+	bool ok = true;
+	{
+		GamepadWorldFixture fixture;
+		auto& game = fixture.gameManager;
+		game.camera->position = game.player->getPosition();
+		game.map->createDataMap();
+		auto* engine = Engine::getInstance();
+		// The opaque body is off-center and ends above the bottom of the 40 x 48 frame.
+		std::array<std::uint32_t, 40 * 48> sprite{};
+		for (int y = 5; y <= 25; ++y)
+		{
+			std::fill_n(sprite.begin() + y * 40 + 8, 7, 0xFFC04030);
+		}
+		auto pose = IMP::createIMPImageFromImage(engine->createImageFromPixelData(
+			reinterpret_cast<const std::uint8_t*>(sprite.data()), 40, 48));
+		pose->frame[0].xOffset = 11;
+		pose->frame[0].yOffset = 40;
+		game.player->res.stand.imagePackage = game.player->res.astand.imagePackage = pose;
+		const auto draw = [&](Uint8 background)
+		{
+			engine->renderClear(background, background, background, 255);
+			game.map->drawMap();
+			return make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
+		};
+		const auto pixel = [](const _shared_surface& frame, int x, int y)
+		{
+			std::array<Uint8, 4> rgba{};
+			if (frame) SDL_ReadSurfacePixel(frame.get(), x, y, &rgba[0], &rgba[1], &rgba[2], &rgba[3]);
+			return rgba;
+		};
+		const auto withoutRing = draw(0);
+		GamepadWorldRuntimeTestAccess::npcInfoFriendlyTarget(*game.controller, game.player);
+		const auto dark = draw(0);
+		const auto light = draw(255);
+		// The tile origin is (80,60) and its ground center is (80,44).
+		const auto rim = pixel(dark, 66, 44);
+		ok = check(rim[1] > rim[0] && rim[1] > rim[2] && pixel(dark, 93, 44) == rim
+			&& pixel(light, 66, 44)[1] > rim[1], "the ring blends on both sides of the actor's ground anchor") && ok;
+		const auto body = pixel(withoutRing, 81, 38);
+		ok = check(body[0] > body[1] && pixel(dark, 81, 38) == body, "the sprite covers the ring") && ok;
+		game.camera->offset = { 7, -3 };
+		ok = check(pixel(draw(0), 59, 47) == rim, "the ground ring follows the actor's camera offset") && ok;
+
+		auto walk = IMP::createIMPImageFromImage(pose->frame[0].image);
+		walk->interval = 50;
+		auto& nextFrame = walk->frame.emplace_back();
+		nextFrame.image = pose->frame[0].image;
+		nextFrame.xOffset = 31;
+		nextFrame.yOffset = 28;
+		game.player->res.walk.imagePackage = game.player->res.awalk.imagePackage = walk;
+		game.player->beginWalk(Map::getSubPoint(PlayerPosition, 0));
+		ok = check(game.player->isWalking(), "single-direction fixture starts walking") && ok;
+		game.player->setOffset({ 3, 2 });
+		game.player->setTime(game.player->actionBeginTime);
+		// Scrolled tile center (73,47) plus movement (3,2) gives (76,49) in both poses.
+		ok = check(pixel(draw(0), 62, 49) == rim, "the ring follows the actor between tile centers") && ok;
+		game.player->setTime(game.player->actionBeginTime + walk->interval);
+		ok = check(pixel(draw(0), 62, 49) == rim, "a different walking frame offset keeps the ring at the same anchor") && ok;
+		nextFrame.image.reset();
+		ok = check(pixel(draw(0), 62, 49)[1] == 0, "a missing current frame has no support ring") && ok;
+		nextFrame.image = pose->frame[0].image;
+		game.global.feature.allowFriendlyMagicTargets = false;
+		ok = check(pixel(draw(0), 62, 49)[1] == 0, "original profiles have no world-space support ring") && ok;
+	}
+	GamepadWorldRuntimeTestAccess::logicalSize(previousSize);
+	GamepadWorldRuntimeTestAccess::exchangeRenderer(previousRenderer);
+	SDL_DestroyRenderer(renderer);
 	return ok;
 }
 
@@ -5898,6 +6005,7 @@ bool runGamepadWorldRuntimeTests()
 	ok = runQuickItemAndSitTests() && ok;
 	ok = runQueuedSitStepCompletionTests() && ok;
 	ok = runFriendlySupportInputTests() && ok;
+	ok = testFriendlyTargetGroundRing() && ok;
 	ok = runGP03PhysicalLinkTests() && ok;
 	// ResourceManager has no reset API. Keep the production resource-backed
 	// shortcut fixture last so its active roots cannot affect headless peers.

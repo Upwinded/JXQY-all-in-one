@@ -123,6 +123,21 @@ QString MenuPageContext::readable(const QString& resource) const
     return {};
 }
 
+QString MenuPageContext::inheritedSource(const QString& resource) const
+{
+    const auto first = resource.section('/', 0, 0).toLower();
+    if (first == "game_profile.ini" || first == "save" || first.startsWith('.')) return {};
+    for (const auto& root : rootsFor(resource))
+    {
+        if (EditorAssetPath::logicalComparisonKey(root) == EditorAssetPath::logicalComparisonKey(activeRoot))
+            continue;
+        QString file;
+        if (EditorAssetPath::resolveLogicalResourcePath(root, resource, file) && QFileInfo(file).isFile())
+            return file;
+    }
+    return {};
+}
+
 bool MenuPageContext::isUiResource(const QString& resource)
 {
     QString normalized;

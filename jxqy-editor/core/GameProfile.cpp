@@ -6,6 +6,7 @@
 #include "../../src/Resource/ResourceCatalog.h"
 
 #include <QByteArray>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QLockFile>
@@ -266,7 +267,8 @@ bool GameProfile::saveToFile(const QString& filePath) const
 bool ResourcePackScanner::resolveEffectiveProfile(
     const QString& assetsPath,
     const GameProfile& profile,
-    GameProfile& effectiveProfile)
+    GameProfile& effectiveProfile,
+    GameDependencyCheck* check)
 {
     const QString manifestPath = profile.manifestPath.isEmpty()
         ? QDir(profile.rootPath).absoluteFilePath(QString::fromLatin1(ManifestFileName))
@@ -276,6 +278,46 @@ bool ResourcePackScanner::resolveEffectiveProfile(
     {
         return false;
     }
+    auto result = checkDependencies(assetsPath, manifestPath, manifestBytes, &effectiveProfile);
+    if (check) *check = result;
+    return !result.contentRoots.isEmpty();
+}
+
+QString GameDependencyCheck::description() const
+{
+    QStringList lines = problems;
+    if (!missing.isEmpty())
+        lines.append(QCoreApplication::translate("GameProfile", "未找到依赖：%1").arg(missing.join("、")));
+    return lines.join('\n');
+}
+
+GameDependencyCheck ResourcePackScanner::checkDependencies(const QString& assetsPath,
+    const QString& manifestPath, const QByteArray& manifestBytes, GameProfile* effective)
+{
+    GameDependencyCheck check;
+    const auto tr = [](const char* text) { return QCoreApplication::translate("GameProfile", text); };
+    ResourceManifest candidate;
+    if (manifestBytes.size() > std::numeric_limits<int>::max() ||
+        !candidate.loadFromBuffer(manifestBytes.constData(), static_cast<int>(manifestBytes.size())) ||
+        candidate.id.empty())
+    {
+        check.problems.append(tr("请填写有效的游戏 ID。"));
+        return check;
+    }
+    const auto id = QString::fromStdString(candidate.id).trimmed();
+    QStringList ids;
+    for (const auto& part : QString::fromStdString(candidate.dependencyId).split(',', Qt::SkipEmptyParts))
+    {
+        const auto value = part.trimmed();
+        if (value.isEmpty()) continue;
+        if (ids.contains(value, Qt::CaseInsensitive))
+            check.problems.append(tr("重复的内容依赖：%1").arg(value));
+        ids.append(value);
+    }
+    if (ids.contains(id, Qt::CaseInsensitive) ||
+        QString::fromStdString(candidate.uiBaseId).trimmed().compare(id, Qt::CaseInsensitive) == 0)
+        check.problems.append(tr("游戏不能依赖自身：%1").arg(id));
+
     RuntimeResource::ResourceCatalogFileAccess access;
     access.readFileFromRoot = [manifestPath, manifestBytes](
         const std::filesystem::path& root, std::string_view relativePath, std::size_t maximumBytes)
@@ -334,18 +376,53 @@ bool ResourcePackScanner::resolveEffectiveProfile(
     };
     const auto resolved = RuntimeResource::resolveExactResourceSelection(
         std::filesystem::u8path(assetsPath.toUtf8().constData()),
-        profile.id.toUtf8().toStdString(), access);
-    if (!resolved.succeeded()) return false;
-    effectiveProfile = gameProfileFromManifest(
-        resolved.selection.activeManifest, profile.rootPath, manifestPath);
-    return true;
+        candidate.id, access);
+    const auto diagnose = [&](const std::string& code, const std::string& resourceId)
+    {
+        const auto value = QString::fromStdString(resourceId);
+        if (code == "resource.catalog.dependency_not_found" || code == "resource.catalog.ui_dependency_not_found")
+        {
+            if (!check.missing.contains(value, Qt::CaseInsensitive)) check.missing.append(value);
+        }
+        else if (code == "resource.catalog.active_id_ambiguous" ||
+            code == "resource.catalog.dependency_id_ambiguous" || code == "resource.catalog.ui_dependency_id_ambiguous")
+            check.problems.append(tr("多个资源包使用相同的 ID：%1").arg(value));
+        else if (code == "resource.catalog.dependency_cycle_ignored" || code == "resource.catalog.ui_dependency_cycle_ignored")
+            check.problems.append(tr("存在循环依赖：%1").arg(value));
+        else if (code == "resource.catalog.dependency_depth_ignored" || code == "resource.catalog.ui_dependency_depth_ignored")
+            check.problems.append(tr("依赖层级过深：%1").arg(value));
+    };
+    for (const auto& diagnostic : resolved.diagnostics)
+        diagnose(diagnostic.code, diagnostic.resourcePackId);
+    if (!resolved.succeeded()) diagnose(resolved.diagnosticCode, resolved.resourcePackId);
+    check.problems.removeDuplicates();
+    const auto& selection = resolved.selection;
+    const auto path = [](const std::filesystem::path& root)
+    {
+        return EditorAssetPath::normalizedAbsolutePath(QString::fromStdString(root.u8string()));
+    };
+    const QString root = QFileInfo(manifestPath).absolutePath();
+    if (!resolved.succeeded() || EditorAssetPath::logicalComparisonKey(path(selection.activeResourceRoot)) !=
+        EditorAssetPath::logicalComparisonKey(root))
+    {
+        if (check.problems.isEmpty()) check.problems.append(tr("无法在当前资源目录中解析游戏：%1").arg(id));
+        return check;
+    }
+    if (effective) *effective = gameProfileFromManifest(selection.activeManifest, root, manifestPath);
+    for (const auto& content : selection.orderedContentRoots) check.contentRoots.append(path(content.root));
+    if (selection.preferLocalUi) check.uiRoots.append(root);
+    for (const auto& fallback : selection.orderedUiFallbackRoots) check.uiRoots.append(path(fallback));
+    if (!selection.preferLocalUi) check.uiRoots.append(root);
+    if (!selection.commonResourceRoot.empty()) check.uiRoots.append(path(selection.commonResourceRoot));
+    return check;
 }
 
 bool GameProfile::prepareSaveBytes(
     const QString& filePath,
     QByteArray& bytes,
     QByteArray* sourceBytes,
-    bool* sourceExists) const
+    bool* sourceExists,
+    const GameProfile* originalForm) const
 {
     bytes.clear();
     if (!invalidActionReleaseFrameRatios.isEmpty())
@@ -400,6 +477,46 @@ bool GameProfile::prepareSaveBytes(
         }
     }
 
+    // Obsolete keys are retired even on a partial form save.
+    ini.removeKey("Experience", "ExperienceMultiplier");
+    ini.removeKey("Resource", "DependencyPath");
+    ini.removeKey("Resource", "CommonPath");
+    ini.removeKey("Release", "PackageId");
+    ini.removeKey("Release", "PackageVersion");
+    ini.removeKey("Features", "MagicTriggerAtAnimationEnd");
+    if (originalForm && !sourcePath.isEmpty())
+    {
+        // Compare the two forms in the same representation. A displayed default
+        // need not exist on disk and can have different runtime inheritance.
+        INIFileEditor before;
+        INIFileEditor after;
+        if (!originalForm->writeFields(before) || !writeFields(after))
+            return false;
+        for (const auto& section : before.getSectionNames())
+        {
+            for (const auto& key : before.getKeyNames(section))
+                if (!after.hasKey(section, key))
+                    ini.removeKey(section, key);
+        }
+        for (const auto& section : after.getSectionNames())
+        {
+            for (const auto& key : after.getKeyNames(section))
+            {
+                const auto value = after.get(section, key);
+                if (!before.hasKey(section, key) || before.get(section, key) != value)
+                    ini.set(section, key, value);
+            }
+        }
+    }
+    else if (!writeFields(ini))
+        return false;
+
+    bytes = QByteArray::fromStdString(ini.saveToString());
+    return true;
+}
+
+bool GameProfile::writeFields(INIFileEditor& ini) const
+{
     ini.set("Game", "Id", id.toUtf8().toStdString());
     ini.set("Game", "Name", name.toUtf8().toStdString());
     setOrRemove(ini, "Game", "InstallDirectory", installDirectory);
@@ -427,7 +544,6 @@ bool GameProfile::prepareSaveBytes(
     {
         ini.removeKey("Experience", "DefeatedNpcExperienceMode");
     }
-    ini.removeKey("Experience", "ExperienceMultiplier");
     if (levelUpThresholdModeDefined)
     {
         ini.set(
@@ -578,7 +694,7 @@ bool GameProfile::prepareSaveBytes(
         ini.removeKey("Script", "AddLifeMode");
     }
     if (levelUpMessageDefined ||
-        levelUpMessage != QString::fromUtf8("{name}的等级得到提升！"))
+        levelUpMessage != QString::fromUtf8("{name}的等级得到提升"))
     {
         ini.set("LevelUp", "Message", levelUpMessage.toUtf8().toStdString());
     }
@@ -598,8 +714,6 @@ bool GameProfile::prepareSaveBytes(
     setOrRemove(
         ini, "LevelUp", "FemaleEffect", levelUpFemaleEffect);
     setOrRemove(ini, "Resource", "DependencyId", dependencyId);
-    ini.removeKey("Resource", "DependencyPath");
-    ini.removeKey("Resource", "CommonPath");
     if (resourceOnly)
         ini.setBoolean("Resource", "ResourceOnly", true);
     else
@@ -642,8 +756,6 @@ bool GameProfile::prepareSaveBytes(
         minimumCompatibleSaveResourceVersion);
     setOrRemove(
         ini, "Release", "Date", releaseMetadata.releaseDate);
-    ini.removeKey("Release", "PackageId");
-    ini.removeKey("Release", "PackageVersion");
     setOrRemove(
         ini,
         "Release",
@@ -679,9 +791,6 @@ bool GameProfile::prepareSaveBytes(
     setOrRemove(ini, "Team", "InfoFile", teamInfoFile);
     ini.set("NewGame", "Script", newGameScript.toUtf8().toStdString());
 
-    const std::string content = ini.saveToString();
-    bytes = QByteArray(
-        content.data(), static_cast<qsizetype>(content.size()));
     return true;
 }
 
@@ -729,7 +838,7 @@ GameProfile GameProfile::createDefault()
     profile.addLifeMode = ScriptAddLifeMode::PlayerRules;
     profile.addLifeModeDefined = true;
     profile.levelUpMessage =
-        QString::fromUtf8("{name}的等级得到提升！");
+        QString::fromUtf8("{name}的等级得到提升");
     profile.levelUpRandomEffects.clear();
     profile.levelUpMaleEffect.clear();
     profile.levelUpFemaleEffect.clear();
@@ -1025,6 +1134,10 @@ ResourceContentRootResolution resolveContentRootsImpl(
         return EditorAssetPath::logicalComparisonKey(
             EditorAssetPath::normalizedAbsolutePath(path));
     };
+    const auto isActivePack = [&rootKey, &activeRoot](const ResourcePackInfo& pack)
+    {
+        return rootKey(pack.rootPath) == rootKey(activeRoot);
+    };
     QString collectionRoot = activeRoot;
     QList<ResourcePackInfo> packs;
     QString ancestor = QFileInfo(activeRoot).dir().absolutePath();
@@ -1047,11 +1160,7 @@ ResourceContentRootResolution resolveContentRootsImpl(
             const bool containsActiveRoot = std::any_of(
                 candidatePacks.cbegin(),
                 candidatePacks.cend(),
-                [&rootKey, &activeRoot](const ResourcePackInfo& pack)
-                {
-                    return rootKey(pack.rootPath) ==
-                        rootKey(activeRoot);
-                });
+                isActivePack);
             if (containsActiveRoot)
             {
                 collectionRoot = ancestor;
@@ -1066,6 +1175,17 @@ ResourceContentRootResolution resolveContentRootsImpl(
             break;
         }
         ancestor = parent;
+    }
+    if (packs.isEmpty() && ResourcePackScanner::hasManifest(activeRoot))
+    {
+        // A directory of games works even when it has no resources.ini.
+        const QString parent = QFileInfo(activeRoot).dir().absolutePath();
+        auto siblings = ResourcePackScanner::scanPacks(parent, recoveryErrors);
+        if (siblings.size() > 1 && std::any_of(siblings.cbegin(), siblings.cend(), isActivePack))
+        {
+            collectionRoot = parent;
+            packs = std::move(siblings);
+        }
     }
     if (packs.isEmpty())
     {

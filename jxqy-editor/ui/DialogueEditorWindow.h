@@ -38,7 +38,8 @@ public:
     static bool isDialogueFilePath(const QString& filePath);
 
     bool openFile(const QString& filePath,
-                  const QString& section = QString());
+                  const QString& section = QString(),
+                  bool allowNewDialogue = false);
     bool selectSection(const QString& section);
     bool saveFile();
     bool hasUnsavedChanges() const;
@@ -77,6 +78,7 @@ public:
 signals:
     void documentStatesChanged();
     void documentClosed();
+    void currentSectionChanged();
     void playtestRequested();
     void filesChanged(const QStringList& paths);
     void openReferenceRequested(const QString& path, int line);

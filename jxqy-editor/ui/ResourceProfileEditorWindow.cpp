@@ -1,4 +1,5 @@
 #include "ResourceProfileEditorWindow.h"
+#include "EditorSaveConfirmation.h"
 #include "../core/AuthoringMutationGate.h"
 #include "../core/EditorAssetPath.h"
 #include "../core/BuildVersion.h"
@@ -20,6 +21,7 @@
 #include <QSpinBox>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialogButtonBox>
 #include <QListWidget>
 #include <QPushButton>
 #include <QFileDialog>
@@ -34,6 +36,8 @@
 #include <QImage>
 #include <QPixmap>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QTabBar>
 #include <QSignalBlocker>
 #include <QRegularExpression>
 
@@ -324,7 +328,7 @@ void ResourceProfileEditorWindow::commitCloseTransaction(
     if (plan.decisions.size() != 1 || plan.isCancelled())
         return;
     if (plan.decisions.front() == CloseDecision::Discard)
-        m_hasUnsavedChanges = false;
+        setModified(false);
     allowPreparedClose();
 }
 
@@ -356,7 +360,13 @@ void ResourceProfileEditorWindow::changeEvent(QEvent* event)
 void ResourceProfileEditorWindow::setupUi()
 {
     auto* outerLayout = new QVBoxLayout(this);
+    m_sections = new QTabBar(this);
+    m_sections->setObjectName("profileSections");
+    m_sections->setExpanding(false);
+    m_sections->hide();
+    outerLayout->addWidget(m_sections);
     auto* scrollArea = new QScrollArea(this);
+    scrollArea->setObjectName("profileScroll");
     scrollArea->setWidgetResizable(true);
     scrollArea->setFrameShape(QFrame::NoFrame);
     auto* content = new QWidget(scrollArea);
@@ -431,18 +441,20 @@ void ResourceProfileEditorWindow::setupUi()
     m_inheritTypeCheck = new QCheckBox(this);
     m_inheritTypeCheck->setObjectName("inheritTypeCheck");
     m_useWavCheck = new QCheckBox(this);
-    gameLayout->addRow("Id:", m_idEdit);
+    auto* gameIdLabel = new QLabel(this);
+    gameIdLabel->setObjectName("profileIdLabel");
+    gameLayout->addRow(gameIdLabel, m_idEdit);
     auto* nameFieldLabel = new QLabel(this);
     nameFieldLabel->setObjectName(QStringLiteral("profileNameFieldLabel"));
     gameLayout->addRow(nameFieldLabel, m_nameEdit);
     auto* authorFieldLabel = new QLabel(this);
     authorFieldLabel->setObjectName(QStringLiteral("profileAuthorFieldLabel"));
-    gameLayout->addRow(authorFieldLabel, m_authorEdit);
     auto* profileVersionFieldLabel = new QLabel(this);
     profileVersionFieldLabel->setObjectName(
         QStringLiteral("profileVersionFieldLabel"));
-    gameLayout->addRow(profileVersionFieldLabel, m_profileVersionEdit);
-    gameLayout->addRow("Type:", m_typeSpin);
+    auto* typeLabel = new QLabel(this);
+    typeLabel->setObjectName("profileTypeLabel");
+    gameLayout->addRow(typeLabel, m_typeSpin);
     gameLayout->addRow("", m_inheritTypeCheck);
     gameLayout->addRow("", m_useWavCheck);
     mainLayout->addWidget(gameGroup);
@@ -526,7 +538,7 @@ void ResourceProfileEditorWindow::setupUi()
         partnerFollowRunRadiusFieldLabel, partnerFollowRunRadiusRow);
     mainLayout->addWidget(gameplayGroup);
 
-    // [Combat] 区：战斗数值由资源包显式声明，不再从 Game.Type 推导。
+    // Leave missing combat settings to the runtime.
     auto* combatGroup = new QGroupBox(this);
     combatGroup->setObjectName(QStringLiteral("combatGroup"));
     auto* combatLayout = new QFormLayout(combatGroup);
@@ -534,7 +546,7 @@ void ResourceProfileEditorWindow::setupUi()
     m_minimumMagicDamageSpin->setObjectName(
         QStringLiteral("minimumMagicDamageSpin"));
     m_minimumMagicDamageSpin->setRange(
-        0, std::numeric_limits<int>::max());
+        -1, std::numeric_limits<int>::max());
     auto* minimumMagicDamageFieldLabel = new QLabel(this);
     minimumMagicDamageFieldLabel->setObjectName(
         QStringLiteral("minimumMagicDamageFieldLabel"));
@@ -689,6 +701,8 @@ void ResourceProfileEditorWindow::setupUi()
     auto* releaseGroup = new QGroupBox(this);
     releaseGroup->setObjectName(QStringLiteral("releaseGroup"));
     auto* releaseLayout = new QFormLayout(releaseGroup);
+    releaseLayout->addRow(authorFieldLabel, m_authorEdit);
+    releaseLayout->addRow(profileVersionFieldLabel, m_profileVersionEdit);
     m_releaseDateEdit = new QLineEdit(this);
     m_releaseDateEdit->setObjectName(QStringLiteral("releaseDateEdit"));
     auto* releaseDateFieldLabel = new QLabel(this);
@@ -762,7 +776,6 @@ void ResourceProfileEditorWindow::setupUi()
     m_exportOnlinePackageBtn = new QPushButton(this);
     m_exportOnlinePackageBtn->setObjectName(
         QStringLiteral("exportOnlinePackageButton"));
-    releaseLayout->addRow(QString(), m_exportOnlinePackageBtn);
     mainLayout->addWidget(releaseGroup);
 
     // [Resource] / [Save] 区
@@ -779,7 +792,25 @@ void ResourceProfileEditorWindow::setupUi()
         QStringLiteral("textEncodingConvertedCheck"));
     m_saveNamespaceEdit = new QLineEdit(this);
     m_saveNamespaceEdit->setObjectName("saveNamespaceEdit");
-    resourceLayout->addRow("DependencyId:", m_dependencyIdEdit);
+    auto dependencyRow = [this](QLineEdit* field, bool interfaceOnly)
+    {
+        auto* layout = new QHBoxLayout;
+        layout->addWidget(field, 1);
+        auto* choose = new QPushButton(tr("选择…"));
+        choose->setObjectName(interfaceOnly ? "chooseInterfaceDependency" : "chooseContentDependencies");
+        connect(choose, &QPushButton::clicked, this, [this, interfaceOnly]() { chooseDependency(interfaceOnly); });
+        layout->addWidget(choose);
+        return layout;
+    };
+    m_uiBaseIdEdit = new QLineEdit(this);
+    m_uiBaseIdEdit->setObjectName("uiBaseIdEdit");
+    resourceLayout->addRow(tr("内容依赖"), dependencyRow(m_dependencyIdEdit, false));
+    resourceLayout->addRow(tr("界面依赖"), dependencyRow(m_uiBaseIdEdit, true));
+    m_dependencyStatus = new QLabel;
+    m_dependencyStatus->setObjectName("dependencyStatus");
+    m_dependencyStatus->setWordWrap(true);
+    m_dependencyStatus->setTextFormat(Qt::PlainText);
+    resourceLayout->addRow(m_dependencyStatus);
     resourceLayout->addRow(QString(), m_resourceOnlyCheck);
     resourceLayout->addRow(QString(), m_textEncodingConvertedCheck);
     resourceLayout->addRow("Save Namespace:", m_saveNamespaceEdit);
@@ -789,8 +820,6 @@ void ResourceProfileEditorWindow::setupUi()
     auto* uiGroup = new QGroupBox(this);
     uiGroup->setObjectName(QStringLiteral("uiFeaturesGroup"));
     auto* uiLayout = new QFormLayout(uiGroup);
-    m_uiBaseIdEdit = new QLineEdit(this);
-    m_uiBaseIdEdit->setObjectName("uiBaseIdEdit");
     m_uiProfileEdit = new QLineEdit(this);
     m_uiProfileEdit->setObjectName("uiProfileEdit");
     m_preferLocalUiCheck = new QCheckBox(this);
@@ -815,7 +844,6 @@ void ResourceProfileEditorWindow::setupUi()
     m_featuresEdit = new QPlainTextEdit(this);
     m_featuresEdit->setObjectName("featuresEdit");
     m_featuresEdit->setMinimumHeight(72);
-    uiLayout->addRow("BaseId:", m_uiBaseIdEdit);
     uiLayout->addRow("Profile:", m_uiProfileEdit);
     uiLayout->addRow("", m_preferLocalUiCheck);
     uiLayout->addRow("", m_ignoreRunDisabledCheck);
@@ -907,7 +935,10 @@ void ResourceProfileEditorWindow::setupUi()
     m_saveAsBtn->setObjectName(QStringLiteral("saveProfileAsButton"));
     bottomLayout->addWidget(m_saveBtn);
     bottomLayout->addWidget(m_saveAsBtn);
-    mainLayout->addLayout(bottomLayout);
+    bottomLayout->addWidget(m_exportOnlinePackageBtn);
+    mainLayout->addStretch();
+    outerLayout->addLayout(bottomLayout);
+    connect(m_sections, &QTabBar::currentChanged, this, [this]() { updateSections(); });
 
     connect(m_saveBtn, &QPushButton::clicked, this, &ResourceProfileEditorWindow::onSave);
     connect(m_saveAsBtn, &QPushButton::clicked, this, &ResourceProfileEditorWindow::onSaveAs);
@@ -1065,9 +1096,62 @@ void ResourceProfileEditorWindow::setupUi()
     retranslateUi();
 }
 
+void ResourceProfileEditorWindow::showInterfaceSettings()
+{
+    showSettings(false);
+    m_sections->setCurrentIndex(5);
+    m_preferLocalUiCheck->setFocus();
+}
+
+void ResourceProfileEditorWindow::showSettings(bool publishing)
+{
+    const bool keepTab = m_sections->count() > 0 && m_publishing == publishing;
+    const int current = keepTab ? m_sections->currentIndex() : 0;
+    m_publishing = publishing;
+    const QSignalBlocker blocker(m_sections);
+    while (m_sections->count()) m_sections->removeTab(0);
+    const auto titles = publishing
+        ? QStringList{tr("发布信息"), tr("团队说明")}
+        : QStringList{tr("基本信息"), tr("资源与存档"), tr("游戏规则"),
+            tr("战斗与升级"), tr("脚本兼容"), tr("界面与启动")};
+    for (const auto& title : titles) m_sections->addTab(title);
+    m_sections->setCurrentIndex(current);
+    m_sections->show();
+    m_packCombo->setEnabled(false);
+    setModified(m_hasUnsavedChanges);
+    updateSections();
+}
+
+void ResourceProfileEditorWindow::updateSections()
+{
+    const int section = m_sections->currentIndex();
+    const auto show = [&](const QString& name, bool visible, const QString& title = {})
+    {
+        auto* group = findChild<QGroupBox*>(name);
+        group->setVisible(visible);
+        if (!title.isEmpty()) group->setTitle(title);
+    };
+    m_exportOnlinePackageBtn->setVisible(m_publishing);
+    show("resourcePackGroup", false);
+    show("gameGroup", !m_publishing && section == 0, tr("游戏信息"));
+    show("resourceGroup", !m_publishing && section == 1, tr("资源依赖与存档"));
+    show("experienceGroup", !m_publishing && section == 2, tr("经验规则"));
+    show("gameplayGroup", !m_publishing && section == 2, tr("伙伴行为"));
+    show("combatGroup", !m_publishing && section == 3, tr("战斗规则"));
+    show("levelUpGroup", !m_publishing && section == 3, tr("升级提示与特效"));
+    show("scriptGroup", !m_publishing && section == 4, tr("脚本兼容规则"));
+    show("uiFeaturesGroup", !m_publishing && section == 5, tr("界面与功能"));
+    show("startupGroup", !m_publishing && section == 5, tr("启动视频"));
+    show("titleGroup", !m_publishing && section == 5, tr("标题画面"));
+    show("newGameGroup", !m_publishing && section == 5, tr("新游戏入口"));
+    show("releaseGroup", m_publishing && section == 0, tr("版本、封面与简介"));
+    show("teamGroup", m_publishing && section == 1, tr("团队说明"));
+    findChild<QScrollArea*>("profileScroll")->verticalScrollBar()->setValue(0);
+}
+
 void ResourceProfileEditorWindow::retranslateUi()
 {
-    setWindowTitle(tr("MOD 发布与资源设置"));
+    setModified(m_hasUnsavedChanges);
     findChild<QGroupBox*>(QStringLiteral("resourcePackGroup"))->setTitle(tr("资源包选择"));
     findChild<QGroupBox*>(QStringLiteral("gameGroup"))->setTitle(tr("[Game] 游戏信息"));
     findChild<QGroupBox*>(QStringLiteral("experienceGroup"))->setTitle(
@@ -1095,7 +1179,9 @@ void ResourceProfileEditorWindow::retranslateUi()
     findChild<QLabel*>(QStringLiteral("packFieldLabel"))->setText(tr("资源包:"));
     findChild<QLabel*>(QStringLiteral("packPathFieldLabel"))->setText(tr("资源包路径:"));
     findChild<QLabel*>(QStringLiteral("activePackFieldLabel"))->setText(
-        tr("项目活动包:"));
+        tr("当前游戏或 MOD"));
+    findChild<QLabel*>("profileIdLabel")->setText(tr("游戏 ID"));
+    findChild<QLabel*>("profileTypeLabel")->setText(tr("游戏类型"));
     findChild<QLabel*>(QStringLiteral("profileNameFieldLabel"))->setText(tr("名称:"));
     findChild<QLabel*>(QStringLiteral("profileAuthorFieldLabel"))->setText(tr("MOD 作者:"));
     findChild<QLabel*>(QStringLiteral("profileVersionFieldLabel"))->setText(
@@ -1140,6 +1226,7 @@ void ResourceProfileEditorWindow::retranslateUi()
         tr("NPC 特殊动作方式:"));
     findChild<QLabel*>(QStringLiteral("addLifeModeFieldLabel"))->setText(
         tr("AddLife 语义:"));
+    m_minimumMagicDamageSpin->setSpecialValueText(tr("使用游戏默认值（10）"));
     m_minimumMagicDamageSpin->setToolTip(tr(
         "每次武功伤害结算的最低值；该值只由当前资源包配置决定。"));
     m_magicEffectCalculationModeCombo->setToolTip(tr(
@@ -1168,10 +1255,10 @@ void ResourceProfileEditorWindow::retranslateUi()
         tr("团队说明内容:"));
 
     m_createDefaultBtn->setText(tr("创建默认 Manifest"));
-    m_createDefaultBtn->setToolTip(tr("在当前 assets 根目录下创建 game_profile.ini"));
-    m_setActivePackBtn->setText(tr("设为活动包"));
+    m_createDefaultBtn->setToolTip(tr("在所选目录中创建 game_profile.ini"));
+    m_setActivePackBtn->setText(tr("编辑这个游戏或 MOD"));
     m_setActivePackBtn->setToolTip(
-        tr("将当前资源包设为项目内容编辑器使用的活动包"));
+        tr("在左侧显示这个游戏或 MOD 的文件"));
     m_inheritTypeCheck->setText(tr("从内容依赖继承（不写 Game.Type）"));
     m_useWavCheck->setText(tr("保留 wav 音乐优先逻辑"));
     const int previousExperienceMode = m_experienceModeCombo->currentIndex();
@@ -1227,7 +1314,7 @@ void ResourceProfileEditorWindow::retranslateUi()
     refillCombo(
         m_magicEffectCalculationModeCombo,
         { tr("Effect 替代人物攻击力"),
-          tr("人物攻击力与 Effect 相加") });
+          tr("人物攻击力与 Effect 相加"), tr("使用游戏默认值") });
     refillCombo(m_magicTimingModeCombo,
         { tr("继承内容依赖"), tr("固定毫秒（兼容）"), tr("剑二：逻辑步"),
           tr("新剑／月影原版：动画帧"), tr("C#：动画帧，保留时间余数") });
@@ -1279,17 +1366,17 @@ void ResourceProfileEditorWindow::retranslateUi()
     m_reloadReleaseDescriptionBtn->setText(tr("从文件重新载入简介"));
     m_reloadReleaseDescriptionBtn->setToolTip(
         tr("按 Release.DescriptionFile 从当前 MOD 根读取 UTF-8 简介"));
-    m_exportOnlinePackageBtn->setText(tr("发布资源..."));
+    m_exportOnlinePackageBtn->setText(tr("生成资源包…"));
     m_exportOnlinePackageBtn->setToolTip(tr(
         "生成完整 ZIP、单资源在线目录，并完成 CRC32 与 ZIP 回读校验"));
     m_dependencyIdEdit->setPlaceholderText(
-        tr("有序依赖 Game.Id，例如 JXQY2,YYCS（左到右深度优先）"));
+        tr("无依赖。可选择多个游戏或用逗号分隔 ID"));
     m_resourceOnlyCheck->setText(
         tr("仅作为资源依赖（不显示在游戏选择列表，不能直接启动）"));
     m_saveNamespaceEdit->setPlaceholderText(tr("留空时使用 Game.Id"));
     m_textEncodingConvertedCheck->setText(
         tr("文本编码转换已完成（资源文本为 UTF-8）"));
-    m_uiBaseIdEdit->setPlaceholderText(tr("仅回退 UI 资源，例如 YYCS"));
+    m_uiBaseIdEdit->setPlaceholderText(tr("留空时沿用内容依赖"));
     m_uiProfileEdit->setPlaceholderText(tr("布局族，例如 JXQY2 / YYCS / XJXQY"));
     m_preferLocalUiCheck->setText(tr("当前资源包 UI 优先（允许局部覆盖）"));
     m_ignoreRunDisabledCheck->setText(tr("忽略禁止跑步"));
@@ -1342,6 +1429,7 @@ void ResourceProfileEditorWindow::retranslateUi()
     updateReleaseCompatibilityLabel();
     updateReleaseCoverPreview();
     updateProfilePreviews();
+    if (m_sections->count()) showSettings(m_publishing);
 }
 
 void ResourceProfileEditorWindow::setProjectResourceContext(
@@ -1349,10 +1437,22 @@ void ResourceProfileEditorWindow::setProjectResourceContext(
     bool projectOpen,
     const QString& activeResourcePackEntryKey)
 {
+    const bool selectionChanged = m_activeResourcePackId != activeResourcePackId.trimmed() ||
+        m_activeResourcePackEntryKey != activeResourcePackEntryKey.trimmed();
     m_activeResourcePackId = activeResourcePackId.trimmed();
     m_activeResourcePackEntryKey =
         activeResourcePackEntryKey.trimmed();
     m_projectOpen = projectOpen;
+    if (selectionChanged && !m_hasUnsavedChanges)
+    {
+        const int index = activePackIndex();
+        if (index >= 0 && index != m_currentPackIndex)
+        {
+            m_packCombo->setCurrentIndex(index);
+            m_saveBtn->setEnabled(true);
+            m_saveAsBtn->setEnabled(true);
+        }
+    }
     updateProjectResourceContextUi();
 }
 
@@ -1401,7 +1501,7 @@ bool ResourceProfileEditorWindow::resolveAssetsPathSwitch(Decision decision)
 
 void ResourceProfileEditorWindow::commitAssetsPathSwitch(const QString& path)
 {
-    m_hasUnsavedChanges = false;
+    setModified(false);
     if (!assetsPathsEqual(path, m_assetsBasePath))
     {
         m_assetsBasePath = path;
@@ -1495,12 +1595,22 @@ void ResourceProfileEditorWindow::refreshPackList(bool showRecoveryError)
             }
             m_packCombo->addItem(displayText);
         }
-        m_packPathLabel->setText(m_packs[0].rootPath);
-        // 允许 onPackSelectionChanged 处理首包加载
+        const int active = activePackIndex();
+        if (m_sections->count() && active < 0)
+        {
+            m_packCombo->setCurrentIndex(-1);
+            m_saveBtn->setEnabled(false);
+            m_saveAsBtn->setEnabled(false);
+            m_updatingFromCode = false;
+            return;
+        }
+        const int selection = std::max(0, active);
+        m_packCombo->setCurrentIndex(selection);
+        m_packPathLabel->setText(m_packs[selection].rootPath);
         m_updatingFromCode = false;
-        m_hasUnsavedChanges = false;
+        setModified(false);
         m_currentPackIndex = -1;
-        onPackSelectionChanged(0);
+        onPackSelectionChanged(selection);
     }
 }
 
@@ -1531,8 +1641,9 @@ void ResourceProfileEditorWindow::onPackSelectionChanged(int index)
     m_currentPackIndex = index;
     const auto& pack = m_packs[index];
     m_packPathLabel->setText(pack.rootPath);
+    readFileSnapshot(pack.manifestPath, m_loadedManifestExists, m_loadedManifest);
     loadProfileToUi(pack.profile);
-    m_hasUnsavedChanges = false;
+    setModified(false);
     updateProjectResourceContextUi();
 }
 
@@ -1556,13 +1667,27 @@ void ResourceProfileEditorWindow::onSetActiveResourcePack()
     }
 }
 
+int ResourceProfileEditorWindow::activePackIndex() const
+{
+    for (int index = 0; index < m_packs.size(); ++index)
+    {
+        const auto& pack = m_packs[index];
+        const bool current = !m_activeResourcePackEntryKey.isEmpty()
+            ? pack.stableEntryKey.compare(m_activeResourcePackEntryKey, Qt::CaseInsensitive) == 0
+            : pack.profile.id.compare(m_activeResourcePackId, Qt::CaseInsensitive) == 0;
+        if (current)
+            return index;
+    }
+    return -1;
+}
+
 void ResourceProfileEditorWindow::updateProjectResourceContextUi()
 {
     if (!m_activePackLabel || !m_setActivePackBtn)
         return;
 
     if (!m_projectOpen)
-        m_activePackLabel->setText(tr("（未打开项目）"));
+        m_activePackLabel->setText(tr("（未打开资源目录）"));
     else if (m_activeResourcePackId.isEmpty())
         m_activePackLabel->setText(tr("（未选择）"));
     else
@@ -1657,17 +1782,14 @@ void ResourceProfileEditorWindow::loadProfileToUi(const GameProfile& profile)
     m_minimumMagicDamageSpin->setValue(
         profile.minimumMagicDamageDefined
             ? profile.minimumMagicDamage
-            : 10);
+            : -1);
     m_magicTimingModeCombo->setCurrentIndex(profile.magicTimingModeDefined
         ? static_cast<int>(profile.magicTimingMode) + 1 : 0);
     m_moveScreenProfileCombo->setCurrentIndex(profile.moveScreenProfileDefined
         ? static_cast<int>(profile.moveScreenProfile) + 1 : 0);
     m_magicEffectCalculationModeCombo->setCurrentIndex(
-        profile.magicEffectCalculationModeDefined &&
-                profile.magicEffectCalculationMode ==
-                    MagicEffectCalculationMode::AddToAttack
-            ? 1
-            : 0);
+        !profile.magicEffectCalculationModeDefined ? 2 :
+        profile.magicEffectCalculationMode == MagicEffectCalculationMode::AddToAttack ? 1 : 0);
     for (std::size_t index = 0; index < m_actionReleaseTimingControls.size(); ++index)
     {
         const auto& field = ActionReleaseTimingFields[index];
@@ -1792,6 +1914,7 @@ void ResourceProfileEditorWindow::loadProfileToUi(const GameProfile& profile)
     m_newGameScriptEdit->setText(profile.newGameScript);
 
     m_updatingFromCode = false;
+    m_originalForm = collectProfileFromUi();
     updateReleaseCompatibilityLabel();
     updateReleaseCoverPreview();
     updateProfilePreviews();
@@ -1835,7 +1958,7 @@ GameProfile ResourceProfileEditorWindow::collectProfileFromUi() const
         m_partnerFollowRunRadiusSpin->value();
     profile.minimumMagicDamage =
         m_minimumMagicDamageSpin->value();
-    profile.minimumMagicDamageDefined = true;
+    profile.minimumMagicDamageDefined = profile.minimumMagicDamage >= 0;
     profile.magicTimingModeDefined = m_magicTimingModeCombo->currentIndex() > 0;
     profile.magicTimingMode = profile.magicTimingModeDefined
         ? static_cast<MagicTimingMode>(m_magicTimingModeCombo->currentIndex() - 1)
@@ -1848,7 +1971,7 @@ GameProfile ResourceProfileEditorWindow::collectProfileFromUi() const
         m_magicEffectCalculationModeCombo->currentIndex() == 1
             ? MagicEffectCalculationMode::AddToAttack
             : MagicEffectCalculationMode::ReplaceAttack;
-    profile.magicEffectCalculationModeDefined = true;
+    profile.magicEffectCalculationModeDefined = m_magicEffectCalculationModeCombo->currentIndex() != 2;
     for (std::size_t index = 0; index < m_actionReleaseTimingControls.size(); ++index)
     {
         const auto& field = ActionReleaseTimingFields[index];
@@ -2722,6 +2845,81 @@ void ResourceProfileEditorWindow::updateGameplayFeatureDefaults(const GameProfil
     m_baseGameMedicineSharingLabel->setVisible(baseGame);
 }
 
+void ResourceProfileEditorWindow::chooseDependency(bool interfaceOnly)
+{
+    auto* field = interfaceOnly ? m_uiBaseIdEdit : m_dependencyIdEdit;
+    QDialog dialog(this);
+    dialog.setObjectName("chooseDependencyDialog");
+    dialog.setWindowTitle(interfaceOnly ? tr("选择界面依赖") : tr("选择内容依赖"));
+    dialog.resize(480, 360);
+    auto* layout = new QVBoxLayout(&dialog);
+    layout->addWidget(new QLabel(interfaceOnly ? tr("选择提供界面资源的游戏或资源包。") :
+        tr("勾选需要的资源包。多个资源包有同名文件时，优先使用排在前面的资源。")));
+    auto* list = new QListWidget;
+    list->setObjectName("dependencyChoices");
+    layout->addWidget(list);
+    auto add = [&](const QString& label, const QString& id, bool selected)
+    {
+        auto* item = new QListWidgetItem(label, list);
+        item->setData(Qt::UserRole, id);
+        if (!interfaceOnly) item->setCheckState(selected ? Qt::Checked : Qt::Unchecked);
+        if (selected) list->setCurrentItem(item);
+    };
+    if (interfaceOnly) add(tr("沿用内容依赖"), {}, field->text().trimmed().isEmpty());
+    const auto packs = ResourcePackScanner::scanPacks(m_assetsBasePath);
+    QStringList selected;
+    for (const auto& part : field->text().split(',', Qt::SkipEmptyParts))
+    {
+        const auto id = part.trimmed();
+        if (!id.isEmpty() && !selected.contains(id, Qt::CaseInsensitive)) selected.append(id);
+    }
+    QStringList choices = selected;
+    QHash<QString, QStringList> labels;
+    for (const auto& pack : packs)
+    {
+        if (pack.rootPath == currentPackRoot()) continue;
+        const auto id = pack.profile.id;
+        if (!choices.contains(id, Qt::CaseInsensitive)) choices.append(id);
+        labels[id.toCaseFolded()].append(pack.profile.name.isEmpty() ? QFileInfo(pack.rootPath).fileName() : pack.profile.name);
+    }
+    for (const auto& id : choices)
+    {
+        const auto names = labels.value(id.toCaseFolded());
+        const auto name = names.isEmpty() ? tr("未找到") : names.join(tr("、"));
+        add(name + "  (" + id + ")", id, selected.contains(id, Qt::CaseInsensitive));
+    }
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    if (!interfaceOnly)
+    {
+        const auto move = [list](int offset)
+        {
+            const int row = list->currentRow();
+            const int to = row + offset;
+            if (row < 0 || to < 0 || to >= list->count()) return;
+            list->insertItem(to, list->takeItem(row));
+            list->setCurrentRow(to);
+        };
+        auto* up = buttons->addButton(tr("上移"), QDialogButtonBox::ActionRole);
+        auto* down = buttons->addButton(tr("下移"), QDialogButtonBox::ActionRole);
+        up->setObjectName("moveDependencyUp");
+        down->setObjectName("moveDependencyDown");
+        connect(up, &QPushButton::clicked, &dialog, [move]() { move(-1); });
+        connect(down, &QPushButton::clicked, &dialog, [move]() { move(1); });
+    }
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted) return;
+    QStringList result;
+    for (int i = 0; i < list->count(); ++i)
+    {
+        auto* item = list->item(i);
+        if (interfaceOnly ? item->isSelected() : item->checkState() == Qt::Checked)
+            result.append(item->data(Qt::UserRole).toString());
+    }
+    field->setText(result.join(','));
+}
+
 void ResourceProfileEditorWindow::updateProfilePreviews()
 {
     if (m_updatingFromCode || m_dependencyIdEdit == nullptr)
@@ -2744,8 +2942,19 @@ void ResourceProfileEditorWindow::updateProfilePreviews()
         }
     }
     GameProfile effective;
+    GameDependencyCheck check;
     const bool resolved = !proposed.rootPath.isEmpty() &&
-        ResourcePackScanner::resolveEffectiveProfile(m_assetsBasePath, proposed, effective);
+        ResourcePackScanner::resolveEffectiveProfile(m_assetsBasePath, proposed, effective, &check);
+    const auto issue = check.description();
+    m_dependencyStatus->setText(!issue.isEmpty() ? issue : !resolved ? tr("暂时无法检查依赖") :
+        (proposed.dependencyId.isEmpty() && proposed.uiBaseId.isEmpty() ? tr("未设置依赖") : tr("已找到全部依赖")));
+    const QStringList typeNames = {tr("剑侠情缘二"), tr("月影传说"), tr("新剑侠情缘"), tr("自定义")};
+    if (!proposed.typeDefined && resolved)
+    {
+        const QSignalBlocker blockType(m_typeSpin);
+        m_typeSpin->setValue(effective.type);
+    }
+    m_typeSpin->setSuffix("  " + typeNames.value(m_typeSpin->value()));
     updateExperiencePreview(resolved ? effective : proposed, resolved);
     updateGameplayFeatureDefaults(resolved ? effective : proposed);
     for (std::size_t index = 0; index < m_actionReleaseTimingControls.size(); ++index)
@@ -2795,18 +3004,6 @@ bool ResourceProfileEditorWindow::saveProfileTransaction(
             .arg(recoveryErrors.join('\n'));
         return false;
     }
-    auto mutationLease = AuthoringMutationGate::instance().
-        acquireMutationLeaseForPath(packRoot);
-    if (!mutationLease ||
-        !mutationLease.addResourcePath(manifestPath) ||
-        (!profile.manifestPath.isEmpty() &&
-         !mutationLease.addResourcePath(profile.manifestPath)))
-    {
-        errorOrWarning = tr(
-            "资源包正在更新或进行其他写入，无法保存资源清单。");
-        return false;
-    }
-
     QString teamInfoPath;
     QByteArray teamInfoBytes;
     bool shouldWriteTeamInfo = false;
@@ -2837,10 +3034,30 @@ bool ResourceProfileEditorWindow::saveProfileTransaction(
             manifestPath,
             manifestBytes,
             &manifestSourceBytes,
-            &manifestSourceExists))
+            &manifestSourceExists,
+            &m_originalForm))
     {
         errorOrWarning = tr(
             "无法读取现有 game_profile.ini；已取消保存以避免丢失未知字段或注释。");
+        return false;
+    }
+
+    if (indexedPack && (manifestSourceExists != m_loadedManifestExists || manifestSourceBytes != m_loadedManifest) &&
+        !EditorSaveConfirmation::confirmOverwrite(this, {manifestPath}))
+        return false;
+    if (indexedPack && m_manifestPreflight && !m_manifestPreflight(manifestBytes))
+        return false;
+
+    // Dependency resolution must acquire its recovered read lock before the write lease.
+    auto mutationLease = AuthoringMutationGate::instance().
+        acquireMutationLeaseForPath(packRoot);
+    if (!mutationLease ||
+        !mutationLease.addResourcePath(manifestPath) ||
+        (!profile.manifestPath.isEmpty() &&
+         !mutationLease.addResourcePath(profile.manifestPath)))
+    {
+        errorOrWarning = tr(
+            "资源包正在更新或进行其他写入，无法保存资源清单。");
         return false;
     }
 
@@ -2924,7 +3141,21 @@ bool ResourceProfileEditorWindow::saveProfileTransaction(
         transaction.cancel();
         return false;
     }
-    return transaction.commit(errorOrWarning);
+    if (!transaction.commit(errorOrWarning))
+        return false;
+    if (indexedPack)
+    {
+        m_loadedManifestExists = true;
+        m_loadedManifest = manifestBytes;
+    }
+    return true;
+}
+
+bool ResourceProfileEditorWindow::saveChanges()
+{
+    if (m_hasUnsavedChanges)
+        onSave();
+    return !m_hasUnsavedChanges;
 }
 
 void ResourceProfileEditorWindow::onSave()
@@ -3006,11 +3237,13 @@ void ResourceProfileEditorWindow::onSave()
                     profile.releaseMetadata.descriptionFilePath));
         }
         m_invalidLoadedReleaseFields.clear();
-        m_hasUnsavedChanges = false;
+        setModified(false);
         m_teamInfoTextModified = false;
         m_releaseDescriptionTextModified = false;
         // 更新内存中的数据
         m_packs[m_currentPackIndex].profile = profile;
+        m_originalForm = collectProfileFromUi();
+        m_packCombo->setItemText(m_currentPackIndex, profile.name.isEmpty() ? profile.id : profile.name);
         if (pack.profile.id.compare(profile.id, Qt::CaseSensitive) != 0)
         {
             emit resourcePackIdentityChanged(
@@ -3019,13 +3252,9 @@ void ResourceProfileEditorWindow::onSave()
         updateProjectResourceContextUi();
         updateReleaseCompatibilityLabel();
         updateReleaseCoverPreview();
-        QString message = tr("已保存到：\n") + pack.manifestPath;
+        emit profileSaved(tr("已保存 %1").arg(QFileInfo(pack.manifestPath).fileName()));
         if (!errorOrWarning.isEmpty())
-        {
-            message += tr("\n\n保存完成，但清理旧事务文件时出现警告：\n") +
-                errorOrWarning;
-        }
-        QMessageBox::information(this, tr("成功"), message);
+            QMessageBox::warning(this, tr("保存完成"), errorOrWarning);
     }
     else if (!errorOrWarning.isEmpty())
     {
@@ -3183,7 +3412,7 @@ void ResourceProfileEditorWindow::onSaveAs()
             nullptr,
             errorOrWarning))
     {
-        m_hasUnsavedChanges = originalHadUnsavedChanges;
+        setModified(originalHadUnsavedChanges);
         QString message = tr("已另存到：\n") + fileName;
         if (m_hasUnsavedChanges)
         {
@@ -3203,6 +3432,11 @@ void ResourceProfileEditorWindow::onSaveAs()
             tr("错误"),
             errorOrWarning);
     }
+}
+
+void ResourceProfileEditorWindow::setExportPreflight(std::function<bool(const QString&)> preflight)
+{
+    m_exportPreflight = std::move(preflight);
 }
 
 void ResourceProfileEditorWindow::onExportOnlinePackage()
@@ -3232,7 +3466,10 @@ void ResourceProfileEditorWindow::onExportOnlinePackage()
         }
     }
 
-    const ResourcePackInfo& pack = m_packs[m_currentPackIndex];
+    if (m_exportPreflight && !m_exportPreflight(currentPackRoot()))
+        return;
+
+    const ResourcePackInfo pack = m_packs[m_currentPackIndex];
     const GameProfile profile = collectProfileFromUi();
     if (!validateProfileForSave(profile, pack.rootPath))
     {
@@ -3729,7 +3966,7 @@ void ResourceProfileEditorWindow::onFieldChanged()
         return;
     }
     const QObject* changedField = sender();
-    if (changedField == m_dependencyIdEdit || changedField == m_idEdit ||
+    if (changedField == m_dependencyIdEdit || changedField == m_uiBaseIdEdit || changedField == m_idEdit ||
         changedField == m_resourceOnlyCheck)
     {
         updateProfilePreviews();
@@ -3765,9 +4002,16 @@ void ResourceProfileEditorWindow::onFieldChanged()
 void ResourceProfileEditorWindow::markModified()
 {
     if (!m_updatingFromCode)
-    {
-        m_hasUnsavedChanges = true;
-    }
+        setModified(true);
+}
+
+void ResourceProfileEditorWindow::setModified(bool modified)
+{
+    m_hasUnsavedChanges = modified;
+    const QString title = m_sections->count()
+        ? (m_publishing ? tr("发布设置") : tr("游戏设置"))
+        : tr("MOD 发布与资源设置");
+    setWindowTitle(title + (modified ? QStringLiteral(" *") : QString()));
 }
 
 bool ResourceProfileEditorWindow::confirmSaveIfModified()
@@ -3789,7 +4033,7 @@ bool ResourceProfileEditorWindow::confirmSaveIfModified()
     }
     else if (ret == QMessageBox::No)
     {
-        m_hasUnsavedChanges = false;
+        setModified(false);
         return true;
     }
     return false;

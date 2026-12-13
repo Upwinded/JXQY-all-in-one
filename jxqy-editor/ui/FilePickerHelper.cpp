@@ -3,6 +3,9 @@
 #include "../core/EditorAssetPath.h"
 #include "../core/ContentAuthoring.h"
 #include "../core/AssetPreviewLoader.h"
+#include "../core/INIFileEditor.h"
+#include "../core/LegacyTextDecoder.h"
+#include "../core/MenuPageContext.h"
 
 #include <QCoreApplication>
 #include <QApplication>
@@ -11,10 +14,12 @@
 #include <QDialogButtonBox>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QLineEdit>
 #include <QInputDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLabel>
 #include <QPixmap>
 #include <QRegularExpression>
@@ -26,19 +31,73 @@
 #include <QDir>
 #include <QSaveFile>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <utility>
+
+namespace
+{
+const QString dialoguePortraitDirectory = QStringLiteral("asf/portrait/");
+const QString legacyPortraitDirectory = QStringLiteral("mpc/portrait/");
+constexpr int portraitLabelRole = Qt::UserRole + 1;
+
+bool isDialoguePortrait(const ContentFileEntry& entry)
+{
+    static const QStringList imageSuffixes = AssetPreviewLoader::imageSuffixes();
+    return (entry.resourcePath.startsWith(dialoguePortraitDirectory, Qt::CaseInsensitive) ||
+            entry.resourcePath.startsWith(legacyPortraitDirectory, Qt::CaseInsensitive)) &&
+        imageSuffixes.contains(QFileInfo(entry.resourcePath).suffix(), Qt::CaseInsensitive);
+}
+
+QHash<QString, QStringList> dialoguePortraitNumbers(const MenuPageContext& context)
+{
+    QFile file(context.readable(QStringLiteral("ini/ui/dialog/headfile.ini")));
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+
+    std::string utf8;
+    INIFileEditor heads;
+    if (!LegacyTextDecoder::decodeToUtf8(file.readAll().toStdString(), LegacyTextEncoding::Auto, utf8) ||
+        !heads.loadFromString(utf8))
+        return {};
+
+    QMap<int, QString> pathsByNumber;
+    for (const auto& key : heads.getKeyNames("PORTRAIT"))
+    {
+        const auto text = QString::fromStdString(key);
+        bool numeric = false;
+        const int number = text.toInt(&numeric);
+        // The script passes an integer and the runtime looks up its decimal form.
+        if (!numeric || number < 0 || QString::number(number) != text)
+            continue;
+
+        QString name;
+        if (EditorAssetPath::normalizeResourcePath(QString::fromStdString(heads.get("PORTRAIT", key)), name))
+            pathsByNumber.insert(number, (dialoguePortraitDirectory + name).toCaseFolded());
+    }
+
+    QHash<QString, QStringList> numbers;
+    for (auto it = pathsByNumber.cbegin(); it != pathsByNumber.cend(); ++it)
+        numbers[it.value()].append(QString::number(it.key()));
+    return numbers;
+}
+}
 
 namespace FilePickerHelper
 {
 
 QString chooseResourceFile(QWidget* parent, const QString& assetsBasePath,
-    const QStringList& folders, const QStringList& nameFilters, const QString& query, QString* resourcePath)
+    const QStringList& folders, const QStringList& nameFilters, const QString& query, QString* resourcePath,
+    bool includeDependencies)
 {
     if (resourcePath) resourcePath->clear();
     auto tr = [](const char* text) { return QCoreApplication::translate("FilePickerHelper", text); };
     QString error;
     QApplication::setOverrideCursor(Qt::WaitCursor);
-    const auto entries = ContentAuthoring::files(assetsBasePath, folders, nameFilters, &error);
+    const auto context = MenuPageContext::resolve(assetsBasePath);
+    auto searchContext = context;
+    if (!includeDependencies)
+        searchContext.contentRoots = searchContext.readRoots = {context.activeRoot};
+    const auto entries = ContentAuthoring::files(searchContext, folders, nameFilters, &error);
     QApplication::restoreOverrideCursor();
     if (!error.isEmpty())
     {
@@ -47,19 +106,36 @@ QString chooseResourceFile(QWidget* parent, const QString& assetsBasePath,
     }
     QDialog dialog(parent);
     dialog.setObjectName("resourceFileDialog");
-    dialog.setWindowTitle(tr("查找资源"));
+    const bool portraitBrowser = !folders.isEmpty() && std::all_of(
+        folders.cbegin(), folders.cend(), [](const QString& folder)
+        {
+            return folder + '/' == dialoguePortraitDirectory || folder + '/' == legacyPortraitDirectory;
+        });
+    dialog.setWindowTitle(portraitBrowser ? tr("对白头像") : tr("查找资源"));
+    const bool hasPortraits = std::any_of(entries.cbegin(), entries.cend(), isDialoguePortrait);
+    const auto portraitNumbers = hasPortraits ? dialoguePortraitNumbers(context) : QHash<QString, QStringList>();
     auto* layout = new QVBoxLayout(&dialog);
-    auto* hint = new QLabel(tr("输入文件名或路径。项目和基础内容一起查找，同名文件只显示当前生效版本。"), &dialog);
+    auto* hint = new QLabel(portraitBrowser ? tr("图下的编号可以直接用在对白脚本里。")
+        : tr("按文件名或路径查找。"), &dialog);
     hint->setWordWrap(true);
     layout->addWidget(hint);
+    auto* searchRow = new QHBoxLayout;
     auto* search = new QLineEdit(&dialog);
     search->setObjectName("resourceFileSearch");
     search->setPlaceholderText(tr("搜索文件名或路径…"));
-    layout->addWidget(search);
+    searchRow->addWidget(search, 1);
+    auto* portraitsOnly = new QPushButton(tr("对白头像"), &dialog);
+    portraitsOnly->setObjectName("resourceFilePortraitsOnly");
+    portraitsOnly->setCheckable(true);
+    portraitsOnly->setChecked(portraitBrowser);
+    portraitsOnly->setVisible(hasPortraits && !portraitBrowser);
+    searchRow->addWidget(portraitsOnly);
+    layout->addLayout(searchRow);
     auto* splitter = new QSplitter(&dialog);
     auto* list = new QListWidget(splitter);
     list->setObjectName("resourceFileList");
     list->setUniformItemSizes(true);
+    list->setResizeMode(QListView::Adjust);
     auto* preview = new QLabel(splitter);
     preview->setObjectName("resourceFilePreview");
     preview->setAlignment(Qt::AlignCenter);
@@ -78,6 +154,13 @@ QString chooseResourceFile(QWidget* parent, const QString& assetsBasePath,
         auto* item = new QListWidgetItem(entries[index].resourcePath, list);
         item->setData(Qt::UserRole, index);
         item->setToolTip(entries[index].resourcePath);
+        if (isDialoguePortrait(entries[index]))
+        {
+            const auto numbers = portraitNumbers.value(entries[index].resourcePath.toCaseFolded());
+            const QString label = numbers.isEmpty() ? tr("无编号") : tr("编号 %1").arg(numbers.join(", "));
+            item->setData(portraitLabelRole, label);
+            item->setToolTip(label + '\n' + entries[index].resourcePath);
+        }
     }
     QObject::connect(list, &QListWidget::currentItemChanged, &dialog, [&](QListWidgetItem* item)
     {
@@ -85,39 +168,105 @@ QString chooseResourceFile(QWidget* parent, const QString& assetsBasePath,
         buttons->button(QDialogButtonBox::Open)->setEnabled(item);
         if (!item) return;
         const auto& entry = entries[item->data(Qt::UserRole).toInt()];
+        const QString portraitLabel = item->data(portraitLabelRole).toString();
+        QString description = portraitLabel.isEmpty() ? entry.resourcePath :
+            entry.resourcePath + QStringLiteral("  ·  ") + portraitLabel;
+        description += tr("\n来自 %1").arg(QFileInfo(entry.rootPath).fileName());
         AssetPreviewData data;
         const bool loaded = AssetPreviewLoader::load(entry.rootPath, entry.resourcePath, &data);
         preview->setAlignment(data.kind == AssetPreviewKind::Text ? Qt::AlignLeft | Qt::AlignTop : Qt::AlignCenter);
         if (loaded && !data.image.isNull())
         {
             preview->setPixmap(QPixmap::fromImage(data.image).scaled(300, 260, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-            status->setText(tr("%1\n%2×%3，%4帧").arg(entry.resourcePath).arg(data.imageWidth).arg(data.imageHeight).arg(data.frameCount));
+            status->setText(tr("%1\n%2×%3，%4帧").arg(description).arg(data.imageWidth).arg(data.imageHeight).arg(data.frameCount));
         }
         else
         {
             if (loaded && data.kind == AssetPreviewKind::Text) preview->setText(data.text.left(1200));
-            status->setText(entry.resourcePath);
+            status->setText(description);
         }
     });
-    auto filter = [&](const QString& text)
+    const QSize thumbnailSize(94, 76);
+    QHash<int, QIcon> thumbnails;
+    auto filter = [&]()
     {
+        const QString text = search->text().trimmed();
+        const bool restrictToPortraits = portraitsOnly->isChecked();
         QListWidgetItem* first = nullptr;
+        bool onlyPortraitsMatch = true;
+        QList<int> visiblePortraits;
         for (int row = 0; row < list->count(); ++row)
         {
             auto* item = list->item(row);
-            item->setHidden(!item->text().contains(text.trimmed(), Qt::CaseInsensitive));
-            if (!first && !item->isHidden()) first = item;
+            const bool portrait = item->data(portraitLabelRole).isValid();
+            const bool matches = (!restrictToPortraits || portrait) &&
+                entries[row].resourcePath.contains(text, Qt::CaseInsensitive);
+            item->setHidden(!matches);
+            if (!matches)
+                continue;
+            if (!first)
+                first = item;
+            if (portrait)
+                visiblePortraits.append(row);
+            else
+                onlyPortraitsMatch = false;
+        }
+
+        const bool gallery = restrictToPortraits || (first && onlyPortraitsMatch);
+        const auto viewMode = gallery ? QListView::IconMode : QListView::ListMode;
+        if (list->viewMode() != viewMode)
+        {
+            list->setViewMode(viewMode);
+            list->setMovement(QListView::Static);
+            list->setUniformItemSizes(!gallery);
+            list->setWrapping(gallery);
+            list->setWordWrap(gallery);
+            list->setGridSize(gallery ? QSize(114, 120) : QSize());
+            list->setIconSize(gallery ? thumbnailSize : QSize());
+            if (!gallery)
+            {
+                for (auto it = thumbnails.cbegin(); it != thumbnails.cend(); ++it)
+                {
+                    auto* item = list->item(it.key());
+                    item->setText(entries[it.key()].resourcePath);
+                    item->setIcon(QIcon());
+                }
+            }
+        }
+        if (gallery)
+        {
+            for (const int row : visiblePortraits)
+            {
+                const auto& entry = entries[row];
+                if (!thumbnails.contains(row))
+                {
+                    AssetPreviewData data;
+                    QIcon thumbnail;
+                    if (AssetPreviewLoader::load(entry.rootPath, entry.resourcePath, &data) && !data.image.isNull())
+                    {
+                        const QPixmap image = QPixmap::fromImage(
+                            data.image.scaled(thumbnailSize, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                        thumbnail.addPixmap(image);
+                        thumbnail.addPixmap(image, QIcon::Selected);
+                    }
+                    thumbnails.insert(row, thumbnail);
+                }
+                auto* item = list->item(row);
+                item->setText(item->data(portraitLabelRole).toString() + '\n' + QFileInfo(entry.resourcePath).fileName());
+                item->setIcon(thumbnails.value(row));
+            }
         }
         list->setCurrentItem(first);
         buttons->button(QDialogButtonBox::Open)->setEnabled(first);
         if (!first) status->setText(tr("没有匹配的资源，请换一个文件名或路径。"));
     };
+    search->setText(query);
     QObject::connect(search, &QLineEdit::textChanged, &dialog, filter);
+    QObject::connect(portraitsOnly, &QPushButton::toggled, &dialog, filter);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     QObject::connect(list, &QListWidget::itemDoubleClicked, &dialog, [&]() { dialog.accept(); });
-    search->setText(query);
-    filter(query);
+    filter();
     search->setFocus();
     dialog.resize(820, 560);
     if (dialog.exec() != QDialog::Accepted || !list->currentItem()) return {};
@@ -403,7 +552,7 @@ bool pickEntityResourceReference(QWidget* parent, const QString& filter,
         QMessageBox::warning(parent,
             QCoreApplication::translate("FilePickerHelper", "路径未配置"),
             QCoreApplication::translate("FilePickerHelper",
-                "assets 根目录未设置或不存在，无法选择文件。\n请先打开项目以设置 assets 路径。"));
+                "找不到资源目录。请在“游戏 → 选择资源目录”中选择资源根目录或游戏文件夹。"));
         return false;
     }
 
@@ -557,7 +706,7 @@ void pickFileAndSetResult(QLineEdit* fileEdit, QWidget* dialogParent,
     if (restrictToAssets && (assetsBasePath.isEmpty() || !QDir(assetsBasePath).exists()))
     {
         QMessageBox::warning(dialogParent, QCoreApplication::translate("FilePickerHelper", "路径未配置"),
-            QCoreApplication::translate("FilePickerHelper", "assets 根目录未设置或不存在，无法选择文件。\n请先打开项目以设置 assets 路径。"));
+            QCoreApplication::translate("FilePickerHelper", "找不到资源目录。请在“游戏 → 选择资源目录”中选择资源根目录或游戏文件夹。"));
         return;
     }
 
@@ -1066,7 +1215,7 @@ void addAppendFilePickerButton(QLineEdit* fileEdit, const QString& filter,
         if (assetsBasePath.isEmpty() || !QDir(assetsBasePath).exists())
         {
             QMessageBox::warning(parent, QCoreApplication::translate("FilePickerHelper", "路径未配置"),
-                QCoreApplication::translate("FilePickerHelper", "assets 根目录未设置或不存在，无法选择文件。\n请先打开项目以设置 assets 路径。"));
+                QCoreApplication::translate("FilePickerHelper", "找不到资源目录。请在“游戏 → 选择资源目录”中选择资源根目录或游戏文件夹。"));
             return;
         }
 

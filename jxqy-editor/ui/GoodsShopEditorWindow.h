@@ -64,6 +64,8 @@ public:
     void setFileMutationPreflight(std::function<bool(const QStringList&, QString&)> preflight);
     bool hasUnsavedChanges() const;
     QString currentFilePath() const;
+    void requestPlaytest();
+    bool isEmptyEditor() const { return filePath.isEmpty(); }
     QString displayName() const;
     GoodsShopDocumentKind documentKind() const;
 
@@ -98,6 +100,7 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+    bool saveDocument(bool saveAs);
     void setupUi();
     void setupActions();
     void setupConnections();

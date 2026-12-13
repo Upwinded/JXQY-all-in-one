@@ -89,120 +89,43 @@ void NPCActionStand::update(UTime frameTime)
     }
 
 	bool hasCombatWork = _npc->hasActiveCombatWork();
-	if (_npc->isFollowAIEnabled() && _npc->isFollower() && !hasCombatWork)
+	if (_npc->isFollowAIEnabled() && _npc->hasFollowTarget() && !hasCombatWork)
 	{
 		UTime now = _npc->getTime();
-		if (_npc->nextFollowCheckTime == 0)
+		auto scheduleFollowCheck = [&]()
 		{
-			int jitter = NPC_FOLLOW_INTERVAL_RANDOM_RANGE > 0 ? _npc->engine->getRand(NPC_FOLLOW_INTERVAL_RANDOM_RANGE - 1) : 0;
+			const int jitter = NPC_FOLLOW_INTERVAL_RANDOM_RANGE > 0
+				? _npc->engine->getRand(NPC_FOLLOW_INTERVAL_RANDOM_RANGE - 1) : 0;
 			_npc->nextFollowCheckTime = now + NPC_FOLLOW_INTERVAL + jitter;
-		}
+		};
+		if (_npc->nextFollowCheckTime == 0) scheduleFollowCheck();
 		if (now >= _npc->nextFollowCheckTime)
 		{
-            std::shared_ptr<NPC> fnpc = nullptr;
-            if (_npc->kind == nkPartner)
-            {
-                fnpc = gm->player;
-            }
-            else
-            {
-                auto fnpcList = gm->npcManager->findNPC(_npc->followNPC);
-                if (fnpcList.size() > 0)
-                {
-                    fnpc = fnpcList[0];
-                }
-            }
-
-            if (fnpc != nullptr)
-            {
-                if (_npc->isFollowAttack(fnpc) && _npc->kind != nkPartner)
-                {
-                    if (!_npc->isCombatTargetValid(fnpc))
-                    {
-                        _npc->clearCombatTargetMemory();
-                        _npc->beginStand();
-                        _npc->lastTimeTryingToFollow = now;
-                        int jitter = NPC_FOLLOW_INTERVAL_RANDOM_RANGE > 0 ? _npc->engine->getRand(NPC_FOLLOW_INTERVAL_RANDOM_RANGE - 1) : 0;
-                        _npc->nextFollowCheckTime = now + NPC_FOLLOW_INTERVAL + jitter;
-                        return;
-                    }
-
-                    bool canSeeTarget = _npc->canSee(fnpc->position);
-                    Point chasePosition = fnpc->position;
-                    if (canSeeTarget)
-                    {
-                        _npc->rememberCombatTargetPosition(fnpc);
-                    }
-                    else
-                    {
-                        auto memoryPosition = _npc->getCombatTargetMemoryPosition(fnpc);
-                        if (!memoryPosition.has_value())
-                        {
-                            _npc->clearCombatTargetMemory();
-                            _npc->beginStand();
-                            _npc->lastTimeTryingToFollow = now;
-                            int jitter = NPC_FOLLOW_INTERVAL_RANDOM_RANGE > 0 ? _npc->engine->getRand(NPC_FOLLOW_INTERVAL_RANDOM_RANGE - 1) : 0;
-                            _npc->nextFollowCheckTime = now + NPC_FOLLOW_INTERVAL + jitter;
-                            return;
-                        }
-                        chasePosition = memoryPosition.value();
-                    }
-
-                    auto chaseDistance = gm->map->calDistance(_npc->position, chasePosition);
-                    if (chaseDistance > _npc->visionRadius * 2)
-                    {
-                        _npc->clearCombatTargetMemory();
-                        _npc->beginStand();
-                    }
-                    else if (!canSeeTarget && chaseDistance <= 1)
-                    {
-                        _npc->clearCombatTargetMemory();
-                        _npc->beginStand();
-                    }
-                    else
-                    {
-                        if (canSeeTarget && !(_npc->evaluateAndPlan(fnpc) && _npc->executeActionPlan(fnpc)))
-                        {
-                            _npc->beginFollowAttack(chasePosition);
-                        }
-                        else if (!canSeeTarget)
-                        {
-                            _npc->beginFollowAttack(chasePosition);
-                        }
-                    }
-                    _npc->lastTimeTryingToFollow = now;
-                    int jitter = NPC_FOLLOW_INTERVAL_RANDOM_RANGE > 0 ? _npc->engine->getRand(NPC_FOLLOW_INTERVAL_RANDOM_RANGE - 1) : 0;
-                    _npc->nextFollowCheckTime = now + NPC_FOLLOW_INTERVAL + jitter;
-                    return;
-                }
-                else
-                {
-                    auto distance = gm->map->calDistance(_npc->position, fnpc->position);
-                    int followRadius = _npc->kind == nkPartner ? gm->global.getPartnerFollowRadius() : NPC_FOLLOW_RADIUS;
-                    int followRunRadius = _npc->kind == nkPartner ? gm->global.getPartnerFollowRunRadius() : NPC_FOLLOW_RADIUS_RUN;
-                    if ((distance > followRunRadius) && _npc->canDoAction(acRun))
-                    {
-                        _npc->beginFollowRun(fnpc->position);
-                    }
-                    else if (distance > followRadius)
-                    {
-                        _npc->beginFollowWalk(fnpc->position);
-                    }
-                    _npc->lastTimeTryingToFollow = now;
-                    int jitter = NPC_FOLLOW_INTERVAL_RANDOM_RANGE > 0 ? _npc->engine->getRand(NPC_FOLLOW_INTERVAL_RANDOM_RANGE - 1) : 0;
-                    _npc->nextFollowCheckTime = now + NPC_FOLLOW_INTERVAL + jitter;
-                    return;
-                }
-            }
-            else
-            {
-                _npc->followNPC = "";
-            }
-            _npc->lastTimeTryingToFollow = now;
-            int jitter = NPC_FOLLOW_INTERVAL_RANDOM_RANGE > 0 ? _npc->engine->getRand(NPC_FOLLOW_INTERVAL_RANDOM_RANGE - 1) : 0;
-            _npc->nextFollowCheckTime = now + NPC_FOLLOW_INTERVAL + jitter;
-        }
-    }
+			auto leader = _npc->resolveFollowTarget();
+			if (leader && _npc->isFollowAttack(leader) && _npc->kind != nkPartner)
+			{
+				const auto chase = resolveChaseTarget(leader);
+				if (!chase)
+				{
+					_npc->clearCombatTargetMemory();
+					_npc->beginStand();
+				}
+				else if (!chase->visible || !(_npc->evaluateAndPlan(leader) && _npc->executeActionPlan(leader)))
+				{
+					_npc->beginFollowAttack(chase->position);
+				}
+			}
+			else if (leader)
+			{
+				const auto movement = chooseFollowMovement(leader->position);
+				if (movement == acRun) _npc->beginFollowRun(leader->position);
+				else if (movement == acWalk) _npc->beginFollowWalk(leader->position);
+			}
+			_npc->lastTimeTryingToFollow = now;
+			scheduleFollowCheck();
+			if (leader) return;
+		}
+	}
 
     if (player == nullptr && _npc->tryMoveToDestinationMapPosition())
     {

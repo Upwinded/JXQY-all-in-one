@@ -56,7 +56,7 @@ bool GoodsShopEditorWindow::authoringTarget(const QString& path, QString& error)
         !EditorAssetPath::isLexicallyInside(QDir(assetsBasePath).filePath(directory), path) ||
         !EditorAssetPath::isInside(assetsBasePath, path))
     {
-        error = tr("请先选择项目资源。文件必须位于当前项目的物品或商店目录。");
+        error = tr("请先选择游戏，再打开该游戏物品或商店目录中的文件。");
         return false;
     }
     const auto resolution = ResourcePackScanner::resolveContentRoots(assetsBasePath);
@@ -215,7 +215,7 @@ bool GoodsShopEditorWindow::deleteContentFile(QString* errorMessage)
     auto fail = [&](const QString& message) { if (errorMessage) *errorMessage = message; return false; };
     QString error;
     if (!authoringTarget(filePath, error) || loadedSourcePath != filePath)
-        return fail(error.isEmpty() ? tr("只能删除当前项目中的文件。") : error);
+        return fail(error.isEmpty() ? tr("只能删除当前游戏中的文件。") : error);
     if (readBytes(filePath) != loadedBytes) return fail(tr("文件已被外部修改，请重新打开后再删除。"));
     const bool restoresBase = !ContentAuthoring::fallback(assetsBasePath,
         ContentAuthoring::directory(contentKind()) + '/' + ContentAuthoring::referenceName(contentKind(), assetsBasePath, filePath)).isEmpty();
@@ -292,6 +292,7 @@ void GoodsShopEditorWindow::setupAuthoringMenu()
     referencesAction = menu->addAction(tr("查看引用…"));
     menu->addSeparator();
     renameAction = menu->addAction(tr("重命名文件…"));
+    renameAction->setObjectName("contentRenameAction");
     deleteAction = menu->addAction(tr("删除文件…"));
     deleteAction->setObjectName("contentDeleteAction");
     auto* more = new QToolButton(this);

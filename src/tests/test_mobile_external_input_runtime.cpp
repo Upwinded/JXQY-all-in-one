@@ -9,6 +9,7 @@
 #include "../Game/Data/NPC.h"
 #include "../Game/Data/NPCManager.h"
 #include "../Game/GameManager/GameManager.h"
+#include "../Game/Menu/Menu.h"
 #include "../Game/Menu/EquipMenu.h"
 #include "../Game/Menu/GoodsMenu.h"
 #include "../Game/Menu/JoystickPanel.h"
@@ -1431,6 +1432,82 @@ struct TouchArtworkSurface
 	}
 };
 
+bool checkTouchControlsLayerOrder(GameManager& gameManager, SDL_Renderer* renderer)
+{
+	class LayerProbe final : public Element
+	{
+	public:
+		explicit LayerProbe(SDL_Color color) : color(color)
+		{
+			rect = { 320, 350, 20, 20 };
+			setPriority(epMax);
+		}
+		const SDL_Color color;
+	protected:
+		void onDraw() override
+		{
+			Engine::getInstance()->fillRect(rect.x, rect.y, rect.w, rect.h, color.r, color.g, color.b, color.a);
+		}
+	};
+
+	auto& controller = *gameManager.controller;
+	auto& bottomMenu = *gameManager.menu->bottomMenu;
+	auto& goodsMenu = *gameManager.menu->goodsMenu;
+	if (!check(renderer && controller.skillPanel, "layer check has a software renderer and live skills panel"))
+	{
+		return false;
+	}
+	const auto bottom = std::make_shared<LayerProbe>(SDL_Color{ 240, 16, 32, 255 });
+	const auto touch = std::make_shared<LayerProbe>(SDL_Color{ 32, 240, 16, 255 });
+	const auto popup = std::make_shared<LayerProbe>(SDL_Color{ 16, 32, 240, 255 });
+	bottomMenu.addChild(bottom);
+	controller.skillPanel->addChild(touch);
+	goodsMenu.addChild(popup);
+	const bool controlsWereVisible = controller.areTouchControlsVisible();
+	const bool controllerWasVisible = controller.visible;
+	const bool goodsWereVisible = goodsMenu.visible;
+	const bool bottomWasVisible = bottomMenu.visible;
+	bottomMenu.visible = true;
+	EventTouchID contact = 8300;
+	const SDL_Rect pixel{ bottom->rect.x + 10, bottom->rect.y + 10, 1, 1 };
+	auto* previousRenderer = MobileExternalInputRuntimeTestAccess::exchangeRenderer(renderer);
+	const auto checkLayer = [&](const LayerProbe& expected, const char* description)
+	{
+		Engine::getInstance()->renderClear();
+		gameManager.drawAll();
+		const auto image = make_shared_surface(SDL_RenderReadPixels(renderer, &pixel));
+		Uint8 red = 0, green = 0, blue = 0;
+		const bool frontColor = image && SDL_ReadSurfacePixel(image.get(), 0, 0, &red, &green, &blue, nullptr)
+			&& red == expected.color.r && green == expected.color.g && blue == expected.color.b;
+		const bool frontTarget = gameManager.findPointerHitTargetInTree(pixel.x, pixel.y) == &expected;
+		dispatchPointerEdge(gameManager, true, true, ++contact, pixel.x, pixel.y);
+		const bool receivedTouch = expected.touchingDownID == contact;
+		dispatchPointerEdge(gameManager, true, false, contact, pixel.x, pixel.y);
+		return check(frontColor && frontTarget && receivedTouch, description);
+	};
+
+	goodsMenu.visible = false;
+	controller.setTouchControlsVisible(false);
+	bool ok = checkLayer(*bottom, "persistent bottom bar receives the pixel and touch when virtual controls are hidden");
+	controller.setTouchControlsVisible(true);
+	ok = checkLayer(*touch, "virtual controls draw and receive touches above the persistent bottom bar") && ok;
+	goodsMenu.visible = true;
+	ok = checkLayer(*popup, "the bag popup draws and receives touches above the virtual controls") && ok;
+	goodsMenu.visible = false;
+	controller.visible = false;
+	ok = checkLayer(*bottom, "hiding the game controller also hides the virtual control layer") && ok;
+
+	MobileExternalInputRuntimeTestAccess::exchangeRenderer(previousRenderer);
+	controller.visible = controllerWasVisible;
+	goodsMenu.visible = goodsWereVisible;
+	bottomMenu.visible = bottomWasVisible;
+	controller.setTouchControlsVisible(controlsWereVisible);
+	goodsMenu.removeChild(popup);
+	controller.skillPanel->removeChild(touch);
+	bottomMenu.removeChild(bottom);
+	return ok;
+}
+
 bool checkProductionTouchLayoutPreview(GameController& controller, SDL_Renderer* renderer)
 {
 	const auto& attack = controller.skillPanel->attackBtn;
@@ -1571,6 +1648,15 @@ bool testProductionMobileControlCreationAndDispatch()
 		"production mobile menu components did not retain usable INI layout"
 		" rectangles")
 		&& ok;
+	const auto authoredLayout = gameManager.controller->getTouchLayoutInputs();
+	const auto sameRect = [](const Rect& first, const Rect& second)
+	{
+		return first.x == second.x && first.y == second.y && first.w == second.w && first.h == second.h;
+	};
+	ok = check(sameRect(joystick->rect, authoredLayout.controls[TouchLayout::index(TouchLayout::Control::Joystick)])
+		&& std::equal(skillsPanel->fastBtn, skillsPanel->fastBtn + FASTBTN_COUNT, authoredLayout.fastInteractions.begin(),
+			[&](const auto& button, const Rect& bounds) { return button && sameRect(button->rect, bounds); }),
+		"a new game uses the original Sword II joystick and fast-interaction coordinates") && ok;
 
 	auto originalTarget = std::make_shared<Object>();
 	originalTarget->position = { 5, 4 };
@@ -1858,9 +1944,23 @@ bool testProductionMobileControlCreationAndDispatch()
 			button->rect.x + button->rect.w / 2, button->rect.y + button->rect.h / 2);
 		ok = check(slot.number == 1, "medicine buttons consume quick slots one through three in order") && ok;
 	}
+	const auto edgeInputs = controller->getTouchLayoutInputs();
+	Rect joystickAtEdge = layoutJoystick->rect;
+	joystickAtEdge.x = -joystickAtEdge.w;
+	joystickAtEdge = TouchLayout::clampCustomBounds(joystickAtEdge, TouchLayout::Control::Joystick, edgeInputs);
+	Config::touchLayout.overrides[TouchLayout::index(TouchLayout::Control::Joystick)] =
+		TouchLayout::toPlacement(joystickAtEdge, edgeInputs.logicalWindow);
+	controller->applyTouchLayout();
+	const int edgeY = joystickAtEdge.y + joystickAtEdge.h / 2;
+	dispatchPointerEdge(gameManager, true, true, joystickPointerID, 2, edgeY);
+	ok = check(joystickAtEdge.x == -9 && layoutJoystick->rect.x == joystickAtEdge.x &&
+		layoutJoystick->touchingDownID == joystickPointerID,
+		"the saved edge placement keeps the visible part of the joystick interactive") && ok;
+	dispatchPointerEdge(gameManager, true, false, joystickPointerID, 2, edgeY);
 	Config::touchLayout = previousTouchLayout;
 	controller->applyTouchLayout();
 	ok = checkProductionTouchLayoutPreview(*controller, previewSurface.renderer) && ok;
+	ok = checkTouchControlsLayerOrder(gameManager, previewSurface.renderer) && ok;
 	return checkStrictlyHeadless(
 		"after production mobile-control creation and event distribution")
 		&& ok;

@@ -187,6 +187,8 @@ public:
     void setWindowState(const QByteArray& state);
 
     ProjectDocumentSessionState documentSession() const;
+    static QJsonObject documentSessionToJson(const ProjectDocumentSessionState& session);
+    static ProjectDocumentSessionState documentSessionFromJson(const QJsonObject& json);
     void setDocumentSession(const ProjectDocumentSessionState& session);
     bool documentSessionNeedsRepair() const;
 

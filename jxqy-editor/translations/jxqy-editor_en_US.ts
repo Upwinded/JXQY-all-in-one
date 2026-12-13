@@ -240,6 +240,26 @@ Manifest file: %3</translation>
 
 %1</translation>
     </message>
+    <message>
+        <source>导出当前游戏资源</source>
+        <translation>Export current game resources</translation>
+    </message>
+    <message>
+        <source>当前游戏：</source>
+        <translation>Current game:</translation>
+    </message>
+    <message>
+        <source>资源根目录：%1
+游戏目录：%2
+清单文件：%3</source>
+        <translation>Resource root: %1
+Game folder: %2
+Manifest: %3</translation>
+    </message>
+    <message>
+        <source>只导出已保存的文件，自动复制资源根目录下已有的 common 文件夹。导出时不检查资源缺失或脚本错误。</source>
+        <translation>Only saved files are exported. The common folder is copied if present in the resource root. Export does not check for missing resources or script errors.</translation>
+    </message>
 </context>
 <context>
     <name>AssetBrowser</name>
@@ -491,6 +511,122 @@ Details: %6</translation>
         <source>查找资源…</source>
         <translation>Find Resources…</translation>
     </message>
+    <message>
+        <source>对白头像</source>
+        <translation>Dialogue Portraits</translation>
+    </message>
+    <message>
+        <source>INI 文件</source>
+        <translation>INI files</translation>
+    </message>
+    <message>
+        <source>人物与物体</source>
+        <translation>NPCs and objects</translation>
+    </message>
+    <message>
+        <source>仅当前游戏</source>
+        <translation>Local only</translation>
+    </message>
+    <message>
+        <source>仅预览</source>
+        <translation>Preview only</translation>
+    </message>
+    <message>
+        <source>修改将保存到：%1</source>
+        <translation>Save to: %1</translation>
+    </message>
+    <message>
+        <source>全部类型</source>
+        <translation>All types</translation>
+    </message>
+    <message>
+        <source>其他文件</source>
+        <translation>Other files</translation>
+    </message>
+    <message>
+        <source>刷新资源列表</source>
+        <translation>Refresh resources</translation>
+    </message>
+    <message>
+        <source>剧情脚本</source>
+        <translation>Story scripts</translation>
+    </message>
+    <message>
+        <source>包含依赖资源</source>
+        <translation>Include dependencies</translation>
+    </message>
+    <message>
+        <source>图片保存到：%1（IMG）</source>
+        <translation>Save image to: %1 (IMG)</translation>
+    </message>
+    <message>
+        <source>地图</source>
+        <translation>Maps</translation>
+    </message>
+    <message>
+        <source>按分类</source>
+        <translation>Categories</translation>
+    </message>
+    <message>
+        <source>按目录</source>
+        <translation>Folders</translation>
+    </message>
+    <message>
+        <source>搜索文件名或路径…</source>
+        <translation>Search filenames or paths…</translation>
+    </message>
+    <message>
+        <source>本地</source>
+        <translation>Local</translation>
+    </message>
+    <message>
+        <source>来源：%1</source>
+        <translation>Source: %1</translation>
+    </message>
+    <message>
+        <source>正在查找资源…</source>
+        <translation>Finding resources…</translation>
+    </message>
+    <message>
+        <source>武功</source>
+        <translation>Martial arts</translation>
+    </message>
+    <message>
+        <source>没有匹配的文件</source>
+        <translation>No matching files</translation>
+    </message>
+    <message>
+        <source>浏览对白头像…</source>
+        <translation>Browse dialogue portraits…</translation>
+    </message>
+    <message>
+        <source>浏览当前游戏的实际文件夹</source>
+        <translation>Browse the current game's folders</translation>
+    </message>
+    <message>
+        <source>游戏界面</source>
+        <translation>Game interface</translation>
+    </message>
+    <message>
+        <source>物品与商店</source>
+        <translation>Items and shops</translation>
+    </message>
+    <message>
+        <source>界面依赖优先，本地副本可能不生效</source>
+        <translation>UI dependencies take priority. Local copies may be ignored.</translation>
+    </message>
+    <message>
+        <source>脚本与文本</source>
+        <translation>Scripts and text</translation>
+    </message>
+    <message>
+        <source>视频</source>
+        <translation>Video</translation>
+    </message>
+    <message>
+        <source>仅看本地覆盖</source>
+        <translation>Overrides</translation>
+    </message>
 </context>
 <context>
     <name>AssetDragDrop</name>
@@ -534,13 +670,15 @@ Details: %6</translation>
     <name>AssetReferenceDialog</name>
     <message>
         <location filename="../ui/AssetReferenceDialog.cpp" line="+182"/>
-        <source>资源引用搜索</source>
-        <translation>Resource Reference Search</translation>
+        <source>错误资源引用检查</source>
+        <translation>Check for Broken Resource References</translation>
     </message>
     <message>
         <location line="+1"/>
-        <source>已扫描 %1/%2 个文件（INI %3，Lua %4），静态引用 %5，缺失 %6，Lua 字面量候选 %7，动态拼接 %8，问题 %9；耗时 %10 ms。缺失只表示本工具固定字段在当前内容根顺序中没有命中，不代表项目完整性或可启动性。</source>
-        <translation>Scanned %1/%2 files (INI %3, Lua %4): %5 static references, %6 missing, %7 Lua literal candidates, %8 dynamic concatenations, and %9 issues in %10 ms. Missing means only that a field in this tool&apos;s fixed schema did not resolve through the current content-root order; it does not indicate project completeness or launch readiness.</translation>
+        <source>已检查 %1 个文件。缺失引用 %2，路径无效 %3，其他问题 %4。
+检查范围为当前游戏中可识别的资源字段。Lua 字符串作为候选显示。</source>
+        <translation>Checked %1 files. Missing references %2, invalid paths %3, other issues %4.
+The check covers recognized resource fields in the current game. Lua strings appear as candidates.</translation>
     </message>
     <message>
         <location line="+15"/>
@@ -549,8 +687,8 @@ Details: %6</translation>
     </message>
     <message>
         <location line="+1"/>
-        <source>只显示缺失的静态引用</source>
-        <translation>Show only missing static references</translation>
+        <source>只显示问题</source>
+        <translation>Show issues only</translation>
     </message>
     <message>
         <location line="+2"/>
@@ -609,8 +747,8 @@ Details: %6</translation>
     </message>
     <message>
         <location line="+2"/>
-        <source>非法引用</source>
-        <translation>Invalid Reference</translation>
+        <source>路径无效</source>
+        <translation>Invalid path</translation>
     </message>
 </context>
 <context>
@@ -651,6 +789,10 @@ Details: %6</translation>
         <location line="+9"/>
         <source>文本不是有效的 UTF-8</source>
         <translation>Text is not valid UTF-8</translation>
+    </message>
+    <message>
+        <source>当前游戏目录不可用</source>
+        <translation>Current game folder unavailable</translation>
     </message>
 </context>
 <context>
@@ -1344,6 +1486,88 @@ The output must be an empty directory or a previous conversion output; the resou
     <message>
         <source>[Lua] %1 - 已复制</source>
         <translation type="vanished">[Lua] %1 - Copied</translation>
+    </message>
+    <message>
+        <source>导入并转换资源</source>
+        <translation>Import and convert resources</translation>
+    </message>
+    <message>
+        <source>转换目录</source>
+        <translation>Conversion folders</translation>
+    </message>
+    <message>
+        <source>我确认原始资源只读，完整转换结果将替换上述输出目录中的内容</source>
+        <translation>I understand that the source is read-only and the converted files will replace the contents of the output folder above</translation>
+    </message>
+    <message>
+        <source>配置文件：%1
+原始资源目录（只读）：%2
+资源根目录：%3
+当前游戏：%4
+输出目录：%5
+请选择空目录或上次转换的输出目录，不能使用包含多个游戏的资源根目录。</source>
+        <translation>Configuration: %1
+Original resources (read-only): %2
+Resource root: %3
+Current game: %4
+Output folder: %5
+Choose an empty folder or the output folder from the last conversion. Do not use the resource root for multiple games.</translation>
+    </message>
+    <message>
+        <source>导入设置已失效</source>
+        <translation>Import settings are out of date</translation>
+    </message>
+    <message>
+        <source>源目录或输出目录已变化，请关闭并重新打开资源格式转换窗口。</source>
+        <translation>The source or output folder changed. Close and reopen the resource converter.</translation>
+    </message>
+    <message>
+        <source>确认导入并转换资源</source>
+        <translation>Confirm resource import and conversion</translation>
+    </message>
+    <message>
+        <source>即将只读扫描：
+%1
+
+并用完整转换结果替换以下目录中的内容：
+%2
+
+现有输出仅在它为空或属于既有转换结果时才会被替换。是否继续？</source>
+        <translation>Scan the following folder without changing it:
+%1
+
+Replace the contents of this folder with the complete conversion output:
+%2
+
+The output folder must be empty or contain a previous conversion. Continue?</translation>
+    </message>
+    <message>
+        <source>无法开始导入</source>
+        <translation>Cannot start import</translation>
+    </message>
+    <message>
+        <source>当前无法开始导入资源。</source>
+        <translation>Resource import is currently unavailable.</translation>
+    </message>
+    <message>
+        <source>资源目录当前不可写，且无法恢复导入状态：%1</source>
+        <translation>The resource folder is not writable and the import state could not be restored: %1</translation>
+    </message>
+    <message>
+        <source>请从“游戏”菜单重新选择输出目录。</source>
+        <translation>Select the output folder again from the Game menu.</translation>
+    </message>
+    <message>
+        <source>[导入] 输出已保存，但更新资源目录失败：%1</source>
+        <translation>[Import] Output saved, but the resource folder could not be updated: %1</translation>
+    </message>
+    <message>
+        <source>
+
+转换结果已保存，但未切换到新目录：%1</source>
+        <translation>
+
+Conversion output saved, but the new folder could not be activated: %1</translation>
     </message>
 </context>
 <context>
@@ -3188,6 +3412,26 @@ The output must be an empty directory or a previous conversion output; the resou
         <source>试玩</source>
         <translation>Playtest</translation>
     </message>
+    <message>
+        <source>会话信息</source>
+        <translation>Session Info</translation>
+    </message>
+    <message>
+        <source>暂无试玩输出</source>
+        <translation>No playtest output yet</translation>
+    </message>
+    <message>
+        <source>未设置场景</source>
+        <translation>No scene configured</translation>
+    </message>
+    <message>
+        <source>请先选择游戏或 MOD</source>
+        <translation>Select a game or MOD first</translation>
+    </message>
+    <message>
+        <source>选择…</source>
+        <translation>Browse…</translation>
+    </message>
 </context>
 <context>
     <name>DialogueEditorWindow</name>
@@ -3613,6 +3857,18 @@ Shared scripts or dynamic calls may use this section. Review references first.</
     <message>
         <source>部分文件无法读取，未更新引用。</source>
         <translation>Some files cannot be read. References have not been updated.</translation>
+    </message>
+    <message>
+        <source>无法写入当前游戏的对话目录。</source>
+        <translation>Cannot write to the current game's dialogue folder.</translation>
+    </message>
+    <message>
+        <source>切换游戏或资源目录</source>
+        <translation>Switch game or resource folder</translation>
+    </message>
+    <message>
+        <source>当前对话已修改。切换游戏或资源目录前是否保存？</source>
+        <translation>Save the changes to this dialogue before switching games or resource folders?</translation>
     </message>
 </context>
 <context>
@@ -4729,6 +4985,10 @@ Current value: %1</translation>
         <source>当前设置无需更改。</source>
         <translation>The current settings need no changes.</translation>
     </message>
+    <message>
+        <source>选择要用 UPEdit-JXQY 打开的文件类型。仅对当前 Windows 用户生效。关闭窗口不会自动应用更改。</source>
+        <translation>Choose the file types to open with UPEdit-JXQY for this Windows user. Closing the window does not apply changes.</translation>
+    </message>
 </context>
 <context>
     <name>FilePickerHelper</name>
@@ -5010,12 +5270,36 @@ File path: %2</translation>
         <translation>Find Resources</translation>
     </message>
     <message>
+        <source>对白头像</source>
+        <translation>Dialogue Portraits</translation>
+    </message>
+    <message>
+        <source>编号 %1</source>
+        <translation>ID %1</translation>
+    </message>
+    <message>
+        <source>无编号</source>
+        <translation>No Script ID</translation>
+    </message>
+    <message>
         <source>没有匹配的资源，请换一个文件名或路径。</source>
         <translation>No matching resources. Try another filename or path.</translation>
     </message>
     <message>
         <source>输入文件名或路径。项目和基础内容一起查找，同名文件只显示当前生效版本。</source>
         <translation>Enter a filename or path. Search the project and base content together; each path shows only its effective version.</translation>
+    </message>
+    <message>
+        <source>图下的编号可以直接用在对白脚本里。</source>
+        <translation>Use the numbers below the portraits in dialogue scripts.</translation>
+    </message>
+    <message>
+        <source>按文件名或路径查找。</source>
+        <translation>Find by filename or path.</translation>
+    </message>
+    <message>
+        <source>找不到资源目录。请在“游戏 → 选择资源目录”中选择资源根目录或游戏文件夹。</source>
+        <translation>Resource folder not found. Use Game → Select resource folder to choose a resource root or a game folder.</translation>
     </message>
 </context>
 <context>
@@ -6027,6 +6311,30 @@ Review dynamic calls manually in Find References first.</translation>
     <message>
         <source>部分文件无法读取，未更新引用。</source>
         <translation>Some files cannot be read. References have not been updated.</translation>
+    </message>
+    <message>
+        <source>双击左侧列表打开物品或商店，也可以新建。</source>
+        <translation>Double-click an item or shop in the list or create a new one.</translation>
+    </message>
+    <message>
+        <source>请先选择游戏，再打开该游戏物品或商店目录中的文件。</source>
+        <translation>Select a game first, then open a file from its item or shop folder.</translation>
+    </message>
+    <message>
+        <source>只能删除当前游戏中的文件。</source>
+        <translation>Only files in the current game can be deleted.</translation>
+    </message>
+    <message>
+        <source>新物品必须保存到当前游戏的物品目录。</source>
+        <translation>Save new items in the current game's item folder.</translation>
+    </message>
+    <message>
+        <source>切换游戏或资源目录</source>
+        <translation>Switch game or resource folder</translation>
+    </message>
+    <message>
+        <source>当前物品或商店已修改。切换游戏或资源目录前是否保存？</source>
+        <translation>Save changes to this item or shop before switching games or resource folders?</translation>
     </message>
 </context>
 <context>
@@ -7598,6 +7906,14 @@ Warning: %1</translation>
         <source>选择图片创建动画（按选择顺序）</source>
         <translation>Choose Images for Animation (Selection Order)</translation>
     </message>
+    <message>
+        <source>当前游戏优先使用依赖包的界面，无法直接覆盖这张图片。请检查界面设置或使用另存为。</source>
+        <translation>The game prefers UI resources from its dependency. Check interface settings or use Save As to save a copy.</translation>
+    </message>
+    <message>
+        <source>这张图片属于其他游戏，请切换游戏或使用另存为。</source>
+        <translation>This image belongs to another game. Switch games or use Save As.</translation>
+    </message>
 </context>
 <context>
     <name>ImageFramePreviewWidget</name>
@@ -8911,6 +9227,32 @@ Change the reference before deleting.</translation>
         <source>请检查关联路径和参数：文件使用相对路径，数值使用非负整数，概率为0至100。当前输入已保留。</source>
         <translation>Check linked paths and parameters: use relative file paths and non-negative integers; chance must be 0 to 100. Your input is preserved.</translation>
     </message>
+    <message>
+        <source>双击左侧列表打开武功，也可以新建。</source>
+        <translation>Double-click a skill in the list or create a new one.</translation>
+    </message>
+    <message>
+        <source>请先选择游戏，再打开该游戏武功目录中的文件。</source>
+        <translation>Select a game first, then open a file from its skill folder.</translation>
+    </message>
+    <message>
+        <source>只能删除当前游戏中的武功文件。</source>
+        <translation>Only skill files in the current game can be deleted.</translation>
+    </message>
+    <message>
+        <source>
+删除本地副本后，依赖游戏中的同名武功将重新生效。</source>
+        <translation>
+Deleting the local copy will restore the inherited skill with the same name.</translation>
+    </message>
+    <message>
+        <source>切换游戏或资源目录</source>
+        <translation>Switch game or resource folder</translation>
+    </message>
+    <message>
+        <source>当前武功已修改。切换游戏或资源目录前是否保存？</source>
+        <translation>Save changes to this skill before switching games or resource folders?</translation>
+    </message>
 </context>
 <context>
     <name>MagicRangePreview</name>
@@ -9459,13 +9801,13 @@ Change the reference before deleting.</translation>
     </message>
     <message>
         <location line="+8"/>
-        <source>资源引用搜索...</source>
-        <translation>Resource Reference Search...</translation>
+        <source>错误资源引用检查…</source>
+        <translation>Check for Broken Resource References…</translation>
     </message>
     <message>
         <location line="+3"/>
-        <source>扫描当前活动内容根中的已知资源引用</source>
-        <translation>Scan known resource references in the active content root</translation>
+        <source>找出当前游戏中缺失或无效的资源引用</source>
+        <translation>Find missing or invalid references in the current game</translation>
     </message>
     <message>
         <location line="+8"/>
@@ -9515,11 +9857,6 @@ Change the reference before deleting.</translation>
         <location line="+9"/>
         <source>工具(&amp;T)</source>
         <translation>&amp;Tools</translation>
-    </message>
-    <message>
-        <location line="+4"/>
-        <source>查找</source>
-        <translation>Find</translation>
     </message>
     <message>
         <location line="+89"/>
@@ -10212,25 +10549,25 @@ The script buffer changed after this run started. Rerun before opening %1 to avo
         <location line="+224"/>
         <location line="+19"/>
         <location line="+56"/>
-        <source>资源引用搜索</source>
-        <translation>Resource Reference Search</translation>
+        <source>错误资源引用检查</source>
+        <translation>Check for Broken Resource References</translation>
     </message>
     <message>
         <location line="-74"/>
-        <source>请先打开项目或配置可用的资源目录。</source>
-        <translation>Open a project or configure an available assets directory first.</translation>
+        <source>请先打开要检查的游戏或 MOD。</source>
+        <translation>Open the game or MOD you want to check first.</translation>
     </message>
     <message>
         <location line="+11"/>
-        <source>资源目录中存在未能安全恢复的保存事务，无法枚举资源引用：
+        <source>资源目录的保存事务恢复失败，无法检查资源引用。
 %1</source>
-        <translation>The resource directory contains a save transaction that could not be recovered safely, so resource references cannot be enumerated:
+        <translation>Resource reference checking stopped because a save transaction could not be recovered.
 %1</translation>
     </message>
     <message>
         <location line="+5"/>
-        <source>正在枚举资源引用...</source>
-        <translation>Enumerating resource references...</translation>
+        <source>正在检查资源引用…</source>
+        <translation>Checking resource references…</translation>
     </message>
     <message>
         <location line="+0"/>
@@ -10239,15 +10576,15 @@ The script buffer changed after this run started. Rerun before opening %1 to avo
     </message>
     <message>
         <location line="+18"/>
-        <source>正在扫描 %1
+        <source>正在检查 %1
 %2 / %3</source>
-        <translation>Scanning %1
+        <translation>Checking %1
 %2 / %3</translation>
     </message>
     <message>
         <location line="+17"/>
-        <source>资源引用搜索已取消；项目和文件均未修改。</source>
-        <translation>Resource reference search canceled; the project and files were not modified.</translation>
+        <source>资源引用检查已取消</source>
+        <translation>Resource reference check canceled</translation>
     </message>
     <message>
         <location line="+7"/>
@@ -10268,8 +10605,8 @@ The script buffer changed after this run started. Rerun before opening %1 to avo
     </message>
     <message>
         <location line="+23"/>
-        <source>资源引用搜索完成：静态引用 %1，缺失 %2，问题 %3。</source>
-        <translation>Resource reference search complete: %1 static references, %2 missing, and %3 issues.</translation>
+        <source>资源引用检查完成</source>
+        <translation>Resource reference check complete</translation>
     </message>
     <message>
         <location line="+11"/>
@@ -10579,8 +10916,8 @@ The script buffer changed after this run started. Rerun before opening %1 to avo
     </message>
     <message>
         <location line="+38"/>
-        <source>设置游戏资源文件夹路径，编辑器将从此目录加载图片和INI等资源</source>
-        <translation>Set the game assets directory used to load images, INI files, and other resources</translation>
+        <source>选择包含游戏或 MOD 文件夹的目录（例如 assets）</source>
+        <translation>Choose the folder containing game or mod folders (e.g. assets)</translation>
     </message>
     <message>
         <location line="+19"/>
@@ -11253,7 +11590,7 @@ Resource Pack: %2</translation>
         <location line="-4366"/>
         <location line="+2981"/>
         <source>编辑当前对话</source>
-        <translation>Edit Current Dialogue</translation>
+        <translation>Dialogue</translation>
     </message>
     <message>
         <location line="+1427"/>
@@ -11586,7 +11923,7 @@ Resource Pack: %2</translation>
     </message>
     <message>
         <source>脚本分析与运行记录</source>
-        <translation>Script Analysis and Run Trace</translation>
+        <translation>Flow and Trace</translation>
     </message>
     <message>
         <source>查看剧情流程及本次试玩记录；不提供暂停、断点或运行中改写变量</source>
@@ -11627,6 +11964,896 @@ Resource Pack: %2</translation>
     <message>
         <source>正在准备当前列表，包括未保存的修改…</source>
         <translation>Preparing the current list, including unsaved changes…</translation>
+    </message>
+    <message>
+        <source>资源</source>
+        <translation>Resources</translation>
+    </message>
+    <message>
+        <source>打开资源目录…</source>
+        <translation>Open Resources Folder…</translation>
+    </message>
+    <message>
+        <source>先选存放游戏或 MOD 文件夹的目录（例如 assets）。有多个游戏或 MOD 时，再从列表选择。</source>
+        <translation>First choose the folder containing your game or mod folders (e.g. assets). If it contains more than one, choose one from the list.</translation>
+    </message>
+    <message>
+        <source>当前游戏或 MOD：%1</source>
+        <translation>Current game or mod: %1</translation>
+    </message>
+    <message>
+        <source>选择游戏或 MOD</source>
+        <translation>Choose a Game or Mod</translation>
+    </message>
+    <message>
+        <source>选择你要编辑的游戏或 MOD</source>
+        <translation>Choose the game or mod to edit</translation>
+    </message>
+    <message>
+        <source>已打开 %1</source>
+        <translation>Opened %1</translation>
+    </message>
+    <message>
+        <source>找不到资源目录，或无法打开。
+%1</source>
+        <translation>Could not find or open the resources folder.
+%1</translation>
+    </message>
+    <message>
+        <source>选择游戏或 MOD…</source>
+        <translation>Choose Game or Mod…</translation>
+    </message>
+    <message>
+        <source>在当前资源目录中选择或切换游戏</source>
+        <translation>Choose a game in the current resources folder</translation>
+    </message>
+    <message>
+        <source>删除当前游戏或 MOD…</source>
+        <translation>Delete Current Game or Mod…</translation>
+    </message>
+    <message>
+        <source>确认后将当前游戏或 MOD 目录移入系统回收站</source>
+        <translation>Move the current game or mod folder to the trash after confirmation</translation>
+    </message>
+    <message>
+        <source>资源目录 %1
+请选择要编辑的游戏或 MOD。</source>
+        <translation>Resources folder %1
+Choose a game or mod to edit.</translation>
+    </message>
+    <message>
+        <source>资源目录 %1</source>
+        <translation>Resources folder %1</translation>
+    </message>
+    <message>
+        <source>删除游戏或 MOD</source>
+        <translation>Delete Game or Mod</translation>
+    </message>
+    <message>
+        <source>将“%1”移入系统回收站？
+
+%2</source>
+        <translation>Move “%1” to the trash?
+
+%2</translation>
+    </message>
+    <message>
+        <source>移入回收站</source>
+        <translation>Move to Trash</translation>
+    </message>
+    <message>
+        <source>只能删除资源目录下的实际游戏子目录。</source>
+        <translation>Choose a game folder inside the selected resources folder to delete it.</translation>
+    </message>
+    <message>
+        <source>试玩或资源转换仍在进行，请稍后再删除。</source>
+        <translation>Wait for playtesting or resource conversion to finish before deleting.</translation>
+    </message>
+    <message>
+        <source>当前游戏已切换，请重新选择后再删除。</source>
+        <translation>The active game changed. Select it again before deleting.</translation>
+    </message>
+    <message>
+        <source>资源转换尚未结束，请稍后再删除。</source>
+        <translation>Wait for resource conversion to finish before deleting.</translation>
+    </message>
+    <message>
+        <source>无法读取当前资源目录。
+%1</source>
+        <translation>Could not read the current resources folder.
+%1</translation>
+    </message>
+    <message>
+        <source>该目录包含资源集合的公共资源，无法删除。</source>
+        <translation>This folder contains shared resources and cannot be deleted.</translation>
+    </message>
+    <message>
+        <source>选中的游戏资源已改变，请重新选择后再试。</source>
+        <translation>The selected game resources have changed. Select the game again and retry.</translation>
+    </message>
+    <message>
+        <source>以下游戏或 MOD 仍引用该资源，无法删除。
+%1</source>
+        <translation>These games or mods still reference these resources.
+%1</translation>
+    </message>
+    <message>
+        <source>无法将目录移入系统回收站。
+%1</source>
+        <translation>Could not move the folder to the trash.
+%1</translation>
+    </message>
+    <message>
+        <source>无法删除游戏或 MOD</source>
+        <translation>Could Not Delete Game or Mod</translation>
+    </message>
+    <message>
+        <source>已移入系统回收站 %1</source>
+        <translation>Moved to the trash %1</translation>
+    </message>
+    <message>
+        <source>打开外部文件</source>
+        <translation>Open External File</translation>
+    </message>
+    <message>
+        <source>此文件不属于当前游戏。仍要打开吗？
+%1</source>
+        <translation>This file is outside the current game. Open it anyway?
+%1</translation>
+    </message>
+    <message>
+        <source>发布资源</source>
+        <translation>Publish Resources</translation>
+    </message>
+    <message>
+        <source>请先切换到要发布的游戏或 MOD。</source>
+        <translation>Switch to the game or MOD you want to publish first.</translation>
+    </message>
+    <message>
+        <source>发布前确认</source>
+        <translation>Confirm Export</translation>
+    </message>
+    <message>
+        <source>以下内容尚未保存，直接发布只会包含磁盘上的版本。
+
+%1</source>
+        <translation>These changes are unsaved. Only files saved to disk will be exported.
+
+%1</translation>
+    </message>
+    <message>
+        <source>使用已保存版本</source>
+        <translation>Use Saved Versions</translation>
+    </message>
+    <message>
+        <source>MOD</source>
+        <translation>MOD</translation>
+    </message>
+    <message>
+        <source>NPC 与物体</source>
+        <translation>NPCs and objects</translation>
+    </message>
+    <message>
+        <source>、</source>
+        <translation>, </translation>
+    </message>
+    <message>
+        <source>使用说明</source>
+        <translation>Getting started</translation>
+    </message>
+    <message>
+        <source>例如 MY_MOD，仅使用英文字母、数字和下划线</source>
+        <translation>Example: MY_MOD. Use letters A-Z, numbers and underscores.</translation>
+    </message>
+    <message>
+        <source>保存</source>
+        <translation>Save</translation>
+    </message>
+    <message>
+        <source>保存全部</source>
+        <translation>Save all</translation>
+    </message>
+    <message>
+        <source>保存当前编辑页</source>
+        <translation>Save the current tab</translation>
+    </message>
+    <message>
+        <source>公共资源</source>
+        <translation>Shared resources</translation>
+    </message>
+    <message>
+        <source>内容依赖</source>
+        <translation>Dependencies</translation>
+    </message>
+    <message>
+        <source>创建位置</source>
+        <translation>Location</translation>
+    </message>
+    <message>
+        <source>创建并编辑</source>
+        <translation>Create and edit</translation>
+    </message>
+    <message>
+        <source>创建游戏配置。选择基础游戏可复用它的资源，独立游戏需要自行添加地图、脚本和素材。</source>
+        <translation>This creates the game configuration. Select a base game to reuse its resources, or add your own maps, scripts and art to a standalone game.</translation>
+    </message>
+    <message>
+        <source>删除…</source>
+        <translation>Delete…</translation>
+    </message>
+    <message>
+        <source>发布设置</source>
+        <translation>Publishing settings</translation>
+    </message>
+    <message>
+        <source>另存为…</source>
+        <translation>Save as…</translation>
+    </message>
+    <message>
+        <source>名称</source>
+        <translation>Name</translation>
+    </message>
+    <message>
+        <source>在“游戏”菜单中选择资源目录，打开已有游戏，或新建游戏和 MOD。
+
+双击左侧的文件，或从“内容编辑”选择编辑器。保存依赖资源时，会在当前游戏中创建副本。
+
+从“试玩”选择场景，在“发布”中填写版本信息并生成资源包。</source>
+        <translation>Use Game to select a resource folder, open a game or create a game or MOD.
+
+Double-click a file on the left or choose an editor from Content. Saving an inherited resource creates a copy in the current game.
+
+Select a scene under Playtest. Use Publish to enter version details and build a resource package.</translation>
+    </message>
+    <message>
+        <source>在当前游戏中查找脚本并预览替换结果</source>
+        <translation>Search scripts in the current game and preview replacements</translation>
+    </message>
+    <message>
+        <source>基础游戏</source>
+        <translation>Base game</translation>
+    </message>
+    <message>
+        <source>导入已有游戏</source>
+        <translation>Import existing game</translation>
+    </message>
+    <message>
+        <source>导入已有游戏…</source>
+        <translation>Import existing game…</translation>
+    </message>
+    <message>
+        <source>将“%1”复制到以下目录？保留原文件，不复制玩家存档和编辑器数据。
+%2</source>
+        <translation>Copy “%1” to the folder below? The source is preserved. Player saves and editor data are excluded.
+%2</translation>
+    </message>
+    <message>
+        <source>尚未切换游戏。可以稍后打开目录 %1。</source>
+        <translation>The selected game has not changed. You can open %1 later.</translation>
+    </message>
+    <message>
+        <source>已关闭资源目录</source>
+        <translation>Resource folder closed</translation>
+    </message>
+    <message>
+        <source>当前游戏：%1</source>
+        <translation>Game: %1</translation>
+    </message>
+    <message>
+        <source>恢复默认布局</source>
+        <translation>Restore default layout</translation>
+    </message>
+    <message>
+        <source>所有修改已保存</source>
+        <translation>All changes saved</translation>
+    </message>
+    <message>
+        <source>打开所在目录</source>
+        <translation>Open folder</translation>
+    </message>
+    <message>
+        <source>打开文件</source>
+        <translation>Open file</translation>
+    </message>
+    <message>
+        <source>打开文件…</source>
+        <translation>Open file…</translation>
+    </message>
+    <message>
+        <source>打开游戏资源</source>
+        <translation>Open game resources</translation>
+    </message>
+    <message>
+        <source>搜索游戏名称、ID 或文件夹</source>
+        <translation>Search by name, ID or folder</translation>
+    </message>
+    <message>
+        <source>文件夹</source>
+        <translation>Folder</translation>
+    </message>
+    <message>
+        <source>新建失败</source>
+        <translation>Could not create game</translation>
+    </message>
+    <message>
+        <source>新建游戏或 MOD</source>
+        <translation>New game or MOD</translation>
+    </message>
+    <message>
+        <source>新建游戏或 MOD…</source>
+        <translation>New game or MOD…</translation>
+    </message>
+    <message>
+        <source>无法写入游戏配置。%1</source>
+        <translation>Could not write the game configuration. %1</translation>
+    </message>
+    <message>
+        <source>无法复制文件 %1</source>
+        <translation>Could not copy file %1</translation>
+    </message>
+    <message>
+        <source>无法复制目录 %1</source>
+        <translation>Could not copy folder %1</translation>
+    </message>
+    <message>
+        <source>无法完成导入，请检查游戏配置和目标目录。</source>
+        <translation>Import failed. Check the game configuration and destination folder.</translation>
+    </message>
+    <message>
+        <source>无法导入游戏</source>
+        <translation>Could not import game</translation>
+    </message>
+    <message>
+        <source>无法读取资源目录</source>
+        <translation>Could not read the resource folder</translation>
+    </message>
+    <message>
+        <source>无，创建独立游戏</source>
+        <translation>None (standalone game)</translation>
+    </message>
+    <message>
+        <source>显示公共资源包</source>
+        <translation>Show shared packages</translation>
+    </message>
+    <message>
+        <source>更换目录…</source>
+        <translation>Change folder…</translation>
+    </message>
+    <message>
+        <source>最近打开的游戏</source>
+        <translation>Recent games</translation>
+    </message>
+    <message>
+        <source>最近编辑的文件</source>
+        <translation>Recent files</translation>
+    </message>
+    <message>
+        <source>正在复制游戏资源…</source>
+        <translation>Copying game resources…</translation>
+    </message>
+    <message>
+        <source>没有匹配的游戏。可更换目录或新建游戏。</source>
+        <translation>No matching games. Change the folder or create a game.</translation>
+    </message>
+    <message>
+        <source>游戏</source>
+        <translation>Game</translation>
+    </message>
+    <message>
+        <source>游戏 ID</source>
+        <translation>Game ID</translation>
+    </message>
+    <message>
+        <source>游戏(&amp;G)</source>
+        <translation>&amp;Game</translation>
+    </message>
+    <message>
+        <source>游戏名称</source>
+        <translation>Game name</translation>
+    </message>
+    <message>
+        <source>游戏已添加</source>
+        <translation>Game added</translation>
+    </message>
+    <message>
+        <source>游戏管理</source>
+        <translation>Manage games</translation>
+    </message>
+    <message>
+        <source>游戏管理与切换…</source>
+        <translation>Manage or switch games…</translation>
+    </message>
+    <message>
+        <source>游戏设置</source>
+        <translation>Game settings</translation>
+    </message>
+    <message>
+        <source>游戏配置无效，请检查 game_profile.ini。</source>
+        <translation>Invalid game configuration. Check game_profile.ini.</translation>
+    </message>
+    <message>
+        <source>版本</source>
+        <translation>Version</translation>
+    </message>
+    <message>
+        <source>生成资源包…</source>
+        <translation>Build resource package…</translation>
+    </message>
+    <message>
+        <source>类型</source>
+        <translation>Type</translation>
+    </message>
+    <message>
+        <source>编辑游戏配置原文…</source>
+        <translation>Edit game_profile.ini as text…</translation>
+    </message>
+    <message>
+        <source>脚本搜索与替换...</source>
+        <translation>Find and replace in scripts…</translation>
+    </message>
+    <message>
+        <source>设置当前游戏的基本信息、资源依赖和运行规则</source>
+        <translation>Edit game details, dependencies and gameplay rules</translation>
+    </message>
+    <message>
+        <source>设置试玩地图、玩家起点和默认场景</source>
+        <translation>Configure the playtest map, starting point and default scene</translation>
+    </message>
+    <message>
+        <source>试玩(&amp;P)</source>
+        <translation>&amp;Playtest</translation>
+    </message>
+    <message>
+        <source>试玩当前内容或默认场景</source>
+        <translation>Playtest current content or the default scene</translation>
+    </message>
+    <message>
+        <source>试玩指定场景</source>
+        <translation>Playtest a scene</translation>
+    </message>
+    <message>
+        <source>该 ID 或目录已存在，或无法读取资源目录。</source>
+        <translation>The ID or folder is already in use, or the resource folder cannot be read.</translation>
+    </message>
+    <message>
+        <source>该 ID 或目录已存在，请换一个 ID。</source>
+        <translation>This ID or folder is already in use. Choose a different ID.</translation>
+    </message>
+    <message>
+        <source>请先移除链接或目录联接。%1</source>
+        <translation>Remove the link or junction first. %1</translation>
+    </message>
+    <message>
+        <source>请填写可用的游戏 ID。</source>
+        <translation>Enter a valid game ID.</translation>
+    </message>
+    <message>
+        <source>请检查目录权限、游戏 ID 和基础游戏是否仍然可用。</source>
+        <translation>Check folder permissions, the game ID and availability of the base game.</translation>
+    </message>
+    <message>
+        <source>请选择存放各个游戏的上级目录。</source>
+        <translation>Select the parent folder for the games.</translation>
+    </message>
+    <message>
+        <source>请选择独立的游戏目录和有效的资源根目录。</source>
+        <translation>Select a separate game folder and a valid resource root.</translation>
+    </message>
+    <message>
+        <source>资源目录  %1</source>
+        <translation>Resource folder  %1</translation>
+    </message>
+    <message>
+        <source>进入编辑</source>
+        <translation>Open for editing</translation>
+    </message>
+    <message>
+        <source>选择含 game_profile.ini 的游戏文件夹</source>
+        <translation>Select the game folder containing game_profile.ini</translation>
+    </message>
+    <message>
+        <source>选择存放游戏或 MOD 的文件夹，例如 assets。也可以直接打开某个游戏的文件夹。</source>
+        <translation>Select a folder containing games or MODs, such as assets. You can also open a single game folder.</translation>
+    </message>
+    <message>
+        <source>选择导入到的资源根目录</source>
+        <translation>Select the resource root to import into</translation>
+    </message>
+    <message>
+        <source>选择或新建游戏</source>
+        <translation>Select or create a game</translation>
+    </message>
+    <message>
+        <source>选择新游戏的资源根目录</source>
+        <translation>Select the resource root for the new game</translation>
+    </message>
+    <message>
+        <source>选择游戏…</source>
+        <translation>Select game…</translation>
+    </message>
+    <message>
+        <source>选择资源目录</source>
+        <translation>Select resource folder</translation>
+    </message>
+    <message>
+        <source>选择资源目录…</source>
+        <translation>Select resource folder…</translation>
+    </message>
+    <message>
+        <source>请先关闭该游戏的文件。
+%1</source>
+        <translation>Close this game's open file first.
+%1</translation>
+    </message>
+    <message>
+        <source>当前游戏还没有地图，请先创建或导入地图。</source>
+        <translation>Create or import a map for the current game first.</translation>
+    </message>
+    <message>
+        <source>请先选择游戏或 MOD。</source>
+        <translation>Select a game or MOD first.</translation>
+    </message>
+    <message>
+        <source>选择其他地图…</source>
+        <translation>Choose Another Map…</translation>
+    </message>
+    <message>
+        <source>公共资源不能单独试玩，请切换到游戏或 MOD</source>
+        <translation>Select a game or MOD to playtest. Shared resources cannot run on their own.</translation>
+    </message>
+    <message>
+        <source>当前商店：%1</source>
+        <translation>Current shop: %1</translation>
+    </message>
+    <message>
+        <source>当前地图不在当前游戏目录中，无法直接试玩。</source>
+        <translation>This map is outside the current game folder and cannot be playtested directly.</translation>
+    </message>
+    <message>
+        <source>当前地图：未保存地图</source>
+        <translation>Current map: Unsaved map</translation>
+    </message>
+    <message>
+        <source>当前对话不在当前游戏目录中，无法直接试玩。</source>
+        <translation>This dialogue is outside the current game folder and cannot be playtested directly.</translation>
+    </message>
+    <message>
+        <source>当前对话没有匹配的地图场景。请在试玩设置中添加该地图后再试玩。</source>
+        <translation>No scene matches this dialogue. Add its map in Playtest Setup first.</translation>
+    </message>
+    <message>
+        <source>当前对话：%1</source>
+        <translation>Current dialogue: %1</translation>
+    </message>
+    <message>
+        <source>当前武功不在当前游戏目录中，无法直接试玩。</source>
+        <translation>This skill is outside the current game folder and cannot be playtested directly.</translation>
+    </message>
+    <message>
+        <source>当前武功：%1</source>
+        <translation>Current skill: %1</translation>
+    </message>
+    <message>
+        <source>当前物品或商店不在当前游戏目录中，无法直接试玩。</source>
+        <translation>This item or shop is outside the current game folder and cannot be playtested directly.</translation>
+    </message>
+    <message>
+        <source>当前物品：%1</source>
+        <translation>Current item: %1</translation>
+    </message>
+    <message>
+        <source>当前脚本匹配多个场景，请在“试玩设置”中指定默认场景。</source>
+        <translation>Several scenes match this script. Choose a default in Playtest Setup.</translation>
+    </message>
+    <message>
+        <source>所选场景：%1</source>
+        <translation>Selected scene: %1</translation>
+    </message>
+    <message>
+        <source>正在准备对话“%1”的试玩…</source>
+        <translation>Preparing to playtest dialogue “%1”…</translation>
+    </message>
+    <message>
+        <source>正在准备当前商店“%1”的试玩…</source>
+        <translation>Preparing to playtest shop “%1”…</translation>
+    </message>
+    <message>
+        <source>正在准备当前武功“%1”的试玩…</source>
+        <translation>Preparing to playtest skill “%1”…</translation>
+    </message>
+    <message>
+        <source>正在准备当前物品“%1”的试玩…</source>
+        <translation>Preparing to playtest item “%1”…</translation>
+    </message>
+    <message>
+        <source>没有找到可用于当前地图的场景环境。请在试玩设置中补充或选择匹配场景。</source>
+        <translation>No scene matches this map. Add or select one in Playtest Setup.</translation>
+    </message>
+    <message>
+        <source>试玩…</source>
+        <translation>Playtest…</translation>
+    </message>
+    <message>
+        <source>试玩当前商店</source>
+        <translation>Playtest Current Shop</translation>
+    </message>
+    <message>
+        <source>试玩当前对话</source>
+        <translation>Playtest Current Dialogue</translation>
+    </message>
+    <message>
+        <source>试玩当前武功</source>
+        <translation>Playtest Current Skill</translation>
+    </message>
+    <message>
+        <source>试玩当前物品</source>
+        <translation>Playtest Current Item</translation>
+    </message>
+    <message>
+        <source>试玩所选场景</source>
+        <translation>Playtest Selected Scene</translation>
+    </message>
+    <message>
+        <source>试玩设置已保存</source>
+        <translation>Playtest settings saved</translation>
+    </message>
+    <message>
+        <source>试玩默认场景</source>
+        <translation>Playtest Default Scene</translation>
+    </message>
+    <message>
+        <source>请先在试玩设置中指定默认场景</source>
+        <translation>Choose a default scene in Playtest Setup</translation>
+    </message>
+    <message>
+        <source>请先把已打开的 %1 列表保存到当前游戏目录后再试玩。</source>
+        <translation>Save the open %1 list in the current game folder before playtesting.</translation>
+    </message>
+    <message>
+        <source>请先把当前列表保存到当前游戏目录后再试玩。</source>
+        <translation>Save this list in the current game folder before playtesting.</translation>
+    </message>
+    <message>
+        <source>请先把当前地图保存到当前游戏目录后再试玩。</source>
+        <translation>Save this map in the current game folder before playtesting.</translation>
+    </message>
+    <message>
+        <source>请先把当前脚本保存到当前游戏目录后再试玩。</source>
+        <translation>Save this script in the current game folder before playtesting.</translation>
+    </message>
+    <message>
+        <source>请先选择游戏或 MOD</source>
+        <translation>Select a game or MOD first</translation>
+    </message>
+    <message>
+        <source>请在试玩设置中为匹配的地图填写玩家起点，并按需选择 NPC 和物体列表。</source>
+        <translation>Set the starting position for the matching map in Playtest Setup. Choose NPC and object lists as needed.</translation>
+    </message>
+    <message>
+        <source>请在试玩设置中填写玩家起点，并按需选择 NPC 和物体列表。</source>
+        <translation>Set the starting position in Playtest Setup. Choose NPC and object lists as needed.</translation>
+    </message>
+    <message>
+        <source>请在试玩设置中指定默认场景，或打开要试玩的地图、脚本。</source>
+        <translation>Choose a default scene in Playtest Setup or open the map or script to playtest.</translation>
+    </message>
+    <message>
+        <source>请检查试玩设置和相关资源。展开详情可查看原因。</source>
+        <translation>Check the playtest settings and related resources. Expand the details to see the cause.</translation>
+    </message>
+    <message>
+        <source>选择一张地图开始试玩</source>
+        <translation>Select a map to start playtesting</translation>
+    </message>
+    <message>
+        <source>选择地图试玩…</source>
+        <translation>Choose Map to Playtest…</translation>
+    </message>
+    <message>
+        <source>（包含尚未保存的修改）</source>
+        <translation> (includes unsaved changes)</translation>
+    </message>
+    <message>
+        <source>，保存后在游戏中打开对应界面</source>
+        <translation>. Save and open the corresponding screen in the game.</translation>
+    </message>
+    <message>
+        <source>，请在引用图片的内容中查看效果</source>
+        <translation>. Check the image where it is used.</translation>
+    </message>
+    <message>
+        <source>，请在试玩设置中选择要加载的列表</source>
+        <translation>. Choose a list to load in Playtest Setup.</translation>
+    </message>
+    <message>
+        <source>试玩场景“%1”</source>
+        <translation>Playtest Scene “%1”</translation>
+    </message>
+    <message>
+        <source>将当前游戏导出到 Android 的 Download 目录结构</source>
+        <translation>Export the current game using the Android Download folder layout</translation>
+    </message>
+    <message>
+        <source>查找游戏脚本，可包含依赖资源。仅能替换当前游戏中的脚本</source>
+        <translation>Search game scripts, optionally including dependencies. Only local game scripts can be replaced</translation>
+    </message>
+    <message>
+        <source>选择资源根目录（如 assets）或游戏文件夹（含 game_profile.ini）</source>
+        <translation>Select a resource root (such as assets) or a game folder containing game_profile.ini</translation>
+    </message>
+    <message>
+        <source>版本 %1</source>
+        <translation>Version %1</translation>
+    </message>
+    <message>
+        <source>依赖游戏 %1</source>
+        <translation>Depends on %1</translation>
+    </message>
+    <message>
+        <source>选择资源根目录（例如 assets）来管理多个游戏，或直接选择含 game_profile.ini 的游戏文件夹。</source>
+        <translation>Choose a resource root such as assets to manage multiple games, or open a game folder containing game_profile.ini.</translation>
+    </message>
+    <message>
+        <source>管理或切换游戏
+%1</source>
+        <translation>Manage or switch games
+%1</translation>
+    </message>
+    <message>
+        <source>无法确定当前游戏及其依赖的资源目录。</source>
+        <translation>Cannot resolve resource folders for the current game and its dependencies.</translation>
+    </message>
+    <message>
+        <source>未找到当前游戏目录，请重新选择游戏。</source>
+        <translation>Current game folder not found. Select the game again.</translation>
+    </message>
+    <message>
+        <source>请先将入口脚本保存到当前游戏目录：%1</source>
+        <translation>Save the entry script in the current game folder first: %1</translation>
+    </message>
+    <message>
+        <source>资源导入和转换期间不能打开内容文件。</source>
+        <translation>Content files cannot be opened during resource import and conversion.</translation>
+    </message>
+    <message>
+        <source>导入并转换资源</source>
+        <translation>Import and convert resources</translation>
+    </message>
+    <message>
+        <source>请先在“游戏”菜单中选择资源目录和要导出的游戏。</source>
+        <translation>Use the Game menu to select the resource folder and the game to export.</translation>
+    </message>
+    <message>
+        <source>没有可导出的游戏</source>
+        <translation>No game available to export</translation>
+    </message>
+    <message>
+        <source>请选择含 game_profile.ini 的游戏文件夹，并确认已填写游戏 ID。</source>
+        <translation>Choose a folder containing game_profile.ini and check that the game ID is set.</translation>
+    </message>
+    <message>
+        <source>未设置原始资源目录</source>
+        <translation>Original resource folder not set</translation>
+    </message>
+    <message>
+        <source>找不到原始资源目录，无法开始转换。</source>
+        <translation>Cannot start conversion because the original resource folder is missing.</translation>
+    </message>
+    <message>
+        <source>正在导入资源</source>
+        <translation>Importing resources</translation>
+    </message>
+    <message>
+        <source>正在转换资源，请等待完成后再更换目录。</source>
+        <translation>Wait for conversion to finish before switching folders.</translation>
+    </message>
+    <message>
+        <source>已有资源导入任务正在运行。</source>
+        <translation>Another resource import is already in progress.</translation>
+    </message>
+    <message>
+        <source>游戏或资源目录已变化，请重新打开资源格式转换窗口。</source>
+        <translation>The game or resource folder changed. Reopen the resource converter.</translation>
+    </message>
+    <message>
+        <source>请先关闭当前游戏的所有文档，再替换游戏资源。</source>
+        <translation>Close all documents for the current game before replacing its resources.</translation>
+    </message>
+    <message>
+        <source>请先关闭所有内容或资源编辑窗口，再开始导入资源。</source>
+        <translation>Close all content and resource editors before importing resources.</translation>
+    </message>
+    <message>
+        <source>正在导入并转换资源，请勿切换游戏或打开文件</source>
+        <translation>Importing and converting resources. Wait before switching games or opening files</translation>
+    </message>
+    <message>
+        <source>资源尚未导入，原有文件保持不变</source>
+        <translation>Resources have not been imported. Existing files are unchanged</translation>
+    </message>
+    <message>
+        <source>转换期间游戏或目录已变化。已保留转换结果，仍使用原目录。</source>
+        <translation>The game or folder changed during conversion. Output was saved and the original folder is still in use.</translation>
+    </message>
+    <message>
+        <source>读取转换结果或保存资源目录失败。</source>
+        <translation>Could not read the converted files or save the resource folder setting.</translation>
+    </message>
+    <message>
+        <source>游戏资源已导入并重新加载</source>
+        <translation>Game resources imported and reloaded</translation>
+    </message>
+    <message>
+        <source>该目录包含多个游戏共用的资源，无法删除。</source>
+        <translation>This folder contains resources shared by multiple games and cannot be deleted.</translation>
+    </message>
+    <message>
+        <source>资源根目录下有重复的游戏 ID。请先修改其中一个游戏的 ID，再打开游戏。</source>
+        <translation>Some games under this resource root share an ID. Change one of the IDs before opening the game.</translation>
+    </message>
+    <message>
+        <source>找不到游戏</source>
+        <translation>Game not found</translation>
+    </message>
+    <message>
+        <source>无法找到 ID 为“%1”的游戏。</source>
+        <translation>No game was found with ID “%1”.</translation>
+    </message>
+    <message>
+        <source>重新选择游戏</source>
+        <translation>Select a game again</translation>
+    </message>
+    <message>
+        <source>当前资源目录中已找不到“%1”，请重新选择游戏。</source>
+        <translation>“%1” is no longer in this resource folder. Select a game again.</translation>
+    </message>
+    <message>
+        <source>资源目录设置无效</source>
+        <translation>Invalid resource folder settings</translation>
+    </message>
+    <message>
+        <source>原始资源目录不存在或不可读取：
+%1</source>
+        <translation>The original resource folder is missing or unreadable:
+%1</translation>
+    </message>
+    <message>
+        <source>已创建配置文件 %1</source>
+        <translation>Created configuration file %1</translation>
+    </message>
+    <message>
+        <source>无法创建配置文件 %1</source>
+        <translation>Could not create configuration file %1</translation>
+    </message>
+    <message>
+        <source>保存试玩设置失败</source>
+        <translation>Could not save playtest settings</translation>
+    </message>
+    <message>
+        <source>试玩设置无效</source>
+        <translation>Invalid playtest settings</translation>
+    </message>
+    <message>
+        <source>资源目录设置已保存</source>
+        <translation>Resource folder settings saved</translation>
+    </message>
+    <message>
+        <source>无法打开配置文件 %1</source>
+        <translation>Could not open configuration file %1</translation>
+    </message>
+    <message>
+        <source>已打开配置文件 %1</source>
+        <translation>Opened configuration file %1</translation>
+    </message>
+    <message>
+        <source>无法保存配置文件。仍要关闭并放弃未保存的设置吗？</source>
+        <translation>Could not save the configuration file. Close and discard unsaved settings?</translation>
+    </message>
+    <message>
+        <source>资源目录中存在未能安全恢复的保存事务。为避免覆盖可恢复数据，仍使用原资源目录：
+%1</source>
+        <translation>A pending save could not be recovered safely. The previous folder is still in use to protect recoverable files:
+%1</translation>
     </message>
 </context>
 <context>
@@ -14263,6 +15490,46 @@ Transaction error: %1</translation>
     <message>
         <source>无法保存列表：%1</source>
         <translation>Cannot save list: %1</translation>
+    </message>
+    <message>
+        <source>保存地图及列表</source>
+        <translation>Save Map and Lists</translation>
+    </message>
+    <message>
+        <source>地图</source>
+        <translation>Map</translation>
+    </message>
+    <message>
+        <source>地图编辑器 - 未命名 *</source>
+        <translation>Map Editor - Untitled *</translation>
+    </message>
+    <message>
+        <source>打开地图…</source>
+        <translation>Open Map…</translation>
+    </message>
+    <message>
+        <source>新建地图…</source>
+        <translation>New Map…</translation>
+    </message>
+    <message>
+        <source>当前地图仍有可撤销的未保存 MPC 资源，切换资源目录会使其引用失效。
+
+请先保存并关闭当前地图，或放弃这些 MPC 修改后再切换资源目录。</source>
+        <translation>This map has unsaved MPC resources in its undo history. Switching resource folders would break those references.
+
+Save and close this map or discard the MPC changes before switching.</translation>
+    </message>
+    <message>
+        <source>请先打开地图，并将副本保存在当前游戏中。</source>
+        <translation>Open a map first and save its copy in the current game.</translation>
+    </message>
+    <message>
+        <source>请先选择有效的游戏目录，并确保地图 MPC 路径不包含绝对路径或 ..。</source>
+        <translation>Choose a valid game folder and check that map MPC paths are relative and do not contain ..</translation>
+    </message>
+    <message>
+        <source>地图 MPC 路径必须相对于当前游戏目录，不能使用绝对路径或 ..。</source>
+        <translation>Map MPC paths must be relative to the current game folder and cannot contain ..</translation>
     </message>
 </context>
 <context>
@@ -17114,6 +18381,14 @@ The canvas uses parent-local coordinates. Round Range is independent. Icons cove
         <source>未找到小地图按钮配置，此按钮无法编辑。</source>
         <translation>The minimap button configuration is missing; this button cannot be edited.</translation>
     </message>
+    <message>
+        <source>游戏资源或功能设置已变化，请重新选择页面。未保存的修改已保留。</source>
+        <translation>Game resources or feature settings changed. Select the page again. Unsaved edits are preserved.</translation>
+    </message>
+    <message>
+        <source>无法读取游戏资源：%1</source>
+        <translation>Cannot read game resources: %1</translation>
+    </message>
 </context>
 <context>
     <name>MenuPageContext</name>
@@ -18603,6 +19878,34 @@ Current value: %3</translation>
         <source>无法创建保存目录：%1</source>
         <translation>Cannot create save directory: %1</translation>
     </message>
+    <message>
+        <source>打开 NPC 动作资源…</source>
+        <translation>Open NPC Animation…</translation>
+    </message>
+    <message>
+        <source>打开 NPC 或物体列表…</source>
+        <translation>Open NPC or Object List…</translation>
+    </message>
+    <message>
+        <source>新建 NPC 列表…</source>
+        <translation>New NPC List…</translation>
+    </message>
+    <message>
+        <source>新建 NPC 动作资源…</source>
+        <translation>New NPC Animation…</translation>
+    </message>
+    <message>
+        <source>新建物体列表…</source>
+        <translation>New Object List…</translation>
+    </message>
+    <message>
+        <source>无法在当前游戏中创建资源目录。</source>
+        <translation>Cannot create a resource folder in the current game.</translation>
+    </message>
+    <message>
+        <source>请选择当前游戏目录中的 NPC 文件。</source>
+        <translation>Select an NPC file from the current game folder.</translation>
+    </message>
 </context>
 <context>
     <name>ProjectExplorerWidget</name>
@@ -18709,6 +20012,14 @@ Current value: %3</translation>
         <location line="+2"/>
         <source>对话</source>
         <translation>Dialogue</translation>
+    </message>
+    <message>
+        <source>文件</source>
+        <translation>Files</translation>
+    </message>
+    <message>
+        <source>打开资源目录，选一个游戏或 MOD。</source>
+        <translation>Open a resources folder and choose a game or mod.</translation>
     </message>
 </context>
 <context>
@@ -18900,6 +20211,46 @@ Current value: %3</translation>
     <message>
         <source>首次试玩：新建场景，选择地图和玩家起点，并设为默认。场景可以供多个脚本共用。应用后回到脚本，点击“试玩当前脚本”开始执行。</source>
         <translation>First playtest: create a scene, choose a map and player starting position, and set it as the default. Multiple scripts can share the scene. Apply, return to the script, and click Playtest Current Script.</translation>
+    </message>
+    <message>
+        <source>选择地图和玩家起点，设为默认场景。回到编辑器后，顶部试玩按钮会显示当前目标。</source>
+        <translation>Choose a map and starting position, then set the scene as the default. The toolbar shows what will be playtested.</translation>
+    </message>
+    <message>
+        <source>确定删除场景“%1”（%2）吗？点击“应用”后生效，游戏资源文件会保留。</source>
+        <translation>Delete scene “%1” (%2)? The change takes effect when you click Apply. Game resource files will be kept.</translation>
+    </message>
+    <message>
+        <source>无法删除所选场景，试玩设置未改变。</source>
+        <translation>Could not delete the scene. Playtest settings are unchanged.</translation>
+    </message>
+    <message>
+        <source>无法把所选场景设为默认场景，试玩设置未改变。</source>
+        <translation>Could not set the default scene. Playtest settings are unchanged.</translation>
+    </message>
+    <message>
+        <source>试玩设置必须是一个对象。</source>
+        <translation>Playtest settings must be an object.</translation>
+    </message>
+    <message>
+        <source>试玩设置缺少版本号。</source>
+        <translation>Playtest settings are missing a version number.</translation>
+    </message>
+    <message>
+        <source>试玩设置版本号必须是 32 位整数。</source>
+        <translation>The playtest settings version must be a 32-bit integer.</translation>
+    </message>
+    <message>
+        <source>不支持试玩设置版本 %1。</source>
+        <translation>Unsupported playtest settings version %1.</translation>
+    </message>
+    <message>
+        <source>请选择地图文件。</source>
+        <translation>Select a map file.</translation>
+    </message>
+    <message>
+        <source>试玩设置无效。</source>
+        <translation>Invalid playtest settings.</translation>
     </message>
 </context>
 <context>
@@ -19216,6 +20567,50 @@ File path: %2</translation>
         <source>取消</source>
         <translation>Cancel</translation>
     </message>
+    <message>
+        <source>场景 ID“%1”已存在，请输入当前游戏内唯一的 ID。</source>
+        <translation>Scene ID “%1” is already in use. Enter a unique ID for this game.</translation>
+    </message>
+    <message>
+        <source>无法选择资源</source>
+        <translation>Cannot select resource</translation>
+    </message>
+    <message>
+        <source>游戏目录不可用，请重新选择游戏。</source>
+        <translation>The game folder is unavailable. Select the game again.</translation>
+    </message>
+    <message>
+        <source>无法选择地图</source>
+        <translation>Cannot select map</translation>
+    </message>
+    <message>
+        <source>请选择 MAP 格式的二进制地图。</source>
+        <translation>Select a binary map in MAP format.</translation>
+    </message>
+    <message>
+        <source>%1必须相对于游戏目录，不能使用绝对路径或 ..。</source>
+        <translation>%1 must be relative to the game folder and cannot contain ..</translation>
+    </message>
+    <message>
+        <source>物体列表路径</source>
+        <translation>Object list path</translation>
+    </message>
+    <message>
+        <source>物体列表（可选）：</source>
+        <translation>Object list (optional):</translation>
+    </message>
+    <message>
+        <source>当前游戏内唯一，区分大小写</source>
+        <translation>Unique in this game, case-sensitive</translation>
+    </message>
+    <message>
+        <source>选择…</source>
+        <translation>Choose…</translation>
+    </message>
+    <message>
+        <source>从当前游戏和依赖资源中选择文件</source>
+        <translation>Choose a file from the current game or its dependencies</translation>
+    </message>
 </context>
 <context>
     <name>ProjectSettingsDialog</name>
@@ -19372,6 +20767,70 @@ File path: %2</translation>
         <location line="+7"/>
         <source>当前资源集合包含多个资源包，请明确选择活动资源包。</source>
         <translation>The current assets collection contains multiple resource packs. Select the active resource pack explicitly.</translation>
+    </message>
+    <message>
+        <source>导入素材的目录（可选）</source>
+        <translation>Import Folder (Optional)</translation>
+    </message>
+    <message>
+        <source>资源目录</source>
+        <translation>Resources Folder</translation>
+    </message>
+    <message>
+        <source>当前游戏或 MOD</source>
+        <translation>Current Game or Mod</translation>
+    </message>
+    <message>
+        <source>需要转换素材时，再填写导入目录。</source>
+        <translation>Choose an import folder when converting assets.</translation>
+    </message>
+    <message>
+        <source>资源目录不存在或无法打开。</source>
+        <translation>The resources folder is missing or cannot be opened.</translation>
+    </message>
+    <message>
+        <source>请选择要编辑的游戏或 MOD。</source>
+        <translation>Choose the game or mod to edit.</translation>
+    </message>
+    <message>
+        <source>导入目录不存在或无法读取。</source>
+        <translation>The import folder is missing or unreadable.</translation>
+    </message>
+    <message>
+        <source>请选择资源目录。</source>
+        <translation>Choose a resources folder.</translation>
+    </message>
+    <message>
+        <source>资源目录不存在或无法读取。</source>
+        <translation>The resources folder is missing or unreadable.</translation>
+    </message>
+    <message>
+        <source>导入目录和资源目录需要分开。</source>
+        <translation>Use separate folders for imports and resources.</translation>
+    </message>
+    <message>
+        <source>请从目录中选择要编辑的游戏或 MOD。</source>
+        <translation>Choose a game or mod from this folder to edit.</translation>
+    </message>
+    <message>
+        <source>设置资源目录</source>
+        <translation>Set resource folder</translation>
+    </message>
+    <message>
+        <source>资源目录设置</source>
+        <translation>Resource folder settings</translation>
+    </message>
+    <message>
+        <source>配置文件：</source>
+        <translation>Configuration file:</translation>
+    </message>
+    <message>
+        <source>游戏信息：</source>
+        <translation>Game information:</translation>
+    </message>
+    <message>
+        <source>资源根目录下有重复的游戏 ID，请先修改冲突的 ID。</source>
+        <translation>Duplicate game IDs under the resource root. Resolve the conflict first.</translation>
     </message>
 </context>
 <context>
@@ -21058,6 +22517,142 @@ The original file in the current resource pack still has unsaved changes.</trans
         <source>用于替换 #name；不随当前操控角色切换，也不作为存档变量。</source>
         <translation>Replaces #name; does not change with the controlled character and is not a save variable.</translation>
     </message>
+    <message>
+        <source>依赖的游戏或 MOD（ID）</source>
+        <translation>Game or Mod Dependency (ID)</translation>
+    </message>
+    <message>
+        <source>当前游戏或 MOD</source>
+        <translation>Current Game or Mod</translation>
+    </message>
+    <message>
+        <source>在所选目录中创建 game_profile.ini</source>
+        <translation>Create game_profile.ini in the selected folder</translation>
+    </message>
+    <message>
+        <source>编辑这个游戏或 MOD</source>
+        <translation>Edit This Game or Mod</translation>
+    </message>
+    <message>
+        <source>在左侧显示这个游戏或 MOD 的文件</source>
+        <translation>Show files for this game or mod on the left</translation>
+    </message>
+    <message>
+        <source>（未打开资源目录）</source>
+        <translation>(No resources folder open)</translation>
+    </message>
+    <message>
+        <source>伙伴行为</source>
+        <translation>Companion behavior</translation>
+    </message>
+    <message>
+        <source>升级提示与特效</source>
+        <translation>Level-up messages and effects</translation>
+    </message>
+    <message>
+        <source>发布信息</source>
+        <translation>Release details</translation>
+    </message>
+    <message>
+        <source>发布设置</source>
+        <translation>Publishing settings</translation>
+    </message>
+    <message>
+        <source>启动视频</source>
+        <translation>Intro video</translation>
+    </message>
+    <message>
+        <source>团队说明</source>
+        <translation>Credits</translation>
+    </message>
+    <message>
+        <source>基本信息</source>
+        <translation>General</translation>
+    </message>
+    <message>
+        <source>战斗与升级</source>
+        <translation>Combat and leveling</translation>
+    </message>
+    <message>
+        <source>战斗规则</source>
+        <translation>Combat rules</translation>
+    </message>
+    <message>
+        <source>新游戏入口</source>
+        <translation>New game entry point</translation>
+    </message>
+    <message>
+        <source>标题画面</source>
+        <translation>Title screen</translation>
+    </message>
+    <message>
+        <source>游戏信息</source>
+        <translation>Game details</translation>
+    </message>
+    <message>
+        <source>游戏规则</source>
+        <translation>Gameplay</translation>
+    </message>
+    <message>
+        <source>游戏设置</source>
+        <translation>Game settings</translation>
+    </message>
+    <message>
+        <source>游戏 ID</source>
+        <translation>Game ID</translation>
+    </message>
+    <message>
+        <source>游戏类型</source>
+        <translation>Game type</translation>
+    </message>
+    <message>
+        <source>版本、封面与简介</source>
+        <translation>Version, cover and description</translation>
+    </message>
+    <message>
+        <source>生成资源包…</source>
+        <translation>Build resource package…</translation>
+    </message>
+    <message>
+        <source>界面与功能</source>
+        <translation>Interface and features</translation>
+    </message>
+    <message>
+        <source>界面与启动</source>
+        <translation>Interface and startup</translation>
+    </message>
+    <message>
+        <source>经验规则</source>
+        <translation>Experience rules</translation>
+    </message>
+    <message>
+        <source>脚本兼容</source>
+        <translation>Scripts</translation>
+    </message>
+    <message>
+        <source>脚本兼容规则</source>
+        <translation>Script compatibility</translation>
+    </message>
+    <message>
+        <source>资源与存档</source>
+        <translation>Resources and saves</translation>
+    </message>
+    <message>
+        <source>资源依赖与存档</source>
+        <translation>Resource dependencies and saves</translation>
+    </message>
+    <message>
+        <source>剑侠情缘二</source>
+        <translation>JXQY II</translation>
+    </message>
+    <message>
+        <source>月影传说</source>
+        <translation>Moon Shadow</translation>
+    </message>
+    <message>
+        <source>新剑侠情缘</source>
+        <translation>New JXQY</translation>
+    </message>
 </context>
 <context>
     <name>SaveEditContext</name>
@@ -21354,7 +22949,7 @@ This name is registered by the current C++ runtime. Confirm its parameters and r
     <message>
         <location line="+50"/>
         <source>函数大纲</source>
-        <translation>Function Outline</translation>
+        <translation>Outline</translation>
     </message>
     <message>
         <location line="+7"/>
@@ -21515,7 +23110,7 @@ This name is registered by the current C++ runtime. Confirm its parameters and r
     </message>
     <message>
         <source>指令列表…</source>
-        <translation>Command List…</translation>
+        <translation>Commands…</translation>
     </message>
     <message>
         <source>直接浏览当前游戏指令，查看说明与示例并插入；可按名称或中文用途搜索</source>
@@ -21639,7 +23234,7 @@ This name is registered by the current C++ runtime. Confirm its parameters and r
     </message>
     <message>
         <source>更多操作…</source>
-        <translation>More Actions…</translation>
+        <translation>More…</translation>
     </message>
     <message>
         <source>替换</source>
@@ -21737,6 +23332,64 @@ This name is registered by the current C++ runtime. Confirm its parameters and r
         <source>部分文件无法读取，未更新引用。</source>
         <translation>Some files cannot be read. References have not been updated.</translation>
     </message>
+    <message>
+        <source>当前游戏无法覆盖此资源，请检查游戏的资源依赖和界面设置。</source>
+        <translation>This game cannot override this resource. Check its dependencies and UI settings.</translation>
+    </message>
+    <message>
+        <source>文件属于其他游戏</source>
+        <translation>File From Another Game</translation>
+    </message>
+    <message>
+        <source>请切换到对应游戏后再保存，或使用“另存为”。
+%1</source>
+        <translation>Switch to the file's game before saving, or use Save As.
+%1</translation>
+    </message>
+    <message>
+        <source>打开脚本…</source>
+        <translation>Open…</translation>
+    </message>
+    <message>
+        <source>新建脚本…</source>
+        <translation>New…</translation>
+    </message>
+    <message>
+        <source>请先选择游戏或 MOD。</source>
+        <translation>Select a game or MOD first.</translation>
+    </message>
+    <message>
+        <source>当前脚本没有命名函数。</source>
+        <translation>This script has no named functions.</translation>
+    </message>
+    <message>
+        <source>无法在当前游戏中创建脚本目录。</source>
+        <translation>Cannot create the script folder in the current game.</translation>
+    </message>
+    <message>
+        <source>只能重命名当前游戏中未被外部修改的脚本。要为依赖脚本改名，请先使用“复制脚本”。</source>
+        <translation>Only local scripts without external changes can be renamed. To rename an inherited script, use Copy script first.</translation>
+    </message>
+    <message>
+        <source>只能删除当前游戏中未被外部修改的脚本。</source>
+        <translation>Only local scripts without external changes can be deleted.</translation>
+    </message>
+    <message>
+        <source>复制脚本</source>
+        <translation>Copy script</translation>
+    </message>
+    <message>
+        <source>新建脚本</source>
+        <translation>New script</translation>
+    </message>
+    <message>
+        <source>复制脚本…</source>
+        <translation>Copy script…</translation>
+    </message>
+    <message>
+        <source>无法创建脚本目录，请检查游戏目录是否可写。</source>
+        <translation>Cannot create the script folder. Check that the game folder is writable.</translation>
+    </message>
 </context>
 <context>
     <name>ScriptProjectSearch</name>
@@ -21824,6 +23477,38 @@ This name is registered by the current C++ runtime. Confirm its parameters and r
         <location line="+8"/>
         <source>脚本替换事务失败：%1</source>
         <translation>Script replacement transaction failed: %1</translation>
+    </message>
+    <message>
+        <source>当前目录没有 script 文件夹，可勾选“包含依赖资源”再搜索。</source>
+        <translation>This folder has no script subfolder. Select Include dependencies and search again.</translation>
+    </message>
+    <message>
+        <source>当前游戏目录不可用</source>
+        <translation>Current game folder unavailable</translation>
+    </message>
+    <message>
+        <source>当前游戏目录已变化，请重新搜索</source>
+        <translation>The game folder changed. Search again</translation>
+    </message>
+    <message>
+        <source>所选文件不能替换：%1</source>
+        <translation>Cannot replace the selected file: %1</translation>
+    </message>
+    <message>
+        <source>文件有未保存的修改，请保存后重新搜索：%1</source>
+        <translation>Save changes to this file and search again: %1</translation>
+    </message>
+    <message>
+        <source>替换前无法读取文件：%1</source>
+        <translation>Cannot read file before replacement: %1</translation>
+    </message>
+    <message>
+        <source>无法准备替换脚本：%1</source>
+        <translation>Cannot prepare script replacement: %1</translation>
+    </message>
+    <message>
+        <source>脚本替换失败：%1</source>
+        <translation>Script replacement failed: %1</translation>
     </message>
 </context>
 <context>
@@ -21995,6 +23680,76 @@ Only existing Lua text under script/** is scanned; dependency roots are not enum
         <source>状态</source>
         <translation>Status</translation>
     </message>
+    <message>
+        <source>正在搜索脚本…</source>
+        <translation>Searching scripts…</translation>
+    </message>
+    <message>
+        <source>脚本搜索与替换</source>
+        <translation>Find and replace in scripts</translation>
+    </message>
+    <message>
+        <source>搜索已取消，未修改任何文件。</source>
+        <translation>Search cancelled. No files were changed.</translation>
+    </message>
+    <message>
+        <source>依赖资源，只读</source>
+        <translation>Dependency, read-only</translation>
+    </message>
+    <message>
+        <source>有未保存修改，不能替换</source>
+        <translation>Unsaved changes, cannot replace</translation>
+    </message>
+    <message>
+        <source>内容相同</source>
+        <translation>Unchanged</translation>
+    </message>
+    <message>
+        <source>已搜索 %1 个脚本，%2 个文件中有 %3 处匹配。</source>
+        <translation>Searched %1 scripts. Found %3 matches in %2 files.</translation>
+    </message>
+    <message>
+        <source>依赖资源仅供查看。</source>
+        <translation>Inherited scripts are read-only.</translation>
+    </message>
+    <message>
+        <source>替换所选文件</source>
+        <translation>Replace in selected files</translation>
+    </message>
+    <message>
+        <source>确认替换</source>
+        <translation>Confirm replacement</translation>
+    </message>
+    <message>
+        <source>脚本替换失败</source>
+        <translation>Script replacement failed</translation>
+    </message>
+    <message>
+        <source>当前目录  %1
+只搜索磁盘中的脚本。依赖脚本仅供查看，批量替换只修改本地脚本。</source>
+        <translation>Current folder  %1
+Only scripts on disk are searched. Dependencies are read-only. Replacements affect local scripts only.</translation>
+    </message>
+    <message>
+        <source>包含依赖资源</source>
+        <translation>Include dependencies</translation>
+    </message>
+    <message>
+        <source>同一相对路径只显示生效的版本。只能替换当前目录中的脚本。</source>
+        <translation>Only the effective file at each relative path is shown. Replacements are limited to scripts in the current folder.</translation>
+    </message>
+    <message>
+        <source>输入要查找的内容</source>
+        <translation>Enter text to find</translation>
+    </message>
+    <message>
+        <source>关闭</source>
+        <translation>Close</translation>
+    </message>
+    <message>
+        <source>将直接修改 %1 个文件中的 %2 处内容。批量替换无法撤销，请核对预览后再确认。</source>
+        <translation>This will change %2 matches in %1 files. Batch replacement cannot be undone. Review the preview before confirming.</translation>
+    </message>
 </context>
 <context>
     <name>ScriptVariableHints</name>
@@ -22030,6 +23785,14 @@ Only existing Lua text under script/** is scanned; dependency roots are not enum
         <location line="+266"/>
         <source>剧情图分析因未知异常而失败。</source>
         <translation>Story graph analysis failed because of an unknown exception.</translation>
+    </message>
+    <message>
+        <source>没有可显示的剧情图。</source>
+        <translation>No story graph to display.</translation>
+    </message>
+    <message>
+        <source>剧情分析尚未全部完成，仅显示已生成的部分。</source>
+        <translation>Story analysis is incomplete. Only the available results are shown.</translation>
     </message>
 </context>
 <context>
@@ -22452,6 +24215,26 @@ Only existing Lua text under script/** is scanned; dependency roots are not enum
         <location line="+3"/>
         <source>脚本解析警告</source>
         <translation>Script Parse Warning</translation>
+    </message>
+    <message>
+        <source>游戏或依赖目录的标识、顺序或编号无效</source>
+        <translation>Invalid game or dependency folder identity, order or index</translation>
+    </message>
+    <message>
+        <source>入口脚本不在当前游戏或依赖目录中</source>
+        <translation>The entry script is outside the current game and its dependencies</translation>
+    </message>
+    <message>
+        <source>已打开的脚本必须来自当前游戏目录</source>
+        <translation>Open scripts must come from the current game folder</translation>
+    </message>
+    <message>
+        <source>已取消游戏剧情分析</source>
+        <translation>Game story analysis cancelled</translation>
+    </message>
+    <message>
+        <source>当前游戏和依赖目录中都找不到目标脚本</source>
+        <translation>Target script not found in the game or its dependencies</translation>
     </message>
 </context>
 <context>
@@ -22937,6 +24720,10 @@ Only existing Lua text under script/** is scanned; dependency roots are not enum
         <source>过期</source>
         <translation>Stale</translation>
     </message>
+    <message>
+        <source>无法读取剧情图所需的游戏资源。</source>
+        <translation>Cannot read the game resources needed for the story graph.</translation>
+    </message>
 </context>
 <context>
     <name>TranslationManager</name>
@@ -23269,6 +25056,10 @@ Create the directory and file?</translation>
     <message>
         <source>这个脚本名已被使用，请换一个名称。</source>
         <translation>This script name is already used. Choose another name.</translation>
+    </message>
+    <message>
+        <source>无法在当前游戏中创建脚本目录。</source>
+        <translation>Cannot create the script folder in the current game.</translation>
     </message>
 </context>
 <context>

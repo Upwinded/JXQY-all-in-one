@@ -331,7 +331,6 @@ void ImageBatchImportDialog::onAddFiles()
         tr("PNG 图片 (*.png)"));
     fileDialog.setAcceptMode(QFileDialog::AcceptOpen);
     fileDialog.setFileMode(QFileDialog::ExistingFiles);
-    fileDialog.setOption(QFileDialog::DontUseNativeDialog);
     if (fileDialog.exec() != QDialog::Accepted)
         return;
     const QStringList filePaths = fileDialog.selectedFiles();
@@ -350,7 +349,6 @@ void ImageBatchImportDialog::onLoadRecipe()
         tr("图片帧导入方案 (*.json);;JSON 文件 (*.json)"));
     fileDialog.setAcceptMode(QFileDialog::AcceptOpen);
     fileDialog.setFileMode(QFileDialog::ExistingFile);
-    fileDialog.setOption(QFileDialog::DontUseNativeDialog);
     if (fileDialog.exec() != QDialog::Accepted ||
         fileDialog.selectedFiles().isEmpty())
     {
@@ -405,7 +403,6 @@ void ImageBatchImportDialog::onSaveRecipe()
     fileDialog.setDefaultSuffix(QStringLiteral("json"));
     fileDialog.selectFile(QStringLiteral(
         "jxqy-image-frame-import-recipe.json"));
-    fileDialog.setOption(QFileDialog::DontUseNativeDialog);
     if (fileDialog.exec() != QDialog::Accepted ||
         fileDialog.selectedFiles().isEmpty())
     {

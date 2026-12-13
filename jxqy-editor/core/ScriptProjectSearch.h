@@ -15,6 +15,7 @@ struct ScriptProjectSearchOptions
     bool caseSensitive = false;
     bool wholeWords = false;
     bool regularExpression = false;
+    bool includeDependencies = false;
 };
 
 struct ScriptProjectSearchIssue
@@ -33,6 +34,7 @@ struct ScriptProjectSearchFileResult
     QByteArray originalSha256;
     QByteArray replacementBytes;
     int matchCount = 0;
+    bool inherited = false;
 
     bool hasChanges() const;
 };

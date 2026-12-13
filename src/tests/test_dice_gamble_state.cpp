@@ -92,10 +92,11 @@ int main()
 	state.update(4000);
 	ok = check(state.playerMoney() == std::numeric_limits<int>::max() && state.npcMoney() == 0,
 		"large dice bankrolls settle without signed overflow") && ok;
-	ok = check(outcome.playerTalk.rfind("好运连连，对子……", 0) == 0,
-		"player talk includes MG pair prefix") && ok;
-	ok = check(outcome.npcTalk.rfind("顺子……", 0) == 0,
-		"NPC talk includes MG straight prefix") && ok;
+	ok = check(outcome.playerTalk ==
+		"好运连连，对子……一时的输赢并不重要，重要的是在重重的博弈中，不要迷失自己",
+		"player talk separates the MG pair prefix and omits terminal punctuation") && ok;
+	ok = check(outcome.npcTalk == "顺子……没银两了我这有，再来一局怎么样",
+		"NPC talk separates the MG straight prefix and omits terminal punctuation") && ok;
 
 	return ok ? 0 : 1;
 }

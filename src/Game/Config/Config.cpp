@@ -10,7 +10,7 @@
 
 namespace
 {
-constexpr int TouchLayoutVersion = 2;
+constexpr int TouchLayoutVersion = static_cast<int>(TouchLayout::PlacementFormat::Pixels);
 constexpr long MaximumTouchLayoutUnits = 100000;
 constexpr const char* TouchLayoutSection = "TouchLayout";
 #if defined(__MOBILE__)
@@ -75,10 +75,12 @@ TouchLayout::Settings loadTouchLayout(const INIReader& ini)
 {
 	TouchLayout::Settings settings;
 	const long version = ini.GetInteger(TouchLayoutSection, "Version", 0);
-	if (version != 1 && version != TouchLayoutVersion)
+	if (version < 1 || version > TouchLayoutVersion)
 	{
 		return settings;
 	}
+	settings.placementFormat = version == 1 ? TouchLayout::PlacementFormat::SafeAreaRatio
+		: static_cast<TouchLayout::PlacementFormat>(version);
 	if (version == 1)
 	{
 		if (ini.Get(TouchLayoutSection, "Preset", "") == "Compact")
@@ -111,8 +113,8 @@ TouchLayout::Settings loadTouchLayout(const INIReader& ini)
 		const long x = ini.GetInteger(section, "InsetX", -1);
 		const long y = ini.GetInteger(section, "InsetY", -1);
 		const long diameter = ini.GetInteger(section, "Diameter", 0);
-		const long maximumSize = control == TouchLayout::Control::FastInteractions
-			? MaximumTouchLayoutUnits : TouchLayout::CoordinateUnit;
+		const long maximumSize = version == TouchLayoutVersion || control == TouchLayout::Control::FastInteractions
+			? MaximumTouchLayoutUnits : TouchLayout::LegacyCoordinateUnit;
 		if ((anchor == "BottomLeft" || anchor == "BottomRight")
 			&& x >= 0 && x <= MaximumTouchLayoutUnits
 			&& y >= 0 && y <= MaximumTouchLayoutUnits
@@ -129,7 +131,8 @@ TouchLayout::Settings loadTouchLayout(const INIReader& ini)
 
 void saveTouchLayout(INIReader& ini, const TouchLayout::Settings& settings)
 {
-	ini.SetInteger(TouchLayoutSection, "Version", TouchLayoutVersion);
+	// Before the first gameplay window is available, keep any pending legacy values in their original units.
+	ini.SetInteger(TouchLayoutSection, "Version", static_cast<int>(settings.placementFormat));
 	ini.SetInteger(TouchLayoutSection, "SkillCount", settings.skillCount);
 	ini.Set(TouchLayoutSection, "SkillSlots", skillSlotsText(settings.skillSlots));
 	ini.SetInteger(TouchLayoutSection, "MedicineCount", settings.medicineCount);
@@ -161,6 +164,18 @@ void saveTouchLayout(INIReader& ini, const TouchLayout::Settings& settings)
 		}
 	}
 }
+
+bool writeConfig(INIReader& ini)
+{
+	std::string configText = ini.saveToString();
+	if (!File::writeSharedApplicationFile(CONFIG_INI, configText.data(),
+		static_cast<int>(configText.size())))
+	{
+		GameLog::write("Can not save shared application config %s\n", CONFIG_INI);
+		return false;
+	}
+	return true;
+}
 }
 
 FullScreenMode Config::fullScreenMode = FullScreenMode::window;
@@ -172,6 +187,7 @@ bool Config::loadAsync = false;
 bool Config::loadAsync = true;
 #endif
 bool Config::externalResourcesEnabled = false;
+bool Config::automaticUpdateCheckEnabled = true;
 #if defined(__ANDROID__)
 bool Config::closeAndroidProcessOnExit = false;
 #endif
@@ -237,6 +253,7 @@ void Config::load()
 	playerAlpha = ini.GetBoolean("game", "playeralpha", playerAlpha);
 	loadAsync = ini.GetBoolean("game", "loadAsync", loadAsync);
 	externalResourcesEnabled = ini.GetBoolean("game", "externalresources", externalResourcesEnabled);
+	automaticUpdateCheckEnabled = ini.GetBoolean("game", "automaticupdatecheck", true);
 #if defined(__ANDROID__)
 	closeAndroidProcessOnExit = ini.GetBoolean("game", "closeandroidprocessonexit", false);
 #endif
@@ -287,6 +304,31 @@ void Config::load()
 	Engine::getInstance()->setSoundVolume(soundVolume);
 }
 
+void Config::migrateTouchLayout(const Rect& safeArea, const Rect& window)
+{
+	if (touchLayout.placementFormat == TouchLayout::PlacementFormat::Pixels)
+	{
+		return;
+	}
+	TouchLayout::rebaseLegacyPlacements(touchLayout, safeArea, window);
+	if (touchLayout.placementFormat != TouchLayout::PlacementFormat::Pixels)
+	{
+		return;
+	}
+
+	// Only rewrite the layout. Other preferences may still be initializing.
+	std::unique_ptr<char[]> configData;
+	int configLength = 0;
+	if (!File::readSharedApplicationFile(CONFIG_INI, configData, configLength))
+	{
+		GameLog::write("Can not read shared application config for touch layout migration\n");
+		return;
+	}
+	INIReader ini(configData);
+	saveTouchLayout(ini, touchLayout);
+	writeConfig(ini);
+}
+
 bool Config::save()
 {
 	LogicalResolutionPolicy::constrain(windowWidth, windowHeight);
@@ -299,6 +341,7 @@ bool Config::save()
 	ini.SetBoolean("game", "loadAsync", loadAsync);
 	ini.SetBoolean("game", "playeralpha", playerAlpha);
 	ini.SetBoolean("game", "externalresources", externalResourcesEnabled);
+	ini.SetBoolean("game", "automaticupdatecheck", automaticUpdateCheckEnabled);
 #if defined(__ANDROID__)
 	ini.SetBoolean("game", "closeandroidprocessonexit", closeAndroidProcessOnExit);
 #endif
@@ -347,14 +390,7 @@ bool Config::save()
 	ini.SetInteger("game", "windowwidth", windowWidth);
 	ini.SetInteger("game", "windowheight", windowHeight);
 	ini.SetInteger("game", "display", display);
-	std::string configText = ini.saveToString();
-	if (!File::writeSharedApplicationFile(CONFIG_INI, configText.data(),
-		static_cast<int>(configText.size())))
-	{
-		GameLog::write("Can not save shared application config %s\n", CONFIG_INI);
-		return false;
-	}
-	return true;
+	return writeConfig(ini);
 }
 
 float Config::getMusicVolume()

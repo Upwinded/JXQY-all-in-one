@@ -199,6 +199,7 @@ bool GoodsShopEditorWindow::openFile(const QString& requestedPath)
 
     filePath = logicalPath;
     loadedSourcePath = sourcePath;
+    findChild<QTabWidget*>("goodsShopCatalogTabs")->setCurrentIndex(kind == GoodsShopDocumentKind::Shop ? 1 : 0);
     QFile input(sourcePath);
     loadedBytes = input.open(QIODevice::ReadOnly) ? input.readAll() : QByteArray();
     undoStack->clear();
@@ -211,9 +212,18 @@ bool GoodsShopEditorWindow::openFile(const QString& requestedPath)
 
 bool GoodsShopEditorWindow::saveFile()
 {
+    return saveDocument(false);
+}
+
+bool GoodsShopEditorWindow::saveDocument(bool saveAs)
+{
     if (filePath.isEmpty() || kind == GoodsShopDocumentKind::None)
         return false;
     commitPendingGoodsEditors();
+    if (!saveAs && loadedSourcePath != filePath && !hasUnsavedChanges())
+        return true;
+    if (!saveAs && !EditorSaveConfirmation::checkDependency(this, assetsBasePath, loadedSourcePath, filePath))
+        return false;
     QString error;
     bool saved = false;
     if (!assetsBasePath.isEmpty())
@@ -261,7 +271,7 @@ bool GoodsShopEditorWindow::saveAsFile(const QString& requestedPath)
     }
     const QString previousPath = filePath;
     filePath = normalized;
-    if (!saveFile())
+    if (!saveDocument(true))
     {
         filePath = previousPath;
         return false;
@@ -289,7 +299,7 @@ bool GoodsShopEditorWindow::duplicateCurrentGoodsTo(
         !authoringTarget(normalized, targetError))
     {
         if (errorMessage)
-            *errorMessage = tr("新物品必须保存到当前项目的物品目录。");
+            *errorMessage = tr("新物品必须保存到当前游戏的物品目录。");
         return false;
     }
     if (QFileInfo::exists(normalized))
@@ -431,8 +441,8 @@ GoodsShopEditorWindow::prepareAssetsPathSwitch(const QString& path) const
         return Decision::Ready;
     const QMessageBox::StandardButton choice = QMessageBox::question(
         const_cast<GoodsShopEditorWindow*>(this),
-        tr("切换项目资源"),
-        tr("当前物品或商店已修改。切换项目资源前是否保存？"),
+        tr("切换游戏或资源目录"),
+        tr("当前物品或商店已修改。切换游戏或资源目录前是否保存？"),
         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
     return choice == QMessageBox::Save ? Decision::Save :
         choice == QMessageBox::Discard ? Decision::Discard :
@@ -889,12 +899,7 @@ void GoodsShopEditorWindow::setupConnections()
         [this]() { commitPendingGoodsEditors(); saveFile(); });
     connect(duplicateAction, &QAction::triggered,
             this, &GoodsShopEditorWindow::duplicateCurrentGoods);
-    connect(playtestAction, &QAction::triggered, this,
-        [this]()
-        {
-            commitPendingGoodsEditors();
-            emit playtestRequested();
-        });
+    connect(playtestAction, &QAction::triggered, this, &GoodsShopEditorWindow::requestPlaytest);
     connect(undoStack, &QUndoStack::indexChanged, this,
         [this]()
         {
@@ -1061,8 +1066,10 @@ void GoodsShopEditorWindow::setupConnections()
             updateShopButtons();
         });
     connect(shopItemsTable, &QTableWidget::cellDoubleClicked, this,
-        [this](int row, int)
+        [this](int row, int column)
         {
+            if (column == 3)
+                return;
             const QString path = goodsPathForReference(
                 shopDocument.item(row).iniFile);
             if (!path.isEmpty())
@@ -1175,6 +1182,12 @@ void GoodsShopEditorWindow::pushShopMutation(
     pushSnapshotChange(before, after, description);
 }
 
+void GoodsShopEditorWindow::requestPlaytest()
+{
+    commitPendingGoodsEditors();
+    emit playtestRequested();
+}
+
 void GoodsShopEditorWindow::commitPendingGoodsEditors()
 {
     if (refreshing || kind == GoodsShopDocumentKind::None || filePath.isEmpty())
@@ -1205,7 +1218,7 @@ void GoodsShopEditorWindow::refreshFromDocument()
     updateActionStates();
     fileSummaryLabel->setText(
         filePath.isEmpty()
-            ? tr("点击“新建”创建物品或商店，或从左侧选择已有内容。")
+            ? tr("双击左侧列表打开物品或商店，也可以新建。")
             : kind == GoodsShopDocumentKind::Goods
                 ? tr("正在编辑物品：%1").arg(
                       QFileInfo(filePath).fileName())
@@ -1493,7 +1506,10 @@ void GoodsShopEditorWindow::updateActionStates()
     redoAction->setEnabled(undoStack->canRedo() && !pending);
     duplicateAction->setEnabled(opened);
     playtestAction->setEnabled(opened);
-    editorStack->setEnabled(opened);
+    playtestAction->setToolTip(kind == GoodsShopDocumentKind::Shop
+        ? tr("进入试玩场景后直接打开当前商店")
+        : tr("把当前物品加入隔离试玩背包，再进入试玩场景"));
+    editorStack->setVisible(opened);
     if (referencesAction)
     {
         referencesAction->setEnabled(opened);
@@ -1544,44 +1560,18 @@ void GoodsShopEditorWindow::browseGoodsResource(GoodsTextField field)
 {
     if (assetsBasePath.isEmpty())
         return;
-    const QStringList folders = {
-        QStringLiteral("asf/goods"), QStringLiteral("mpc/goods")};
-    QString initialDirectory;
-    const auto providers = ResourcePackScanner::resolveContentRoots(assetsBasePath).roots;
-    for (const auto& provider : providers)
-    {
-        if (!provider.available) continue;
-        for (const QString& folder : folders)
-        {
-            const QString candidate = QDir(provider.rootPath).filePath(folder);
-            if (QDir(candidate).exists()) { initialDirectory = candidate; break; }
-        }
-        if (!initialDirectory.isEmpty()) break;
-    }
-    const QString selected = QFileDialog::getOpenFileName(
-        this, tr("选择物品图片"), initialDirectory,
-        tr("图片文件 (*.mpc *.asf *.imp *.img *.png);;所有文件 (*.*)"));
-    if (selected.isEmpty())
+    const QStringList folders = {"asf/goods", "mpc/goods"};
+    QString path;
+    if (FilePickerHelper::chooseResourceFile(this, assetsBasePath, folders,
+            {"*.mpc", "*.asf", "*.imp", "*.img", "*.png"}, {}, &path).isEmpty())
         return;
-    QString reference;
-    QStringList absoluteFolders;
-    bool valid = false;
-    for (const auto& provider : providers)
+    for (const auto& folder : folders)
     {
-        if (!provider.available) continue;
-        absoluteFolders.clear();
-        for (const QString& folder : folders) absoluteFolders.append(QDir(provider.rootPath).filePath(folder));
-        if (FilePickerHelper::makeResourceReference(provider.rootPath, absoluteFolders, selected, reference))
-        { valid = true; break; }
-    }
-    if (!valid)
-    {
-        QMessageBox::warning(
-            this, tr("无法选择资源"),
-            tr("请选择当前项目可用的物品图片。"));
+        if (!path.startsWith(folder + '/', Qt::CaseInsensitive))
+            continue;
+        pushGoodsTextChange(field, path.mid(folder.size() + 1).replace('/', '\\'), tr("修改物品图片"));
         return;
     }
-    pushGoodsTextChange(field, reference, tr("修改物品图片"));
 }
 
 void GoodsShopEditorWindow::duplicateCurrentGoods()
@@ -1754,13 +1744,7 @@ void GoodsShopEditorWindow::retranslateDynamicUi()
         redoAction->setText(tr("重做"));
     retranslateAuthoringActions();
     if (playtestAction)
-    {
         playtestAction->setText(tr("试玩当前内容"));
-        playtestAction->setToolTip(
-            documentKind() == GoodsShopDocumentKind::Goods
-                ? tr("把当前物品加入隔离试玩背包，再进入试玩场景")
-                : tr("进入试玩场景后直接打开当前商店"));
-    }
     if (QLabel* label = findChild<QLabel*>(
             QStringLiteral("goodsShopCatalogTitle")))
         label->setText(tr("物品与商店"));

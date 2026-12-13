@@ -370,6 +370,29 @@ int main()
 	ok = check(decoded.frames.size() == 1 && decoded.frames[0].pixelData.size() == 4 &&
 		decoded.frames[0].pixelData[3] == 128,
 		"SHD alpha keeps the repository conversion-chain value 128") && ok;
+	for (bool shadow : { false, true })
+	{
+		auto frames = makeMpcLikeFile(shadow ? "SHD File Ver2.0" : "MPC File Ver2.0",
+			2, 1, 1, shadow ? std::vector<uint8_t>{ 1 } : std::vector<uint8_t>{ 1, 0 }, !shadow);
+		const size_t table = shadow ? 128 : 132;
+		const int32_t start = static_cast<int32_t>(table + 8);
+		const auto decode = [&]()
+		{
+			return shadow ? PicDecoder::decodeSHD(frames.data(), static_cast<int>(frames.size()), decoded)
+				: PicDecoder::decodeMPC(frames.data(), static_cast<int>(frames.size()), decoded);
+		};
+		if (shadow) writeInt32(frames, 84, 256);
+		writeInt32(frames, table, start);
+		writeInt32(frames, table + 4, start);
+		ok = check(decode() && decoded.frames.size() == 2 &&
+			decoded.frames[0].pixelData == decoded.frames[1].pixelData &&
+			decoded.frames[0].pixelData.size() == 4,
+			"MPC and SHD permit shared absolute frame offsets") && ok;
+		writeInt32(frames, table + 4, start - 1);
+		ok = check(!decode(), "a frame cannot begin inside the offset table") && ok;
+		writeInt32(frames, table + 4, static_cast<int32_t>(frames.size()) - 19);
+		ok = check(!decode(), "a truncated second frame header fails before pixel allocation") && ok;
+	}
 	auto truncatedMpc = makeMpcLikeFile("MPC File Ver2.0", 1, 2, 1, { 2, 0 }, true);
 	ok = check(!PicDecoder::decodeMPC(truncatedMpc.data(), static_cast<int>(truncatedMpc.size()), decoded),
 		"truncated MPC palette run is rejected") && ok;

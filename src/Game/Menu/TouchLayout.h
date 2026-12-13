@@ -39,7 +39,15 @@ constexpr std::size_t index(Control control)
 }
 
 inline constexpr std::size_t ControlCount = index(Control::Count);
-inline constexpr int CoordinateUnit = 10000;
+// TouchLayout.Version. The original compact preset also used safe-area ratios.
+enum class PlacementFormat
+{
+	SafeAreaRatio = 2,
+	WindowRatio = 3,
+	Pixels = 4
+};
+
+inline constexpr int LegacyCoordinateUnit = 10000;
 
 struct Placement
 {
@@ -55,11 +63,12 @@ struct Settings
 	std::array<int, 5> skillSlots = { 0, 1, 2, 3, 4 };
 	int medicineCount = 0;
 	std::array<std::optional<Placement>, ControlCount> overrides{};
+	PlacementFormat placementFormat = PlacementFormat::Pixels;
 };
 
 struct Inputs
 {
-	Rect safeArea{};
+	Rect logicalWindow{};
 	std::array<Rect, ControlCount> controls{};
 	std::array<Rect, 4> fastInteractions{};
 	std::vector<Rect> occupiedAreas;
@@ -79,6 +88,9 @@ struct Layout
 // instead falls back to automatic placement and retains saved adjustments.
 Layout preview(const Inputs& inputs, const Settings& settings);
 Layout resolve(const Inputs& inputs, const Settings& settings);
-Placement toPlacement(const Rect& bounds, const Rect& safeArea);
+Rect resizeControl(Control control, const Rect& current, const Rect& original, int direction);
+Rect clampCustomBounds(Rect bounds, Control control, const Inputs& inputs);
+Placement toPlacement(const Rect& bounds, const Rect& window);
+void rebaseLegacyPlacements(Settings& settings, const Rect& safeArea, const Rect& window);
 const char* controlName(Control control);
 }

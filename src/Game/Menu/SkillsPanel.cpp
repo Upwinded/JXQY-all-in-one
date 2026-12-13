@@ -25,19 +25,31 @@ protected:
 		}
 	}
 
+	bool drawIcon() override
+	{
+		if (drawItem != nullptr)
+		{
+			return false;
+		}
+		if (RoundButton::drawIcon())
+		{
+			return true;
+		}
+
+		// Older common packages only provide the text label.
+		const int font = std::max(10, std::min(rect.w, rect.h) * 2 / 5);
+		const auto& image = labelTexture.get(engine, label, font, 0xFF191411);
+		int width = 0, height = 0;
+		if (image != nullptr && engine->getImageSize(image, width, height))
+		{
+			engine->drawImage(image, rect.x + (rect.w - width) / 2, rect.y + (rect.h - height) / 2);
+		}
+		return true;
+	}
+
 	void onDraw() override
 	{
 		RoundButton::onDraw();
-		if (drawItem == nullptr)
-		{
-			const int font = std::max(10, std::min(rect.w, rect.h) * 2 / 5);
-			const auto& image = labelTexture.get(engine, label, font, 0xFF191411);
-			int width = 0, height = 0;
-			if (image != nullptr && engine->getImageSize(image, width, height))
-			{
-				engine->drawImage(image, rect.x + (rect.w - width) / 2, rect.y + (rect.h - height) / 2);
-			}
-		}
 		if (drawItem != nullptr && drawItem->strImage != nullptr)
 		{
 			int width = 0, height = 0;
@@ -279,6 +291,7 @@ void SkillsPanel::init()
 		button->canCallBack = true;
 		button->image[0] = medicineBackgroundUp;
 		button->image[2] = medicineBackgroundDown;
+		medicine->setIcon("medicine" + std::to_string(index + 1));
 		medicine->label = u8"药" + std::to_string(index + 1);
 		button->visible = false;
 		addChild(button);

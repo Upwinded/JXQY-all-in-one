@@ -12,6 +12,7 @@
 #include <QWidget>
 
 #include <functional>
+#include <optional>
 
 class QAction;
 class QAudioOutput;
@@ -47,6 +48,8 @@ public:
     bool saveAsFile(const QString& filePath);
     bool hasUnsavedChanges() const;
     QString currentFilePath() const;
+    void requestPlaytest();
+    bool isEmptyEditor() const { return filePath.isEmpty(); }
     QString displayName() const;
     int selectedLevel() const;
     QString createMagicFile(const QString& name, bool copyCurrent,
@@ -90,6 +93,7 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+    bool saveDocument(bool saveAs);
     void setupUi();
     void setupActions();
     void setupConnections();
@@ -100,6 +104,9 @@ private:
     void retranslateLinkedEffects();
     void appendLinkedEdits(MagicDocument& pending) const;
     bool linkedInputsValid() const;
+    QString invalidLinkedInput() const;
+    void updateLinkedInputError();
+    void focusInvalidLinkedInput();
     QString linkedEditorValue(const QString& key) const;
     QWidget* createResourceCard(
         const QString& title,
@@ -121,6 +128,7 @@ private:
                             const QByteArray& after,
                             const QString& description);
     void commitPendingTextEditors();
+    const MagicDocument& levelEdits() const;
     QByteArray currentEditorBytes() const;
     void refreshFromDocument();
     void refreshLevelTable();
@@ -133,8 +141,7 @@ private:
     void updateWindowTitle();
     void updateActionStates();
     bool confirmSaveIfModified();
-    void browseResource(MagicTextField field, const QString& category,
-                        const QString& filter);
+    void browseResource(MagicTextField field, const QString& category);
     void playSound(MagicTextField field);
     QStringList imageCandidates(const QString& reference,
                                 const QString& category) const;
@@ -150,6 +157,7 @@ private:
     bool mutationReady(const QStringList& paths, QString& error) const;
 
     MagicDocument document;
+    std::optional<MagicDocument> pendingLevels;
     QString filePath;
     QString assetsBasePath;
     QString loadedSourcePath;

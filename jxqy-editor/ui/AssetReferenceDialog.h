@@ -31,7 +31,7 @@ private:
 
     QLabel* m_summaryLabel = nullptr;
     QLineEdit* m_searchEdit = nullptr;
-    QCheckBox* m_missingOnlyCheckBox = nullptr;
+    QCheckBox* m_issuesOnlyCheckBox = nullptr;
     QTableWidget* m_table = nullptr;
     QString m_selectedSourceFile;
     int m_selectedLineNumber = 0;

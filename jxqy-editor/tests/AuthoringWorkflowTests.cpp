@@ -6,6 +6,7 @@
 #include "../ui/ScriptEditorWindow.h"
 #include "../ui/NpcDataEditorWindow.h"
 #include "../ui/MapEditorWindow.h"
+#include "../ui/MapRenderCanvas.h"
 #include "../ui/ImageEditorWindow.h"
 
 #include <QApplication>
@@ -36,7 +37,7 @@ bool fixture(const QString& root)
 
 bool scriptsAndLists()
 {
-    QTemporaryDir directory;
+    QTemporaryDir directory(QDir::current().filePath("case-XXXXXX"));
     const QString root = directory.path();
     if (!check(fixture(root), "create workflow fixture")) return false;
     QString error;
@@ -87,7 +88,7 @@ bool scriptsAndLists()
 
 bool copyMap()
 {
-    QTemporaryDir directory;
+    QTemporaryDir directory(QDir::current().filePath("case-XXXXXX"));
     const QString root = directory.path();
     if (!check(fixture(root) && writeUtf8TextFile(root + "/ini/save/people.npc", "[Head]\nMap=first.map\nCount=0\n") &&
         writeUtf8TextFile(root + "/script/map/first/talk.txt", "[Name]\n[hello]\n1=hello\n"), "create map copy fixture")) return false;
@@ -109,7 +110,7 @@ bool copyMap()
 
 bool imageFrames()
 {
-    QTemporaryDir directory;
+    QTemporaryDir directory(QDir::current().filePath("case-XXXXXX"));
     QImage red(12, 12, QImage::Format_ARGB32); red.fill(Qt::red);
     QImage green(12, 12, QImage::Format_ARGB32); green.fill(Qt::green);
     QImage blue(12, 12, QImage::Format_ARGB32); blue.fill(Qt::blue);
@@ -136,7 +137,7 @@ bool imageFrames()
 
 bool inheritedMapContent()
 {
-    QTemporaryDir directory;
+    QTemporaryDir directory(QDir::current().filePath("case-XXXXXX"));
     const QString base = directory.filePath("base");
     const QString project = directory.filePath("project");
     if (!check(QDir().mkpath(base + "/mpc/map") && fixture(base) && QDir().mkpath(project) &&
@@ -144,7 +145,7 @@ bool inheritedMapContent()
         writeUtf8TextFile(directory.filePath("resources.ini"), "[Collection]\nCommonPath=common\n") &&
         writeUtf8TextFile(base + "/game_profile.ini", "[Game]\nId=WORKFLOW_BASE\nName=Base\nType=1\nVersion=1.0.0\n") &&
         writeUtf8TextFile(project + "/game_profile.ini", "[Game]\nId=WORKFLOW_PROJECT\nName=Project\nType=1\nVersion=1.0.0\n[Resource]\nDependencyId=WORKFLOW_BASE\n") &&
-        writeUtf8TextFile(base + "/ini/save/first.npc", "[Head]\nMap=first.map\nCount=0\n") &&
+        writeUtf8TextFile(base + "/ini/save/first.npc", "[Head]\nMap=first.map\nCount=1\n[NPC000]\nName=Merchant\nMapX=1\nMapY=1\n") &&
         writeUtf8TextFile(base + "/ini/save/first.obj", "[Head]\nMap=first.map\nCount=0\n"), "create dependency map fixture")) return false;
     const auto red = makeSinglePixelMpc(QColor(Qt::red));
     const auto blue = makeSinglePixelMpc(QColor(Qt::blue));
@@ -165,9 +166,27 @@ bool inheritedMapContent()
         "dependency map adopts project save target")) return false;
     map.findChild<QCheckBox*>("mapSaveNpcWithMapCheck")->setChecked(true);
     map.findChild<QCheckBox*>("mapSaveObjectWithMapCheck")->setChecked(true);
+    if (!check(map.saveMapFile() && !QFileInfo::exists(project + "/map/first.map") &&
+        !QFileInfo::exists(project + "/ini/save/first.npc") && !QFileInfo::exists(project + "/ini/save/first.obj"),
+        "viewing an inherited map and saving it unchanged creates no files")) return false;
+    const QString npc = "/ini/save/first.npc";
+    const QByteArray originalNpc = readRawFile(base + npc);
+    QMetaObject::invokeMethod(&map, "onEntityMoveStarted", Qt::DirectConnection,
+        Q_ARG(int, 0), Q_ARG(bool, true), Q_ARG(int, 1), Q_ARG(int, 1));
+    auto& merchant = map.findChild<MapRenderCanvas*>()->getNpcListRef().at(0);
+    merchant.mapX = 3;
+    merchant.mapY = 2;
+    QMetaObject::invokeMethod(&map, "onEntityMoved", Qt::DirectConnection,
+        Q_ARG(int, 0), Q_ARG(bool, true), Q_ARG(int, 3), Q_ARG(int, 2));
+    if (!check(map.saveMapFile() && !QFileInfo::exists(project + "/map/first.map") &&
+        readRawFile(project + npc).contains("MapX=3") && readRawFile(base + npc) == originalNpc &&
+        !QFileInfo::exists(project + "/ini/save/first.obj"), "moving an NPC only writes the NPC list")) return false;
+    const auto savedNpc = readRawFile(project + npc);
+    map.getMapEditorRef().setTileObstacle(2, 2, 99);
+    QMetaObject::invokeMethod(&map, "onTileEdited", Qt::DirectConnection, Q_ARG(int, 2), Q_ARG(int, 2));
     if (!check(map.saveMapFile() && QFileInfo(project + "/map/first.map").isFile() &&
-        QFileInfo(project + "/ini/save/first.npc").isFile() && QFileInfo(project + "/ini/save/first.obj").isFile() &&
-        readRawFile(base + "/map/first.map") == original, "save inherited map and lists to project only")) return false;
+        readRawFile(project + npc) == savedNpc && !QFileInfo::exists(project + "/ini/save/first.obj") &&
+        readRawFile(base + "/map/first.map") == original, "only the modified map is overridden")) return false;
     const QString scriptSource = base + "/script/common/inherited.lua";
     const QString scriptTarget = project + "/script/common/inherited.lua";
     const QByteArray originalScript("say(\"base\")\n");
@@ -177,6 +196,7 @@ bool inheritedMapContent()
     QString error;
     if (!check(script.openFile(scriptSource) && script.currentFilePath() == scriptSource &&
         !script.renameContentFile("base-renamed.lua", &error), "inherited script keeps actual source identity and protects base rename")) return false;
+    if (!check(script.saveFile() && !QFileInfo::exists(scriptTarget), "clean inherited script stays inherited")) return false;
     script.findChild<ScriptEditor*>()->insertPlainText("-- local edit\n");
     if (!check(QMetaObject::invokeMethod(&script, "onSaveFile", Qt::DirectConnection) &&
         script.currentFilePath() == scriptTarget && readRawFile(scriptTarget).contains("-- local edit") &&
@@ -189,7 +209,8 @@ int main(int argc, char** argv)
 {
     QApplication application(argc, argv);
     QTemporaryDir work;
-    QDir::setCurrent(work.path());
+    // Game discovery scans sibling directories. Keep fixtures out of the shared system temp root.
+    if (!work.isValid() || !QDir::setCurrent(work.path())) return 1;
     application.setProperty("configFilePath", work.filePath("editor_config.ini"));
     bool unexpectedDialog = false;
     QTimer modalGuard;

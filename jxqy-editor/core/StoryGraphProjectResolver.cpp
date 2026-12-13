@@ -662,7 +662,7 @@ private:
                         "story_graph.project.roots_rejected"),
                     QCoreApplication::translate(
                         "StoryGraphProjectResolver",
-                        "剧情图有序内容根身份、顺序或序号无效"));
+                        "游戏或依赖目录的标识、顺序或编号无效"));
             }
             rootKeys.insert(
                 root.portableRootKey);
@@ -684,7 +684,7 @@ private:
                     "story_graph.project.entry_root_missing"),
                 QCoreApplication::translate(
                     "StoryGraphProjectResolver",
-                    "剧情图入口脚本不属于给定的有序内容根"),
+                    "入口脚本不在当前游戏或依赖目录中"),
                 request.entrySource.identity);
         }
 
@@ -745,7 +745,7 @@ private:
                         "story_graph.project.open_snapshot_rejected"),
                     QCoreApplication::translate(
                         "StoryGraphProjectResolver",
-                        "打开脚本快照必须精确属于活动内容根"),
+                        "已打开的脚本必须来自当前游戏目录"),
                     snapshot.identity);
             }
             const QString key =
@@ -813,7 +813,7 @@ private:
                 "story_graph.project.cancelled"),
             QCoreApplication::translate(
                 "StoryGraphProjectResolver",
-                "剧情图项目分析已取消"),
+                "已取消游戏剧情分析"),
             StoryGraphSourceIdentity(),
             StoryGraphSourceRange(),
             QString(),
@@ -2124,7 +2124,7 @@ private:
                     resolution.message =
                         QCoreApplication::translate(
                             "StoryGraphProjectResolver",
-                            "剧情图项目分析已取消");
+                            "已取消游戏剧情分析");
                     return resolution;
                 }
 
@@ -2240,7 +2240,7 @@ private:
                 "地图上下文不确定，脚本目标只能标记为潜在关系")
             : QCoreApplication::translate(
                 "StoryGraphProjectResolver",
-                "有序内容根中未找到脚本目标");
+                "当前游戏和依赖目录中都找不到目标脚本");
         return resolution;
     }
 

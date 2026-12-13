@@ -10,6 +10,7 @@
 #include "../Game/Data/NPC.h"
 #include "../Game/Data/NPCAction/NPCActionManager.h"
 #include "../Game/GameManager/GameManager.h"
+#include "../Game/Menu/Menu.h"
 #include "../Game/Menu/GoodsMenu.h"
 #include "../Game/Menu/MsgBox.h"
 #include "../Game/Menu/PracticeMenu.h"
@@ -402,6 +403,98 @@ bool runEffectPathWidthTest()
 				"point-path carry modes retain zero wall edge offsets") && ok;
 		}
 	}
+	return ok;
+}
+
+template<typename Actor>
+bool checkStatusActionTiming()
+{
+	class TimedActor : public Actor
+	{
+	public:
+		using NPC::updateActionWithStatus;
+		UTime actionTime = 0;
+		void updateAction(UTime elapsed) override { actionTime += elapsed; }
+	};
+	auto actor = std::make_shared<TimedActor>();
+	actor->setTime(1000);
+	actor->petrified = actor->immobilized = actor->frozen = true;
+	actor->petrifiedLastTime = 13;
+	actor->updateActionWithStatus(10);
+	bool ok = check(actor->actionTime == 0 && actor->petrifiedLastTime == 3 &&
+		!actor->immobilized && !actor->frozen, "petrification overrides other action delays");
+	ok = check(actor->updateActionWithStatus(10) == 10 && actor->actionTime == 7 &&
+		!actor->petrified, "only the remaining action time runs after petrification") && ok;
+	actor->immobilized = true;
+	actor->immobilizedLastTime = 4;
+	ok = check(actor->updateActionWithStatus(10) == 10 && actor->actionTime == 13 &&
+		!actor->immobilized, "immobilization expires partway through the frame") && ok;
+	actor->frozen = true;
+	actor->frozenLastTime = 14;
+	ok = check(actor->updateActionWithStatus(9) == 4 && actor->frozenLastTime == 5 &&
+		actor->actionTime == 17, "an odd frozen frame advances by half rounded down") && ok;
+	ok = check(actor->updateActionWithStatus(10) == 8 && !actor->frozen &&
+		actor->actionTime == 25, "only the frozen portion slows the final frame") && ok;
+	actor->nowAction = acDeath;
+	actor->frozen = true;
+	actor->frozenLastTime = 100;
+	return check(actor->updateActionWithStatus(10) == 10 && !actor->frozen &&
+		actor->actionTime == 35, "death is not delayed by freezing") && ok;
+}
+
+bool runMagicBatchPauseTest(GameManager& game)
+{
+	auto& manager = *game.effectManager;
+	auto magic = std::make_shared<Magic>();
+	const Point from = { 12, 12 };
+	const Point to = { 12, 14 };
+	magic->level[1].moveKind = mmkRegion;
+	manager.setPaused(true);
+	auto wave = Magic::addWaveEffect(magic, game.player, from, to, 1, 0, 0, lkSelf);
+	bool ok = check(manager.isPaused() && wave.size() == 15 && wave[0]->waitTime == 0 &&
+		wave[5]->waitTime == 60 && wave[10]->waitTime == 120, "wave preserves pause and row delays");
+	manager.setPaused(false);
+	auto vee = Magic::addVTypeEffect(magic, game.player, from, to, 1, 0, 0, lkSelf);
+	ok = check(!manager.isPaused() && vee.size() == 5 && vee[1]->waitTime == vee[2]->waitTime &&
+		vee[3]->waitTime > vee[1]->waitTime, "V-shaped rows start in pairs and release their pause") && ok;
+	manager.freeResource();
+
+	class CounterTarget : public NPC
+	{
+	public:
+		bool nestedPause = false;
+		void directHurt(std::shared_ptr<Effect> effect) override
+		{
+			auto& effects = *gm->effectManager;
+			const auto count = effects.effectList.size();
+			const bool paused = effects.isPaused();
+			NPC::directHurt(effect);
+			nestedPause = paused && effects.isPaused() && effects.effectList.size() == count + 5;
+		}
+	};
+	auto target = std::make_shared<CounterTarget>();
+	target->kind = nkBattle;
+	target->relation = nrHostile;
+	target->lifeMax = target->life = 1000;
+	target->attackLevel = 4;
+	target->magicToUseWhenBeAttacked = std::make_shared<Magic>();
+	target->magicToUseWhenBeAttacked->loadSucceeded = true;
+	target->magicToUseWhenBeAttacked->level[4].moveKind = mmkSector;
+	game.npcManager->addNPC(target);
+	target->setPosition(game.player->getPosition(), false);
+	auto existing = std::make_shared<Effect>();
+	manager.addEffect(existing);
+	existing->setPaused(true);
+	game.player->setPaused(true);
+	magic->level[1].moveKind = mmkFullScreen;
+	Magic::addEffect(magic, game.player, from, to, 1, 20, 0, lkSelf, target);
+	ok = check(target->nestedPause && !manager.isPaused(),
+		"a sector counterattack preserves the full-screen damage pause until the outer batch ends") && ok;
+	ok = check(existing->isPaused() && game.player->isPaused() && !game.npcManager->isPaused(),
+		"full-screen playback restores each prior pause independently") && ok;
+	game.player->setPaused(false);
+	manager.freeResource();
+	game.npcManager->deleteNPC(0);
 	return ok;
 }
 
@@ -2553,19 +2646,19 @@ bool runInsufficientResourceMessageTest(GameManager& gameManager)
 	player.thew = 100;
 	player.life = 100;
 	bool ok = check(!player.tryConsumeMagicCost(magic, 1, true)
-		&& gameManager.menu->messageBox->currentMessage == "内力不足!",
+		&& gameManager.menu->messageBox->currentMessage == "内力不足",
 		"magic cost reports insufficient mana");
 
 	player.mana = 100;
 	player.thew = 0;
 	ok = check(!player.tryConsumeMagicCost(magic, 1, true)
-		&& gameManager.menu->messageBox->currentMessage == "体力不足!",
+		&& gameManager.menu->messageBox->currentMessage == "体力不足",
 		"shared trilogy magic cost reports insufficient stamina") && ok;
 
 	player.thew = 100;
 	player.canUseMana = false;
 	ok = check(!player.tryConsumeMagicCost(magic, 1, true)
-		&& gameManager.menu->messageBox->currentMessage == "内力不足!",
+		&& gameManager.menu->messageBox->currentMessage == "内力不足",
 		"LimitMana reports why magic use is blocked") && ok;
 	player.canUseMana = true;
 	return ok;
@@ -3189,6 +3282,10 @@ bool runTerminalMagicExperienceTest(GameManager& gameManager, const std::filesys
 	auto& manager = gameManager.magicManager;
 	manager.configureLayout();
 	gameManager.menu->practiceMenu = std::make_shared<PracticeMenu>();
+	const auto previousMessageBox = gameManager.menu->messageBox;
+	const std::string previousDisplayName = gameManager.player->showName;
+	gameManager.menu->messageBox = std::make_shared<MsgBox>();
+	gameManager.player->showName = u8"当前角色";
 	gameManager.varList.ensureInitialized();
 	bool ok = true;
 	int cases = 0;
@@ -3255,6 +3352,7 @@ bool runTerminalMagicExperienceTest(GameManager& gameManager, const std::filesys
 				if (terminalLevel == 1) continue;
 				const int threshold = 100 + (terminalLevel - 1) * 50;
 				info = reset(terminalLevel - 1, threshold - 1);
+				gameManager.menu->messageBox->currentMessage.clear();
 				if (!check(info != nullptr, "learn the pre-terminal experience fixture") || !award(amount)) return false;
 				const bool advances = amount > 0;
 				ok = check(info->level == terminalLevel - (advances ? 0 : 1)
@@ -3262,6 +3360,10 @@ bool runTerminalMagicExperienceTest(GameManager& gameManager, const std::filesys
 						static_cast<int64_t>(threshold) - 1 + amount, (std::numeric_limits<int>::max)()))
 					&& info->remainColdMilliseconds == 77,
 					"entering a zero-threshold level preserves the accumulated award") && ok;
+				const std::string expectedMessage = advances && route != 0
+					? u8"当前角色的“TerminalExperience”等级提升了" : "";
+				ok = check(gameManager.menu->messageBox->currentMessage == expectedMessage,
+					"practice and use advancement report the current character and the learned spell") && ok;
 				++cases;
 			}
 			if (terminalLevel == 3)
@@ -3274,6 +3376,8 @@ bool runTerminalMagicExperienceTest(GameManager& gameManager, const std::filesys
 			}
 		}
 	}
+	gameManager.player->showName = previousDisplayName;
+	gameManager.menu->messageBox = previousMessageBox;
 	std::cout << "Terminal magic experience:\troutes=3\tcases=" << cases << "\tpassed=" << ok << std::endl;
 	return ok;
 }
@@ -3596,6 +3700,16 @@ bool runFriendlySelfMagicTargetTest(GameManager& gameManager)
 		player->getPosition(), 1, 0, 0, lkSelf, 0);
 	ok = check(effects.size() == 1 && effects.front()->user.lock() == player,
 		"direct self-effect callers such as level-up effects retain their original owner") && ok;
+
+	const bool originalFriendlyTargetPolicy = gameManager.global.feature.allowFriendlyMagicTargets;
+	gameManager.global.feature.allowFriendlyMagicTargets = false;
+	magic->level[1].specialKind = mskAddDamageReduceShield;
+	effects = cast(recipient);
+	ok = check(!magic->supportsFriendlyTarget(1) && effects.size() == 1
+		&& effects.front()->user.lock() == player && player->shieldEffects.size() == 1
+		&& player->shieldEffects.front().lock() == effects.front() && recipient->shieldEffects.empty(),
+		"an original self shield protects its caster even if a caller supplied a friendly target") && ok;
+	gameManager.global.feature.allowFriendlyMagicTargets = originalFriendlyTargetPolicy;
 
 	gameManager.effectManager->effectList = originalEffects;
 	SceneFixtureMembers::replace(*gameManager.npcManager, originalNpcs);
@@ -4056,6 +4170,9 @@ bool runMagicDerivedRuntimeTests()
 	ok = runExplodeMagicLevelLoadingTest(root, copiedParent) && ok;
 	ok = runMagicLevelRuntimeTest(root) && ok;
 	GameManager gameManager;
+	ok = checkStatusActionTiming<NPC>() && ok;
+	ok = checkStatusActionTiming<Player>() && ok;
+	ok = runMagicBatchPauseTest(gameManager) && ok;
 	ok = runEffectInitialDirectionTest(gameManager) && ok;
 	ok = runExplicitAttackDistanceContract() && ok;
 	ok = runSelfMagicLifetimeContract(gameManager) && ok;
@@ -4623,7 +4740,10 @@ bool runProductionSupportCastExperienceTests()
 		const auto mode = game.global.supportMagicExperienceMode;
 		auto& manager = game.magicManager;
 		manager.configureLayout();
-		auto* learned = manager.addPrimaryMagic(spell.file, false, false);
+		game.player->npcName = u8"角色原名";
+		game.player->showName = u8"当前角色";
+		game.menu->messageBox = std::make_shared<MsgBox>();
+		auto* learned = manager.addPrimaryMagic(spell.file, true, false);
 		if (!check(learned && learned->magic && learned->level == 1
 			&& learned->magic->level[1].moveKind == mmkSelf
 			&& learned->magic->level[1].specialKind == spell.specialKind
@@ -4632,6 +4752,9 @@ bool runProductionSupportCastExperienceTests()
 		{
 			return false;
 		}
+		ok = check(game.menu->messageBox->currentMessage ==
+			u8"当前角色学会了“" + learned->magic->name + u8"”",
+			"learning a real magic shows the active character name and a quoted magic name") && ok;
 		const int slot = manager.bottomIndex(0);
 		auto& shortcut = manager.magicList[slot];
 		std::swap(shortcut, *learned);
@@ -5047,6 +5170,8 @@ bool runMagicExperienceTests()
 		&& !gameManager.player->canPayRunThewCost(),
 		"disabling cheat mode also clears unlimited resources") && ok;
 	gameManager.setCheatModeEnabled(true);
+	gameManager.menu->messageBox = std::make_shared<MsgBox>();
+	gameManager.player->showName = u8"当前角色";
 	for (const auto& [thresholdMode, expectedExperience] :
 		std::initializer_list<std::pair<LevelUpThresholdMode, int>>{
 			{ LevelUpThresholdMode::GreaterThanOrEqual, 100 },
@@ -5065,8 +5190,10 @@ bool runMagicExperienceTests()
 				&& gameManager.player->level == 2
 				&& gameManager.player->exp == expectedExperience
 				&& gameManager.player->levelUpExp == 200
+				&& gameManager.menu->messageBox->currentMessage
+					== u8"当前角色的等级得到提升"
 				&& gameManager.menu->systemNotice->currentMessage
-					== u8"系统：角色已提升至2级",
+					== u8"系统：当前角色已提升至2级",
 			"cheat player-level increase honors the configured threshold and triggers normal leveling") && ok;
 	}
 	const int maximumLevelExperience = gameManager.player->exp;
@@ -5105,7 +5232,7 @@ bool runMagicExperienceTests()
 			&& gameManager.magicManager.magicList[
 				static_cast<std::size_t>(practiceIndex)].exp == 100
 			&& gameManager.menu->systemNotice->currentMessage
-				== u8"系统：Cheat Practice已提升至2级",
+				== u8"系统：当前角色的“Cheat Practice”已提升至2级",
 		"cheat practice-magic increase adds required experience through normal leveling") && ok;
 	ok = check(
 		gameManager.performCheatAction(
@@ -5123,7 +5250,9 @@ bool runMagicExperienceTests()
 		!gameManager.performCheatAction(
 			GameManager::CheatAction::IncreasePracticeMagicLevel)
 			&& maximumLevelPracticeMagic.level == MAGIC_MAX_LEVEL
-			&& maximumLevelPracticeMagic.exp == maximumLevelMagicExperience,
+			&& maximumLevelPracticeMagic.exp == maximumLevelMagicExperience
+			&& gameManager.menu->systemNotice->currentMessage
+				== u8"系统：“Cheat Practice”已达到最高等级",
 		"cheat practice-magic increase does nothing at maximum magic level") && ok;
 	maximumLevelPracticeMagic.level = 1;
 	maximumLevelPracticeMagic.exp = 25;

@@ -1,5 +1,6 @@
 #include "Script.h"
 #include "../GameManager/GameManager.h"
+#include "../Config/Config.h"
 #include "../../Engine/Engine.h"
 #include "../../File/ResourcePathSafety.h"
 #include "../../Launch/EditorRunRuntimeTraceWriter.h"

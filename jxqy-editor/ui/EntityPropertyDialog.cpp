@@ -62,7 +62,8 @@ EntityPropertyDialog::EntityPropertyDialog(QWidget* parent)
     kindCombo->addItem(tr("5 - 事件NPC"), 5);
     kindCombo->addItem(tr("6 - 怕人动物"), 6);
     kindCombo->addItem(tr("7 - 飞行NPC"), 7);
-    commonForm->addRow(tr("种类"), kindCombo);
+    npcKindLabel = new QLabel(tr("种类"));
+    commonForm->addRow(npcKindLabel, kindCombo);
 
     scriptFileEdit = new QLineEdit();
     scriptFileEdit->setObjectName("entityScriptFileEdit");
@@ -500,6 +501,8 @@ void EntityPropertyDialog::setEntity(const MapEntityData& entity)
         combo->setCurrentIndex(index);
     };
 
+    npcKindLabel->setVisible(isNpcEntity);
+    kindCombo->setVisible(isNpcEntity);
     if (isNpcEntity)
     {
         setWindowTitle(tr("NPC属性"));
@@ -514,10 +517,10 @@ void EntityPropertyDialog::setEntity(const MapEntityData& entity)
         mapXSpin->setValue(entity.mapX);
         mapYSpin->setValue(entity.mapY);
         directionSpin->setValue(entity.direction);
-        selectPreservingUnknownValue(kindCombo, entity.kind);
         scriptFileEdit->setText(QString::fromUtf8(entity.scriptFile.c_str()));
         lumSpin->setValue(entity.lum);
         stateSpin->setValue(entity.state);
+        selectPreservingUnknownValue(kindCombo, entity.kind);
 
         actionSpin->setValue(entity.action);
         relationCombo->setCurrentIndex(relationCombo->findData(entity.relation));
@@ -583,7 +586,6 @@ void EntityPropertyDialog::setEntity(const MapEntityData& entity)
         mapXSpin->setValue(entity.mapX);
         mapYSpin->setValue(entity.mapY);
         directionSpin->setValue(entity.direction);
-        selectPreservingUnknownValue(kindCombo, entity.kind);
         scriptFileEdit->setText(QString::fromUtf8(entity.scriptFile.c_str()));
         lumSpin->setValue(entity.lum);
         stateSpin->setValue(entity.state);
@@ -622,7 +624,7 @@ bool EntityPropertyDialog::applyToEntity(MapEntityData& entity) const
     entity.mapX = mapXSpin->value();
     entity.mapY = mapYSpin->value();
     entity.direction = directionSpin->value();
-    entity.kind = kindCombo->currentData().toInt();
+    entity.kind = (isNpcEntity ? kindCombo : kindObjCombo)->currentData().toInt();
     entity.scriptFile = references.scriptFile.toUtf8().constData();
     entity.lum = lumSpin->value();
     entity.state = stateSpin->value();
@@ -681,7 +683,6 @@ bool EntityPropertyDialog::applyToEntity(MapEntityData& entity) const
     }
     else
     {
-        entity.kind = kindObjCombo->currentData().toInt();
         entity.offsetX = offsetXSpin->value();
         entity.offsetY = offsetYSpin->value();
         entity.frame = frameSpin->value();

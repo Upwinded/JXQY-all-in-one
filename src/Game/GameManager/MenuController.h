@@ -1,7 +1,5 @@
 #pragma once
 #include "../../Element/Element.h"
-#include "../Menu/Menu.h"
-#include "../Menu/NpcInfoPanel.h"
 #include "../Menu/ControllerFocusParticipant.h"
 #include "../Menu/ControllerPromptPresenter.h"
 #include "../Menu/ControllerTransferCoordinator.h"
@@ -13,6 +11,31 @@
 #include <type_traits>
 #include <vector>
 
+class AttributePointMenu;
+class BottomMenu;
+class BuySellMenu;
+class ChooseMenu;
+class ColumnMenu;
+class Dialog;
+class EquipMenu;
+class GambleMenu;
+class GoodsMenu;
+class Item;
+class MagicMenu;
+class MapThumbnailMenu;
+class MemoMenu;
+class MsgBox;
+class NpcInfoPanel;
+class Panel;
+class PaperMenu;
+class PartnerEquipMenu;
+class PartnerHeadMenu;
+class PracticeMenu;
+class SkillTreeMenu;
+class StateMenu;
+class TimerMenu;
+class ToolTip;
+class TopMenu;
 class Goods;
 class GamepadRPGMenuActionsTestAccess;
 class GameManager;
@@ -53,6 +76,12 @@ public:
 	void showMessage(const std::string& str, UTime duration = 0);
 	void showSystemNotice(
 		const std::string& str, UTime duration = 7000);
+	bool openGoodsDetailsOnClick(const PElement& owner, const std::shared_ptr<Item>& slot,
+		unsigned int events, const std::shared_ptr<Goods>& goods);
+	void updateGoodsHint(const PElement& owner, const std::shared_ptr<Item>& slot,
+		unsigned int events, const std::shared_ptr<Goods>& goods);
+	bool handleInventoryToolTip(const PElement& owner, const std::shared_ptr<Item>& slot,
+		unsigned int events, int listIndex);
 	bool showGoodsToolTip(
 		const PElement& owner,
 		const std::shared_ptr<Goods>& goods,
@@ -384,6 +413,7 @@ private:
 	void updateControllerMenuSelection(
 		ControllerMenuRole role, bool selected);
 	virtual bool onHandleUIAction(UIAction action) override;
+	void onDraw() override;
 	virtual void onDrawEnd() override;
 	void updateLeftButtonChecks(bool stateVisible, bool equipVisible, bool practiceVisible);
 	void updateRightButtonChecks(bool goodsVisible, bool magicVisible, bool memoVisible);

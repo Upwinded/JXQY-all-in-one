@@ -9,6 +9,7 @@
 #include "../Game/Data/Object.h"
 #include "../Game/Config/Config.h"
 #include "../Game/GameManager/GameManager.h"
+#include "../Game/Menu/Menu.h"
 #include "../Game/GameManager/SaveFileManager.h"
 #include "../Game/Menu/BottomMenu.h"
 #include "../Game/Menu/BuySellMenu.h"
@@ -24,6 +25,7 @@
 #include "../Game/Menu/UIFocusManager.h"
 #include "../Resource/ResourceManager.h"
 #include "HeadlessPhysicalInputTestHarness.h"
+#include "TestResourceFixture.h"
 #include "TestTemporaryDirectory.h"
 
 #include <algorithm>
@@ -47,6 +49,13 @@
 class GamepadRPGMenuActionsTestAccess
 {
 public:
+	static void dropItem(Element& menu, Item& target, int type, int sourceIndex)
+	{
+		target.dropType = type;
+		target.dropIndex = sourceIndex;
+		target.result = erDropped;
+		menu.onEvent();
+	}
 	static const _shared_imp& partnerPortrait(const StateMenu& state) { return state.partnerPortrait; }
 	static const _shared_imp& partnerPaper(const StateMenu& state) { return state.partnerPaper; }
 	static bool usesOriginalStatusFrame(const StateMenu& state)
@@ -2190,6 +2199,75 @@ bool initializeShopGoods(BuySellMenu& buySellMenu)
 	return shopGoods.goods->loadSucceeded;
 }
 
+bool testShopDragTransactions(const ResourcePackExpectation& resourcePack, GameManager& game)
+{
+	auto& shop = *game.menu->buySellMenu;
+	auto& bag = *game.menu->goodsMenu;
+	auto& inventory = game.goodsManager;
+	if (!checkPack(bag.item.size() >= 3 && bag.item[2] && !shop.item.empty() && shop.item[0],
+		resourcePack, "drag tests have real shop and bag slots"))
+	{
+		return false;
+	}
+	const int previousListType = game.global.goodsLayout.listType;
+	const int previousMoney = game.player->money;
+	const int price = ShopGoodsCost * shop.buyPercent / 100;
+	const int proceeds = ShopGoodsSellPrice * shop.recyclePercent / 100;
+	shop.canSellSelfGoods = true;
+	game.global.goodsLayout.listType = 0;
+	inventory.clearItem();
+	game.player->money = 1000;
+	bool ok = checkPack(inventory.addItem(DrugGoodsFile, 1) && inventory.addItem(ShopGoodsFile, 2),
+		resourcePack, "seed a different first item and a shop stack");
+	const int first = inventory.storeBegin();
+	const int target = first + 2;
+	const auto firstItem = inventory.goodsList[first].goods;
+	const auto stackItem = inventory.goodsList[first + 1].goods;
+	inventory.goodsList[first + 1].remainColdMilliseconds = 450;
+	shop.goodsList[0].iniFile = "CONTROLLER_RPG_MENU_SHOP.INI";
+	shop.goodsList[0].number = 3;
+	shop.updateGoods();
+	bag.updateGoods();
+	const auto buyDrop = [&](int kind)
+	{
+		GamepadRPGMenuActionsTestAccess::dropItem(bag, *bag.item[2], kind, 0);
+	};
+	buyDrop(dtBuy);
+	ok = checkPack(inventory.goodsList[first].goods == firstItem
+		&& !inventory.goodsListExists(first + 1) && inventory.goodsList[target].goods == stackItem
+		&& inventory.goodsList[target].number == 3 && inventory.goodsList[target].remainColdMilliseconds == 450
+		&& game.player->money == 1000 - price && shop.goodsList[0].number == 2,
+		resourcePack, "case-insensitive drag moves only the purchased stack with cooldown intact") && ok;
+
+	shop.bsKind = bsSell;
+	buyDrop(dtSell);
+	ok = checkPack(inventory.goodsList[target].number == 5 && shop.goodsList[0].iniFile.empty()
+		&& game.player->money == 1000 - 3 * price, resourcePack,
+		"dragging a resale entry buys back the entire stock into the matching stack") && ok;
+	GamepadRPGMenuActionsTestAccess::dropItem(shop, *shop.item[0], dtGoods, target);
+	ok = checkPack(!inventory.goodsListExists(target) && shop.goodsList[0].number == 5
+		&& game.player->money == 1000 - 3 * price + 5 * proceeds, resourcePack,
+		"dragging back sells exactly the selected stack and pays once") && ok;
+
+	game.global.goodsLayout.listType = 1;
+	shop.bsKind = bsBuy;
+	ok = checkPack(inventory.addItem(ShopGoodsFile, 1), resourcePack, "seed a per-slot copy") && ok;
+	const auto previousCopy = inventory.goodsList[first + 1].goods;
+	const int before = game.player->money;
+	buyDrop(dtBuy);
+	ok = checkPack(inventory.goodsList[first + 1].goods == previousCopy
+		&& inventory.goodsList[target].goods != previousCopy && inventory.goodsList[target].number == 1
+		&& shop.goodsList[0].number == 4 && game.player->money == before - price, resourcePack,
+		"per-slot purchases keep older copies in place") && ok;
+	GamepadRPGMenuActionsTestAccess::dropItem(bag, *bag.item[0], dtBuy, 0);
+	ok = checkPack(inventory.goodsList[first].goods == firstItem
+		&& shop.goodsList[0].number == 4 && game.player->money == before - price, resourcePack,
+		"dropping on an unrelated item does not buy or move anything") && ok;
+	game.global.goodsLayout.listType = previousListType;
+	game.player->money = previousMoney;
+	return ok;
+}
+
 bool testBuySellTransactions(
 	const ResourcePackExpectation& resourcePack,
 	ResourceManager& resourceManager,
@@ -2280,6 +2358,7 @@ bool testBuySellTransactions(
 		"consumes a forbidden sell without changing money or either inventory")
 		&& ok;
 
+	ok = testShopDragTransactions(resourcePack, gameManager) && ok;
 	buySellMenu.handleUIAction(UIAction::Cancel);
 	buySellMenu.visible = false;
 	gameManager.goodsManager.clearItem();
@@ -2424,8 +2503,8 @@ bool testScriptShopTransactions(
 	finiteInventory.items.push_back({ ShopGoodsFile, 2 });
 	const std::string finiteText = BuySellInventory::serializeText(finiteInventory);
 	const std::string finiteFile = "script-shop-finite.ini";
-	verify(File::writeFileChecked("ini/buy/" + finiteFile, finiteText.data(),
-		static_cast<int>(finiteText.size())), "writes the isolated finite shop fixture");
+	verify(writeTestResourceFixture(fixtureRoot, "ini/buy/" + finiteFile, finiteText),
+		"writes the isolated finite shop fixture");
 	gameManager.goodsManager.clearItem();
 	gameManager.player->money = 1000;
 	const auto sellFixtureItem = [&]()
@@ -2507,8 +2586,8 @@ bool testScriptShopTransactions(
 	run("sellgoods();");
 	const std::string pawnFile = "script-shop-empty-pawn.ini";
 	const std::string emptyPawn = "[Header]\nCount=0\n";
-	verify(File::writeFileChecked("ini/buy/" + pawnFile, emptyPawn.data(),
-		static_cast<int>(emptyPawn.size())), "writes an empty pawnshop with the production Count=0 format");
+	verify(writeTestResourceFixture(fixtureRoot, "ini/buy/" + pawnFile, emptyPawn),
+		"writes an empty pawnshop with the production Count=0 format");
 	shop->transact = [&]()
 	{
 		verify(shop->bsKind == bsSell && shop->numberValid && shop->goodsList[0].iniFile.empty(),
@@ -2534,8 +2613,10 @@ bool testScriptShopTransactions(
 		"invalid shop fixture is rejected by the existing parser");
 	const auto writeInventory = [&](const std::string& path, const std::string& text)
 	{
-		verify(File::writeFileChecked(path, text.data(), static_cast<int>(text.size())),
-			"writes isolated inventory: " + path);
+		const bool written = path.rfind("ini/buy/", 0) == 0
+			? writeTestResourceFixture(fixtureRoot, path, text)
+			: File::writeFileChecked(path, text.data(), static_cast<int>(text.size()));
+		verify(written, "writes isolated inventory: " + path);
 	};
 	const std::string legacyTable = "script-shop-legacy.ini";
 	writeInventory("ini/buy/" + legacyTable,

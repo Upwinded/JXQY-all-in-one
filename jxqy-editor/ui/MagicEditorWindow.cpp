@@ -190,6 +190,7 @@ bool MagicEditorWindow::openFile(const QString& requestedPath)
     }
 
     document = std::move(candidate);
+    pendingLevels.reset();
     filePath = logicalPath;
     loadedSourcePath = sourcePath;
     loadedBytes = sourceBytes;
@@ -203,9 +204,23 @@ bool MagicEditorWindow::openFile(const QString& requestedPath)
 
 bool MagicEditorWindow::saveFile()
 {
-    if (filePath.isEmpty() || !linkedInputsValid())
+    return saveDocument(false);
+}
+
+bool MagicEditorWindow::saveDocument(bool saveAs)
+{
+    if (filePath.isEmpty())
         return false;
+    if (!linkedInputsValid())
+    {
+        focusInvalidLinkedInput();
+        return false;
+    }
     commitPendingTextEditors();
+    if (!saveAs && loadedSourcePath != filePath && !hasUnsavedChanges())
+        return true;
+    if (!saveAs && !EditorSaveConfirmation::checkDependency(this, assetsBasePath, loadedSourcePath, filePath))
+        return false;
     QString error;
     bool saved = false;
     if (!assetsBasePath.isEmpty())
@@ -247,7 +262,7 @@ bool MagicEditorWindow::saveAsFile(const QString& requestedPath)
     }
     const QString previousPath = filePath;
     filePath = normalized;
-    if (!saveFile())
+    if (!saveDocument(true))
     {
         filePath = previousPath;
         return false;
@@ -353,8 +368,8 @@ MagicEditorWindow::prepareAssetsPathSwitch(const QString& path) const
         return Decision::Ready;
     const QMessageBox::StandardButton choice = QMessageBox::question(
         const_cast<MagicEditorWindow*>(this),
-        tr("切换项目资源"),
-        tr("当前武功已修改。切换项目资源前是否保存？"),
+        tr("切换游戏或资源目录"),
+        tr("当前武功已修改。切换游戏或资源目录前是否保存？"),
         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
     return choice == QMessageBox::Save ? Decision::Save :
         choice == QMessageBox::Discard ? Decision::Discard :
@@ -504,8 +519,20 @@ void MagicEditorWindow::setupActions()
 
 void MagicEditorWindow::setupConnections()
 {
-    connect(undoAction, &QAction::triggered, this, [this]() { commitPendingTextEditors(); undoStack->undo(); });
-    connect(redoAction, &QAction::triggered, this, [this]() { commitPendingTextEditors(); undoStack->redo(); });
+    connect(undoAction, &QAction::triggered, this, [this]()
+    {
+        if (!linkedInputsValid())
+            return;
+        commitPendingTextEditors();
+        undoStack->undo();
+    });
+    connect(redoAction, &QAction::triggered, this, [this]()
+    {
+        if (!linkedInputsValid())
+            return;
+        commitPendingTextEditors();
+        undoStack->redo();
+    });
     connect(undoStack, &QUndoStack::canUndoChanged, this, [this]() { updateActionStates(); });
     connect(undoStack, &QUndoStack::canRedoChanged, this, [this]() { updateActionStates(); });
     auto pendingChanged = [this]()
@@ -522,28 +549,10 @@ void MagicEditorWindow::setupConnections()
     connect(introductionEdit, &QPlainTextEdit::textChanged, this, pendingChanged);
     for (auto* spin : {speedSpin, waitFrameSpin, lifeFrameSpin, flyingLumSpin, vanishLumSpin})
         connect(spin->findChild<QLineEdit*>(), &QLineEdit::textChanged, this, pendingChanged);
-    connect(saveAction, &QAction::triggered,
-        this,
-        [this]()
-        {
-            commitPendingTextEditors();
-            saveFile();
-        });
-    connect(playtestAction, &QAction::triggered,
-        this,
-        [this]()
-        {
-            commitPendingTextEditors();
-            emit playtestRequested();
-        });
+    connect(saveAction, &QAction::triggered, this, &MagicEditorWindow::saveFile);
+    connect(playtestAction, &QAction::triggered, this, &MagicEditorWindow::requestPlaytest);
     connect(searchEdit, &QLineEdit::textChanged,
             this, &MagicEditorWindow::filterDocumentList);
-    connect(documentList, &QListWidget::itemClicked, this,
-        [this](QListWidgetItem* item)
-        {
-            const QString path = item->data(Qt::UserRole).toString();
-            if (path != filePath && !openFile(path)) refreshDocumentList();
-        });
     connect(documentList, &QListWidget::itemActivated, this,
         [this](QListWidgetItem* item)
         {
@@ -1014,8 +1023,7 @@ QWidget* MagicEditorWindow::createResourceCard(
     connect(browseButton, &QPushButton::clicked, this,
         [this, field, category]()
         {
-            browseResource(field, category,
-                           tr("图片文件 (*.mpc *.asf *.imp *.img *.png);;所有文件 (*.*)"));
+            browseResource(field, category);
         });
     return card;
 }
@@ -1048,8 +1056,7 @@ QWidget* MagicEditorWindow::createSoundRow(
     connect(browseButton, &QPushButton::clicked, this,
         [this, field]()
         {
-            browseResource(field, QStringLiteral("sound"),
-                           tr("音频文件 (*.wav *.mp3 *.ogg);;所有文件 (*.*)"));
+            browseResource(field, QStringLiteral("sound"));
         });
     connect(playButton, &QPushButton::clicked, this,
         [this, field]() { playSound(field); });
@@ -1061,6 +1068,7 @@ bool MagicEditorWindow::loadDocumentBytes(const QByteArray& bytes)
     QString error;
     if (!document.load(bytes, &error))
         return false;
+    pendingLevels.reset();
     refreshFromDocument();
     return true;
 }
@@ -1068,29 +1076,37 @@ bool MagicEditorWindow::loadDocumentBytes(const QByteArray& bytes)
 void MagicEditorWindow::pushTextChange(
     MagicTextField field, const QString& value, const QString& description)
 {
-    if (refreshing || filePath.isEmpty() || !linkedInputsValid() || document.text(field) == value)
+    if (refreshing || filePath.isEmpty() || !linkedInputsValid())
         return;
     const QByteArray before = document.serializedBytes();
-    document.setText(field, value);
-    const QByteArray after = document.serializedBytes();
-    loadDocumentBytes(before);
-    pushSnapshotChange(before, after, description);
+    MagicDocument pending;
+    if (!pending.load(currentEditorBytes()))
+        return;
+    pending.setText(field, value);
+    pushSnapshotChange(before, pending.serializedBytes(), description);
 }
 
 void MagicEditorWindow::pushIntegerChange(
     MagicIntegerField field, int level, int value, const QString& description)
 {
-    if (refreshing || filePath.isEmpty() || !linkedInputsValid() ||
-        (document.hasIntegerOverride(field, level) &&
-         document.effectiveInteger(field, level) == value))
+    if (refreshing || filePath.isEmpty())
+        return;
+    if (!linkedInputsValid())
     {
+        if (!pendingLevels)
+            pendingLevels = document;
+        pendingLevels->setInteger(field, level, value);
+        updateWindowTitle();
+        updateActionStates();
+        emit documentStatesChanged();
         return;
     }
     const QByteArray before = document.serializedBytes();
-    document.setInteger(field, level, value);
-    const QByteArray after = document.serializedBytes();
-    loadDocumentBytes(before);
-    pushSnapshotChange(before, after, description);
+    MagicDocument pending;
+    if (!pending.load(currentEditorBytes()))
+        return;
+    pending.setInteger(field, level, value);
+    pushSnapshotChange(before, pending.serializedBytes(), description);
 }
 
 void MagicEditorWindow::pushSnapshotChange(
@@ -1105,12 +1121,17 @@ void MagicEditorWindow::pushSnapshotChange(
         description));
 }
 
+const MagicDocument& MagicEditorWindow::levelEdits() const
+{
+    return pendingLevels ? *pendingLevels : document;
+}
+
 QByteArray MagicEditorWindow::currentEditorBytes() const
 {
     if (refreshing || filePath.isEmpty())
         return document.serializedBytes();
 
-    MagicDocument pending = document;
+    MagicDocument pending = levelEdits();
     pending.setText(MagicTextField::Name, nameEdit->text());
     pending.setText(MagicTextField::Introduction,
                      introductionEdit->toPlainText());
@@ -1149,6 +1170,12 @@ QByteArray MagicEditorWindow::currentEditorBytes() const
     }
     appendLinkedEdits(pending);
     return pending.serializedBytes();
+}
+
+void MagicEditorWindow::requestPlaytest()
+{
+    commitPendingTextEditors();
+    emit playtestRequested();
 }
 
 void MagicEditorWindow::commitPendingTextEditors()
@@ -1194,7 +1221,7 @@ void MagicEditorWindow::refreshFromDocument()
     updateActionStates();
     fileSummaryLabel->setText(
         filePath.isEmpty()
-        ? tr("点击“新建”开始创作，或从左侧选择已有武功。")
+        ? tr("双击左侧列表打开武功，也可以新建。")
         : tr("当前武功：%1（%2）").arg(displayName(), ContentAuthoring::referenceName(ContentKind::Magic, assetsBasePath, filePath)));
     preservationLabel->setText(
         filePath.isEmpty()
@@ -1220,9 +1247,9 @@ void MagicEditorWindow::refreshLevelTable()
         {
             const MagicIntegerField field = levelColumns[column].field;
             auto item = new QTableWidgetItem(QString::number(
-                document.effectiveInteger(field, level)));
+                levelEdits().effectiveInteger(field, level)));
             item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-            if (!document.hasIntegerOverride(field, level))
+            if (!levelEdits().hasIntegerOverride(field, level))
             {
                 QFont font = item->font();
                 font.setItalic(true);
@@ -1263,9 +1290,9 @@ void MagicEditorWindow::refreshLevelEffectControls()
     const bool previouslyRefreshing = refreshing;
     refreshing = true;
     const int level = selectedLevel();
-    const int moveKind = document.effectiveInteger(
+    const int moveKind = levelEdits().effectiveInteger(
         MagicIntegerField::MoveKind, level);
-    const int region = document.effectiveInteger(
+    const int region = levelEdits().effectiveInteger(
         MagicIntegerField::Region, level);
 
     int moveIndex = moveKindCombo->findData(moveKind);
@@ -1288,7 +1315,7 @@ void MagicEditorWindow::refreshLevelEffectControls()
 
     if (specialKindCombo)
     {
-        const int specialKind = document.effectiveInteger(
+        const int specialKind = levelEdits().effectiveInteger(
             MagicIntegerField::SpecialKind, level);
         specialKindCombo->clear();
         specialKindCombo->addItem(tr("无"), 0);
@@ -1323,7 +1350,7 @@ void MagicEditorWindow::refreshLevelEffectControls()
     }
     if (alphaBlendCombo)
     {
-        const int alphaBlend = document.effectiveInteger(
+        const int alphaBlend = levelEdits().effectiveInteger(
             MagicIntegerField::AlphaBlend, level);
         alphaBlendCombo->clear();
         alphaBlendCombo->addItem(tr("普通"), 0);
@@ -1351,7 +1378,7 @@ void MagicEditorWindow::refreshLevelEffectControls()
     for (const LevelSpinValue& entry : spinValues)
     {
         if (entry.spin)
-            entry.spin->setValue(document.effectiveInteger(entry.field, level));
+            entry.spin->setValue(levelEdits().effectiveInteger(entry.field, level));
     }
     refreshing = previouslyRefreshing;
 }
@@ -1495,11 +1522,11 @@ void MagicEditorWindow::updateActionStates()
 {
     const bool opened = !filePath.isEmpty();
     if (auto* tabs = findChild<QTabWidget*>(QStringLiteral("magicEditorTabs")))
-        tabs->setEnabled(opened);
+        tabs->setVisible(opened);
     saveAction->setEnabled(opened && hasUnsavedChanges());
     const bool pending = currentEditorBytes() != document.serializedBytes();
-    undoAction->setEnabled(undoStack->canUndo() || pending);
-    redoAction->setEnabled(undoStack->canRedo() && !pending);
+    undoAction->setEnabled(linkedInputsValid() && (undoStack->canUndo() || pending));
+    redoAction->setEnabled(linkedInputsValid() && undoStack->canRedo() && !pending);
     playtestAction->setEnabled(opened);
     newAction->setEnabled(QFileInfo(assetsBasePath).isDir());
     duplicateAction->setEnabled(opened);
@@ -1525,56 +1552,28 @@ bool MagicEditorWindow::confirmSaveIfModified()
 }
 
 void MagicEditorWindow::browseResource(
-    MagicTextField field, const QString& category, const QString& filter)
+    MagicTextField field, const QString& category)
 {
     if (assetsBasePath.isEmpty())
         return;
-    QStringList folders;
-    if (category == QStringLiteral("sound"))
-    {
-        folders = {QStringLiteral("sound")};
-    }
-    else
-    {
-        folders = {QStringLiteral("asf/%1").arg(category),
-                   QStringLiteral("mpc/%1").arg(category)};
-    }
-    QString initialDirectory;
-    const auto roots = ResourcePackScanner::resolveContentRoots(assetsBasePath).roots;
-    for (const auto& root : roots)
-    {
-        for (const QString& folder : folders)
-        {
-            const QString candidate = QDir(root.rootPath).filePath(folder);
-            if (initialDirectory.isEmpty() && QDir(candidate).exists())
-                initialDirectory = candidate;
-        }
-    }
-    const QString selected = QFileDialog::getOpenFileName(
-        this, tr("选择资源"), initialDirectory, filter);
-    if (selected.isEmpty())
+    const QStringList folders = category == "sound"
+        ? QStringList{"sound"} : QStringList{"asf/" + category, "mpc/" + category};
+    const QStringList filters = category == "sound"
+        ? QStringList{"*.wav", "*.mp3", "*.ogg"}
+        : QStringList{"*.mpc", "*.asf", "*.imp", "*.img", "*.png"};
+    QString path;
+    if (FilePickerHelper::chooseResourceFile(this, assetsBasePath, folders, filters, {}, &path).isEmpty())
         return;
-    QString reference;
-    QStringList absoluteFolders;
-    bool valid = false;
-    for (const auto& root : roots)
+    for (const auto& folder : folders)
     {
-        absoluteFolders.clear();
-        for (const QString& folder : folders)
-            absoluteFolders.append(QDir(root.rootPath).filePath(folder));
-        if (FilePickerHelper::makeResourceReference(root.rootPath, absoluteFolders, selected, reference))
-        {
-            valid = true;
-            break;
-        }
-    }
-    if (!valid)
-    {
-        QMessageBox::warning(this, tr("无法选择资源"),
-                             tr("请选择当前项目可用的资源文件。"));
+        if (!path.startsWith(folder + '/', Qt::CaseInsensitive))
+            continue;
+        const QString reference = path.mid(folder.size() + 1).replace('/', '\\');
+        if (auto* edit = lineEditForField(field))
+            edit->setText(reference);
+        pushTextChange(field, reference, tr("修改资源引用"));
         return;
     }
-    pushTextChange(field, reference, tr("修改资源引用"));
 }
 
 void MagicEditorWindow::playSound(MagicTextField field)
@@ -1903,7 +1902,7 @@ void MagicEditorWindow::retranslateDynamicUi()
     {
         fileSummaryLabel->setText(
             filePath.isEmpty()
-            ? tr("点击“新建”开始创作，或从左侧选择已有武功。")
+            ? tr("双击左侧列表打开武功，也可以新建。")
             : tr("当前武功：%1（%2）").arg(displayName(), ContentAuthoring::referenceName(ContentKind::Magic, assetsBasePath, filePath)));
     }
     if (preservationLabel)

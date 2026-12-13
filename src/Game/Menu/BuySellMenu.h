@@ -51,6 +51,7 @@ public:
 	void clearButtonChecked();
 
 	void updateGoods();
+	bool buyFromShopSlot(int shopIndex, int bagDestination = -1);
 	bool sellOneFromPlayerSlot(int playerIndex);
 	void clearControllerFocus();
 	bool scrollMouseWheel(int steps, const PElement& sourceElement = nullptr);
@@ -71,7 +72,8 @@ private:
 	ControllerPaneRouter controllerPaneRouter;
 	ControllerPromptTextureCache controllerPromptTextureCache;
 	bool saveNumberValidList();
-	bool buyOneFromShopSlot(int shopIndex);
+	bool sellFromPlayerSlot(int playerIndex, int shopDestination);
+	bool stockGoods(const GoodsInfo& source, int count, int destination);
 	void configureControllerFocus();
 	void prepareControllerFocusForRun();
 	void showControllerDetails(

@@ -15,7 +15,7 @@ namespace FilePickerHelper
 
 QString chooseResourceFile(QWidget* parent, const QString& assetsBasePath,
     const QStringList& folders = {}, const QStringList& nameFilters = {}, const QString& query = {},
-    QString* resourcePath = nullptr);
+    QString* resourcePath = nullptr, bool includeDependencies = true);
 
 /// 在已包装的脚本输入框旁增加新建／编辑入口，按当前地图的实际查找顺序解析。
 void addScriptAuthoringButtons(QLineEdit* fileEdit,

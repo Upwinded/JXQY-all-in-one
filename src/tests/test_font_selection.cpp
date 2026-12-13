@@ -78,6 +78,29 @@ public:
 		return scene.focusManager.focusNode("display-settings-next-4") &&
 			scene.handleUIAction(UIAction::Confirm);
 	}
+	static bool toggleAutomaticUpdateCheck(ResourceSelectScene& scene)
+	{
+		return scene.focusManager.focusNode("display-settings-next-" +
+			std::to_string(ResourceSelectScene::AutomaticUpdateCheckSettingsRow)) &&
+			scene.handleUIAction(UIAction::Confirm);
+	}
+	static bool pendingAutomaticUpdateCheck(const ResourceSelectScene& scene)
+	{
+		return scene.pendingAutomaticUpdateCheckEnabled;
+	}
+	static bool restoreDefaults(ResourceSelectScene& scene)
+	{
+		return scene.focusManager.focusNode("display-settings-default") &&
+			scene.handleUIAction(UIAction::Confirm);
+	}
+	static bool catalogCheckRequiresManualAction(ResourceSelectScene& scene)
+	{
+		using State = ResourceSelectScene::CatalogCheckState;
+		return scene.onInitial() && scene.catalogCheckState == State::NotChecked &&
+			scene.catalogCheckRunner == nullptr &&
+			scene.focusManager.focusNode("check-updates") &&
+			scene.handleUIAction(UIAction::Confirm) && scene.catalogCheckState != State::NotChecked;
+	}
 	static bool apply(ResourceSelectScene& scene)
 	{
 		return scene.focusManager.focusNode("display-settings-apply") &&
@@ -107,19 +130,29 @@ public:
 	{
 		setLogicalSize(width, height);
 		scene.rect = { 0, 0, width, height };
-		scene.updateLayout(width, height);
 		if (desktop && scene.desktopDisplays.empty()) scene.desktopDisplays.push_back({});
 		if (!desktop) scene.desktopDisplays.clear();
 		scene.setDisplaySettingsControlsVisible(true);
-		scene.updateDisplaySettingsControlLayout();
+		scene.updateLayout(width, height);
 		const auto font = scene.getDisplaySettingsPreviousButtonRect(4);
 		const auto value = scene.getDisplaySettingsRowValueRect(4);
 		const auto action = scene.getDisplaySettingsApplyButtonRect();
 		const auto clearCache = scene.getDisplaySettingsClearCacheButtonRect();
 		const auto back = scene.getDisplaySettingsBackButtonRect();
-		return font.w > 0 && font.h > 0 && value.w > 0 && font.y >= 0 &&
+		constexpr int updateRow = ResourceSelectScene::AutomaticUpdateCheckSettingsRow;
+		const auto& update = scene.displaySettingsPreviousButtons[updateRow];
+		int updateLabelWidth = 0;
+		int updateLabelHeight = 0;
+		const bool updateLabelFits = update && Engine::getInstance()->measureText(u8"自动检查更新", 14,
+			updateLabelWidth, updateLabelHeight) &&
+			updateLabelWidth <= update->rect.x - scene.panelX - scene.panelPadding - 12;
+		const int minimumOptionHeight = height >= 480 ? 42 : 24;
+		return font.w > 0 && font.h >= minimumOptionHeight && value.w > 0 && font.y >= 0 &&
 			font.y + font.h <= action.y - 16 && value.x + value.w <= width &&
-			scene.displaySettingsClearCacheButton->visible && clearCache.w >= 44 && clearCache.h >= 42 &&
+			updateLabelFits && update->visible && update->activated &&
+			update->rect.h == font.h && update->rect.y >= font.y + font.h &&
+			update->rect.y + update->rect.h <= action.y - 24 &&
+			scene.displaySettingsClearCacheButton->visible && clearCache.w >= 44 && clearCache.h == 36 &&
 			clearCache.x >= action.x + action.w && clearCache.x + clearCache.w <= back.x &&
 			back.x + back.w <= width && clearCache.y + clearCache.h <= height;
 	}
@@ -246,6 +279,13 @@ bool runFontSelectionTests()
 		"a MOD override rejected by the notice size limit still cannot enable the global font") && ok;
 	std::filesystem::remove(assets / "game/font/font.ttf");
 	const std::string previousFontId = Config::fontId;
+	const bool previousAutomaticUpdateCheck = Config::automaticUpdateCheckEnabled;
+	const auto configPath = root / "user/save/config.ini";
+	write(configPath, "[game]\nfont=default\n");
+	Config::automaticUpdateCheckEnabled = false;
+	Config::load();
+	ok = check(Config::automaticUpdateCheckEnabled, "existing configs default to automatic update checks") && ok;
+	std::filesystem::remove(configPath);
 	Config::fontId = "default";
 	auto* engine = Engine::getInstance();
 	auto surface = make_shared_surface(SDL_CreateSurface(800, 600, SDL_PIXELFORMAT_ARGB8888));
@@ -260,7 +300,9 @@ bool runFontSelectionTests()
 			ok = check(FontSelectionTestAccess::settings(scene, 640, 480), "open the shared settings font row") && ok;
 			ok = check(FontSelectionTestAccess::selectNext(scene) && FontSelectionTestAccess::pending(scene) == "classic" &&
 				Config::fontId == "default", "changing the font remains pending until Apply") && ok;
-			const auto configPath = root / "user/save/config.ini";
+			ok = check(FontSelectionTestAccess::toggleAutomaticUpdateCheck(scene) &&
+				!FontSelectionTestAccess::pendingAutomaticUpdateCheck(scene) && Config::automaticUpdateCheckEnabled,
+				"turning off automatic update checks remains pending until Apply") && ok;
 			ok = check(std::filesystem::create_directories(configPath), "block the isolated settings file with a directory") && ok;
 			ok = check(FontSelectionTestAccess::apply(scene) &&
 				FontSelectionTestAccess::status(scene) == u8"设置保存失败，请重试" &&
@@ -273,20 +315,28 @@ bool runFontSelectionTests()
 				(saveStatus.find(u8"已保存") != std::string::npos || saveStatus.find(u8"已应用并保存") != std::string::npos),
 				"semantic Confirm saves the selected font and reports success on retry") && ok;
 			Config::fontId = "default";
+			Config::automaticUpdateCheckEnabled = true;
 			Config::load();
 			ok = check(Config::fontId == "classic", "font choice survives config reload") && ok;
+			ok = check(!Config::automaticUpdateCheckEnabled, "automatic update check preference survives config reload") && ok;
 			ok = check(FontSelectionTestAccess::selectNext(scene) && FontSelectionTestAccess::pending(scene) == "broken" &&
 				FontSelectionTestAccess::apply(scene) && FontSelectionTestAccess::failed(scene) && Config::fontId == "classic",
 				"invalid font cannot replace the saved choice") && ok;
 			ok = check(FontSelectionTestAccess::cancel(scene), "Cancel leaves the settings page") && ok;
 			FontSelectionTestAccess::reopen(scene);
 			ok = check(FontSelectionTestAccess::pending(scene) == "classic", "reopening restores the saved choice") && ok;
-			for (const auto& size : { std::pair<int, int>{640, 480}, {400, 360}, {1280, 720} })
+			ok = check(!FontSelectionTestAccess::pendingAutomaticUpdateCheck(scene) &&
+				FontSelectionTestAccess::restoreDefaults(scene) && FontSelectionTestAccess::pendingAutomaticUpdateCheck(scene) &&
+				FontSelectionTestAccess::cancel(scene) && !Config::automaticUpdateCheckEnabled,
+				"restoring defaults enables the pending option and Cancel keeps the saved preference") && ok;
+			FontSelectionTestAccess::reopen(scene);
+			for (const auto& size : { std::pair<int, int>{400, 360}, {640, 480}, {1100, 500},
+				{640, 519}, {640, 520}, {1280, 720} })
 			{
 				for (bool desktop : { true, false })
 				{
 					ok = check(FontSelectionTestAccess::layout(scene, size.first, size.second, desktop),
-						"desktop and font-only layouts keep the font row above the actions") && ok;
+						"settings keep taller option rows clear of the compact footer") && ok;
 				}
 			}
 			FontSelectionTestAccess::layout(scene, 640, 480, true);
@@ -298,6 +348,8 @@ bool runFontSelectionTests()
 				ok = check(capture && IMG_SavePNG(capture.get(), (std::filesystem::u8path(directory) / "settings-font-row.png").u8string().c_str()),
 					"capture the production settings page through the software renderer") && ok;
 			}
+			ok = check(FontSelectionTestAccess::catalogCheckRequiresManualAction(scene),
+				"opening the resource page skips automatic checks and the manual button still checks") && ok;
 		}
 		selected = ResourceFonts::loadGameFont("classic");
 		const std::string rare = u8"龘";
@@ -393,6 +445,7 @@ bool runFontSelectionTests()
 		SDL_DestroyRenderer(renderer);
 	}
 	Config::fontId = previousFontId;
+	Config::automaticUpdateCheckEnabled = previousAutomaticUpdateCheck;
 	ok = check(SDL_WasInit(SDL_INIT_VIDEO) == 0, "font selection verification never starts the video subsystem") && ok;
 	TTF_Quit();
 	SDL_Quit();

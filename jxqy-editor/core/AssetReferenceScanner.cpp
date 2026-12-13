@@ -561,7 +561,7 @@ AssetReferenceScanReport AssetReferenceScanner::scan(
     if (!QFileInfo(rootPath).isDir())
     {
         appendIssue(report, rootPath, QString(), QCoreApplication::translate(
-            "AssetReferenceScanner", "活动内容根不可用"));
+            "AssetReferenceScanner", "当前游戏目录不可用"));
         report.elapsedMilliseconds = timer.elapsed();
         return report;
     }

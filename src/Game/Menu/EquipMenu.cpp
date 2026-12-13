@@ -1,5 +1,11 @@
 #include "EquipMenu.h"
 #include "../GameManager/GameManager.h"
+#include "BottomMenu.h"
+#include "GoodsMenu.h"
+#include "MagicMenu.h"
+#include "PracticeMenu.h"
+#include "StateMenu.h"
+#include "ToolTip.h"
 #include "../../libconvert/libconvert.h"
 #include "../Data/Global.h"
 #include "MenuResource.h"
@@ -668,8 +674,10 @@ void EquipMenu::onEvent()
 		int listIndex = gm->goodsManager.equipIndex(static_cast<int>(i));
 		if (const auto partner = getSelectedPartner())
 		{
-			if ((ret & erShowHint) && partnerGoods[i]) gm->menu->showGoodsToolTip(getMySharedPtr(), partnerGoods[i], item[i]);
-			if (ret & erHideHint) gm->menu->toolTip->visible = false;
+			if (gm->menu && ((ret & erHideHint) || ((ret & erShowHint) && partnerGoods[i])))
+			{
+				gm->menu->updateGoodsHint(getMySharedPtr(), item[i], ret, partnerGoods[i]);
+			}
 #ifdef __MOBILE__
 			if (ret & (erClick | erMouseRDown)) unequipSelectedPartner(static_cast<int>(i));
 #else
@@ -689,35 +697,10 @@ void EquipMenu::onEvent()
 			}
 			continue;
 		}
-#ifndef __MOBILE__
-		if (gm->menu != nullptr && gm->menu->toolTip != nullptr
-			&& gm->menu->toolTip->supportsFullDetails() && (ret & erClick)
-			&& !(ret & (erDropped | erDragEnd))
-			&& gm->goodsManager.goodsListExists(listIndex))
+		if ((ret & (erClick | erShowHint | erHideHint)) && gm->menu &&
+			gm->menu->handleInventoryToolTip(getMySharedPtr(), item[i], ret, listIndex))
 		{
-			gm->menu->showGoodsToolTip(getMySharedPtr(),
-				gm->goodsManager.goodsList[listIndex].goods, item[i], true);
-			item[i]->resetHint();
 			continue;
-		}
-#endif
-		if (ret & erShowHint)
-		{
-			if (gm->goodsManager.goodsListExists(listIndex))
-			{
-				gm->menu->showGoodsToolTip(
-					getMySharedPtr(),
-					gm->goodsManager.goodsList[listIndex].goods,
-					item[i]);
-			}
-			else
-			{
-				gm->menu->toolTip->visible = false;
-			}
-		}
-		if (ret & erHideHint)
-		{
-			gm->menu->toolTip->visible = false;
 		}
 #ifdef __MOBILE__
 		if (gm->global.feature.qingyuUi && (ret & (erClick | erMouseRDown)))

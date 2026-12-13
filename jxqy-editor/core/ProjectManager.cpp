@@ -780,6 +780,17 @@ QJsonObject projectDocumentSessionToJson(
 }
 }
 
+QJsonObject ProjectManager::documentSessionToJson(const ProjectDocumentSessionState& session)
+{
+    return projectDocumentSessionToJson(session);
+}
+
+ProjectDocumentSessionState ProjectManager::documentSessionFromJson(const QJsonObject& json)
+{
+    bool repaired = false;
+    return readProjectDocumentSession({{QStringLiteral("documentSession"), json}}, repaired);
+}
+
 ProjectManager& ProjectManager::instance()
 {
     static ProjectManager mgr;

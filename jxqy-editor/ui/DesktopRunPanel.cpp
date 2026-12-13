@@ -14,6 +14,8 @@
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QTableView>
 #include <QTabWidget>
@@ -198,25 +200,33 @@ DesktopRunPanel::DesktopRunPanel(QWidget* parent)
     outputTabs->addTab(outputEdit, QString());
     outputTabs->addTab(diagnosticsWidget, QString());
 
-    detailsFormLayout = new QFormLayout;
-    detailsFormLayout->setFieldGrowthPolicy(
-        QFormLayout::ExpandingFieldsGrow);
-    detailsFormLayout->addRow(
-        QString(), sceneComboBox);
-    detailsFormLayout->addRow(
-        QString(), executableLayout);
-    detailsFormLayout->addRow(
-        QString(), activePackValueLabel);
-    detailsFormLayout->addRow(
-        QString(), sessionTargetValueLabel);
-    detailsFormLayout->addRow(
-        QString(), sessionPackValueLabel);
-    detailsFormLayout->addRow(
-        QString(), sessionValueLabel);
-    detailsFormLayout->addRow(
-        QString(), overlayValueLabel);
-    detailsFormLayout->addRow(
-        QString(), progressValueLabel);
+    sceneCaptionLabel = new QLabel(this);
+    executableCaptionLabel = new QLabel(this);
+    auto* detailsFormLayout = new QFormLayout;
+    detailsFormLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    detailsFormLayout->addRow(sceneCaptionLabel, sceneComboBox);
+    detailsFormLayout->addRow(executableCaptionLabel, executableLayout);
+
+    auto* sessionInfo = new QWidget(this);
+    auto* sessionForm = new QFormLayout(sessionInfo);
+    sessionForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    activePackCaptionLabel = new QLabel(sessionInfo);
+    sessionTargetCaptionLabel = new QLabel(sessionInfo);
+    sessionPackCaptionLabel = new QLabel(sessionInfo);
+    sessionCaptionLabel = new QLabel(sessionInfo);
+    overlayCaptionLabel = new QLabel(sessionInfo);
+    progressCaptionLabel = new QLabel(sessionInfo);
+    sessionForm->addRow(activePackCaptionLabel, activePackValueLabel);
+    sessionForm->addRow(sessionTargetCaptionLabel, sessionTargetValueLabel);
+    sessionForm->addRow(sessionPackCaptionLabel, sessionPackValueLabel);
+    sessionForm->addRow(sessionCaptionLabel, sessionValueLabel);
+    sessionForm->addRow(overlayCaptionLabel, overlayValueLabel);
+    sessionForm->addRow(progressCaptionLabel, progressValueLabel);
+    auto* sessionScroll = new QScrollArea(this);
+    sessionScroll->setWidgetResizable(true);
+    sessionScroll->setWidget(sessionInfo);
+    sessionScroll->setFrameShape(QFrame::NoFrame);
+    outputTabs->addTab(sessionScroll, QString());
 
     detailsWidget = new QWidget(this);
     detailsWidget->setObjectName(
@@ -266,6 +276,7 @@ DesktopRunPanel::DesktopRunPanel(QWidget* parent)
         [this]()
         {
             updateButtonStates();
+            emit selectedSceneChanged();
         });
     connect(
         runButton,
@@ -394,10 +405,14 @@ DesktopRunPanel::DesktopRunPanel(QWidget* parent)
 
 void DesktopRunPanel::setProjectRuntimeConfiguration(
     const ProjectRuntimeConfiguration& configuration,
-    bool projectAvailable)
+    bool projectAvailable,
+    const QString& gameRoot)
 {
-    const QString selectedId = selectedSceneId();
-    currentConfiguration = configuration;
+    const QSignalBlocker blocker(sceneComboBox);
+    const QString selectedId = currentGameRoot == gameRoot && defaultSceneId == configuration.defaultSceneId
+        ? selectedSceneId() : QString();
+    currentGameRoot = gameRoot;
+    defaultSceneId = configuration.defaultSceneId;
     currentProjectAvailable = projectAvailable;
     sceneComboBox->clear();
     QHash<QString, int> sceneNameCounts;
@@ -520,6 +535,30 @@ void DesktopRunPanel::setSessionCleanupInProgress(
     updateButtonStates();
     progressValueLabel->repaint();
     runButton->repaint();
+}
+
+void DesktopRunPanel::setRunButtonsVisible(bool visible)
+{
+    runButton->setVisible(visible);
+    stopButton->setVisible(visible);
+}
+
+QString DesktopRunPanel::selectedSceneName() const
+{
+    return sceneComboBox->currentText();
+}
+
+bool DesktopRunPanel::selectedSceneIsDefault() const
+{
+    return !defaultSceneId.isEmpty() && selectedSceneId() == defaultSceneId;
+}
+
+QList<QPair<QString, QString>> DesktopRunPanel::sceneChoices() const
+{
+    QList<QPair<QString, QString>> choices;
+    for (int index = 0; index < sceneComboBox->count(); ++index)
+        choices.append({sceneComboBox->itemData(index).toString(), sceneComboBox->itemText(index)});
+    return choices;
 }
 
 QString DesktopRunPanel::selectedSceneId() const
@@ -835,48 +874,19 @@ void DesktopRunPanel::retranslateUi()
     if (currentPlaytestTargetText.isEmpty())
     {
         playtestTargetValueLabel->setText(
-            tr("请先打开项目"));
+            tr("请先选择游戏或 MOD"));
     }
 
-    // QFormLayout rows containing layouts do not expose their labels through
-    // labelForField(). Assign every generated label by stable row order.
-    const QStringList detailLabels = {
-        tr("场景选择："),
-        tr("游戏程序："),
-        tr("下次运行 Game.Id："),
-        tr("当前运行目标："),
-        tr("当前运行 Game.Id："),
-        tr("会话目录："),
-        tr("覆盖层目录："),
-        tr("准备进度：")
-    };
-    const auto assignFormLabels =
-        [](QFormLayout* layout,
-           const QStringList& labels)
-        {
-            if (!layout)
-                return;
-            for (int row = 0;
-                 row < labels.size() &&
-                 row < layout->rowCount();
-                 ++row)
-            {
-                QLayoutItem* labelItem =
-                    layout->itemAt(
-                        row,
-                        QFormLayout::LabelRole);
-                if (labelItem)
-                {
-                    if (QLabel* label =
-                            qobject_cast<QLabel*>(
-                                labelItem->widget()))
-                    {
-                        label->setText(labels.at(row));
-                    }
-                }
-            }
-        };
-    assignFormLabels(detailsFormLayout, detailLabels);
+    sceneCaptionLabel->setText(tr("场景选择："));
+    executableCaptionLabel->setText(tr("游戏程序："));
+    activePackCaptionLabel->setText(tr("下次运行 Game.Id："));
+    sessionTargetCaptionLabel->setText(tr("当前运行目标："));
+    sessionPackCaptionLabel->setText(tr("当前运行 Game.Id："));
+    sessionCaptionLabel->setText(tr("会话目录："));
+    overlayCaptionLabel->setText(tr("覆盖层目录："));
+    progressCaptionLabel->setText(tr("准备进度："));
+    sceneComboBox->setPlaceholderText(tr("未设置场景"));
+    outputEdit->setPlaceholderText(tr("暂无试玩输出"));
 
     if (detailsToggleButton)
     {
@@ -884,7 +894,7 @@ void DesktopRunPanel::retranslateUi()
             tr("日志与详细信息"));
     }
 
-    chooseExecutableButton->setText(tr("选择……"));
+    chooseExecutableButton->setText(tr("选择…"));
     runButton->setText(tr("试玩"));
     stopButton->setText(tr("停止"));
     stateValueLabel->setText(stateText(currentState));
@@ -933,6 +943,7 @@ void DesktopRunPanel::retranslateUi()
     {
         outputTabs->setTabText(0, tr("输出"));
         outputTabs->setTabText(1, tr("诊断"));
+        outputTabs->setTabText(2, tr("会话信息"));
     }
     updateDiagnosticsIssues();
     updateProblemShortcut();

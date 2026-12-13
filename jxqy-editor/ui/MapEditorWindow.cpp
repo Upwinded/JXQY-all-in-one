@@ -51,6 +51,7 @@
 #include <QDialogButtonBox>
 #include <QMenu>
 #include <QMenuBar>
+#include <QPlainTextEdit>
 #include <QEvent>
 #include <QTableWidget>
 #include <QHeaderView>
@@ -641,6 +642,8 @@ MapEditorWindow::MapEditorWindow(QWidget* parent)
     // 隐藏页仍保留上一次绘制参数；首次进入绘制时从最常用的瓦片工具开始。
     updatePaintSettingsForTool(MapEditTool::TilePaint);
 
+    setupSceneSelectors();
+
     // 复用 .ui 中的 mainLayout，不再 new QVBoxLayout(this)
     ui->mainLayout->addWidget(mainSplitter, 1);
 
@@ -847,6 +850,48 @@ void MapEditorWindow::onCloseRequested()
     close();
 }
 
+void MapEditorWindow::setupWorkspacePage()
+{
+    // In the main workspace the global actions own Save, Save As, Undo and Redo.
+    mapFileMenu->setTitle(tr("地图"));
+    mapFileMenu->removeAction(ui->actionSaveMap);
+    mapFileMenu->removeAction(ui->actionSaveMapAs);
+    mapEditMenu->removeAction(ui->actionUndo);
+    mapEditMenu->removeAction(ui->actionRedo);
+    if (auto* saveAll = findChild<QAction*>("saveAllMapChangesAction"))
+        saveAll->setText(tr("保存地图及列表"));
+    startPage = new QWidget(this);
+    startPage->setObjectName("mapStartPage");
+    auto* layout = new QVBoxLayout(startPage);
+    layout->setAlignment(Qt::AlignCenter);
+    openMapButton = new QPushButton(style()->standardIcon(QStyle::SP_DialogOpenButton), tr("打开地图…"), startPage);
+    openMapButton->setObjectName("openMapButton");
+    newMapButton = new QPushButton(style()->standardIcon(QStyle::SP_FileIcon), tr("新建地图…"), startPage);
+    newMapButton->setObjectName("newMapButton");
+    for (auto* button : {openMapButton, newMapButton})
+    {
+        button->setMinimumWidth(fontMetrics().height() * 10);
+        button->setMinimumHeight(button->sizeHint().height() + 12);
+        layout->addWidget(button);
+    }
+    connect(openMapButton, &QPushButton::clicked, ui->actionOpenMap, &QAction::trigger);
+    connect(newMapButton, &QPushButton::clicked, ui->actionNewMap, &QAction::trigger);
+    ui->mainLayout->addWidget(startPage, 1);
+    auto* splitter = findChild<QSplitter*>("mapMainSplitter");
+    auto* status = findChild<QStatusBar*>();
+    const auto updatePage = [this, splitter, status]()
+    {
+        const bool empty = isEmptyEditor();
+        startPage->setVisible(empty);
+        splitter->setVisible(!empty);
+        status->setVisible(!empty);
+        mapFileMenu->parentWidget()->setVisible(!empty);
+        floatingToolBar->setVisible(!empty);
+    };
+    connect(this, &MapEditorWindow::documentStatesChanged, this, updatePage);
+    updatePage();
+}
+
 void MapEditorWindow::setupMenuBar()
 {
     // MapEditorWindow 是 QWidget，需要手动创建 QMenuBar 并插入到 mainLayout 顶部。
@@ -875,7 +920,22 @@ void MapEditorWindow::setupMenuBar()
     });
     mapFileMenu->addAction(ui->actionOpenMap);
     mapFileMenu->addAction(ui->actionSaveMap);
+    auto* saveAll = mapFileMenu->addAction(tr("保存全部改动"));
+    saveAll->setObjectName("saveAllMapChangesAction");
+    connect(saveAll, &QAction::triggered, this, &MapEditorWindow::saveAllModified);
     mapFileMenu->addAction(ui->actionSaveMapAs);
+    auto* playFromTile = mapFileMenu->addAction(tr("从选中位置试玩"));
+    playFromTile->setObjectName("playtestFromMapTileAction");
+    connect(playFromTile, &QAction::triggered, this, [this]()
+    {
+        const QPoint tile(canvas->getSelectedTileX(), canvas->getSelectedTileY());
+        if (tile.x() < 0 || tile.y() < 0)
+        {
+            statusToolLabel->setText(tr("请先在地图上选一个起点。"));
+            return;
+        }
+        emit playtestFromTileRequested(tile);
+    });
     mapFileMenu->addSeparator();
     mapFileMenu->addAction(ui->actionExportThumbnail);
     mapFileMenu->addAction(ui->actionExportBmp);
@@ -1013,6 +1073,8 @@ void MapEditorWindow::setupMenuBar()
     mapListMenu->setObjectName(QStringLiteral("mapListMenu"));
     mapListMenu->addAction(ui->actionLoadNpcList);
     mapListMenu->addAction(ui->actionLoadObjectList);
+    auto* viewRuntimeLists = mapListMenu->addAction(tr("查看当前存档中的 NPC 和物体…"));
+    connect(viewRuntimeLists, &QAction::triggered, this, &MapEditorWindow::showRuntimeEntityLists);
     mapListMenu->addSeparator();
 
     actionSaveNpcList = new QAction(tr("保存NPC列表"), this);
@@ -1062,7 +1124,14 @@ void MapEditorWindow::retranslateDynamicUi()
         entityInfoTree->setHeaderLabels({tr("属性"), tr("值")});
 
     // 顶部动态菜单标题
-    if (mapFileMenu) mapFileMenu->setTitle(tr("文件"));
+    if (mapFileMenu) mapFileMenu->setTitle(startPage ? tr("地图") : tr("文件"));
+    if (startPage)
+    {
+        if (auto* saveAll = findChild<QAction*>("saveAllMapChangesAction"))
+            saveAll->setText(tr("保存地图及列表"));
+        openMapButton->setText(tr("打开地图…"));
+        newMapButton->setText(tr("新建地图…"));
+    }
     if (mapEditMenu) mapEditMenu->setTitle(tr("编辑"));
     if (mapViewMenu) mapViewMenu->setTitle(tr("视图"));
     if (mapToolMenu) mapToolMenu->setTitle(tr("工具"));
@@ -1129,8 +1198,8 @@ void MapEditorWindow::setupToolbar()
             filter,
             nullptr,
             QFileDialog::DontResolveSymlinks);
-        if (!fileName.isEmpty())
-            loadNpcListFromFile(fileName);
+        if (!fileName.isEmpty() && loadNpcListFromFile(fileName))
+            rememberSceneList(true);
     });
 
     connect(ui->actionLoadObjectList, &QAction::triggered, this, [this]() {
@@ -1142,8 +1211,8 @@ void MapEditorWindow::setupToolbar()
             filter,
             nullptr,
             QFileDialog::DontResolveSymlinks);
-        if (!fileName.isEmpty())
-            loadObjectListFromFile(fileName);
+        if (!fileName.isEmpty() && loadObjectListFromFile(fileName))
+            rememberSceneList(false);
     });
 
     connect(ui->actionToolSelect, &QAction::triggered, this, &MapEditorWindow::onToolSelect);
@@ -1339,7 +1408,7 @@ AssetsPathSwitchParticipant::Decision MapEditorWindow::prepareAssetsPathSwitch(
     {
         QMessageBox::warning(
             const_cast<MapEditorWindow*>(this), tr("资源目录未切换"),
-            tr("当前地图仍有可撤销的未保存 MPC 资源，切换 assets 根目录会使其引用失效。\n\n"
+            tr("当前地图仍有可撤销的未保存 MPC 资源，切换资源目录会使其引用失效。\n\n"
                "请先保存并关闭当前地图，或放弃这些 MPC 修改后再切换资源目录。"));
         return Decision::Cancelled;
     }
@@ -1662,69 +1731,7 @@ bool MapEditorWindow::openMapFile(const QString& fileName)
     minimapWidget->setMapFileEditor(&mapEditor);
     minimapWidget->refreshMinimap();
 
-    QFileInfo mapInfo(target);
-    QString baseDir = mapInfo.absolutePath();
-    QString baseName = mapInfo.completeBaseName();
-
-    bool npcListLoaded = false;
-    bool npcListBlockedByOwner = false;
-    auto tryLoadNpcList = [this, &npcListBlockedByOwner](
-                              const QString& candidatePath)
-    {
-        if (!QFileInfo::exists(candidatePath))
-            return false;
-        if (!canAdoptDocumentPath(currentNpcFileName, candidatePath))
-        {
-            npcListBlockedByOwner = true;
-            return false;
-        }
-        return loadNpcListFromFile(candidatePath, false);
-    };
-    if (!assetsBasePath.isEmpty())
-    {
-        QString saveNpcFile = assetsBasePath + "/save/game/" + baseName + ".npc";
-        npcListLoaded = tryLoadNpcList(saveNpcFile);
-        if (!npcListLoaded && !npcListBlockedByOwner)
-        {
-            QString templateNpcFile = ContentAuthoring::resolve(assetsBasePath, "ini/save/" + baseName + ".npc");
-            npcListLoaded = tryLoadNpcList(templateNpcFile);
-        }
-    }
-    // Legacy editor sidecars are a compatibility fallback.  They must not
-    // shadow save/game (the runtime's current state) or the editable ini/save
-    // template merely because an old file remains beside the map.
-    QString autoNpcFile = baseDir + "/" + baseName + "_npc.ini";
-    if (!npcListLoaded && !npcListBlockedByOwner)
-        npcListLoaded = tryLoadNpcList(autoNpcFile);
-
-    bool objectListLoaded = false;
-    bool objectListBlockedByOwner = false;
-    auto tryLoadObjectList = [this, &objectListBlockedByOwner](
-                                 const QString& candidatePath)
-    {
-        if (!QFileInfo::exists(candidatePath))
-            return false;
-        if (!canAdoptDocumentPath(currentObjectFileName, candidatePath))
-        {
-            objectListBlockedByOwner = true;
-            return false;
-        }
-        return loadObjectListFromFile(candidatePath, false);
-    };
-    if (!assetsBasePath.isEmpty())
-    {
-        QString saveObjFile = assetsBasePath + "/save/game/" + baseName + ".obj";
-        objectListLoaded = tryLoadObjectList(saveObjFile);
-        if (!objectListLoaded && !objectListBlockedByOwner)
-        {
-            QString templateObjFile = ContentAuthoring::resolve(assetsBasePath, "ini/save/" + baseName + ".obj");
-            objectListLoaded = tryLoadObjectList(templateObjFile);
-        }
-    }
-    QString autoObjFile = baseDir + "/" + baseName + "_obj.ini";
-    if (!objectListLoaded && !objectListBlockedByOwner)
-        objectListLoaded = tryLoadObjectList(autoObjFile);
-
+    loadSceneLists();
     updateEntityCountStatus();
 
     // Register references from a just-opened document as well. Otherwise a
@@ -1760,6 +1767,9 @@ bool MapEditorWindow::createNewMap(int width, int height)
     discardPendingMpcResources();
 
     currentMapFileName.clear();
+    sceneLists = {};
+    linkedNpc.clear();
+    linkedObject.clear();
 
     mapFileState = {};
     isModified = true;
@@ -1822,12 +1832,11 @@ bool MapEditorWindow::createNewMap(int width, int height)
 
 bool MapEditorWindow::saveMapFile(const QString& fileName)
 {
-    auto mutationLease =
-        AuthoringMutationGate::instance().
-            acquireMutationLeaseForPath(fileName);
-    if (!mutationLease)
-        return false;
+    return saveMapFile(fileName, true);
+}
 
+bool MapEditorWindow::saveMapFile(const QString& fileName, bool includeLinkedLists)
+{
     if (fileName.trimmed().isEmpty() ||
         hasDocumentTargetConflict(ProjectDocumentType::Map, fileName) ||
         !canAdoptDocumentPath(currentMapFileName, fileName))
@@ -1862,8 +1871,25 @@ bool MapEditorWindow::saveMapFile(const QString& fileName)
         objFileName = baseDir + "/" + baseName + "_obj.ini";
     }
 
-    bool shouldSaveNpc = saveNpcWithMap && isNpcListOpen;
-    bool shouldSaveObj = saveObjWithMap && isObjectListOpen;
+    const bool ordinarySave = !currentMapFileName.isEmpty() &&
+        EditorAssetPath::logicalComparisonKey(fileName) == EditorAssetPath::logicalComparisonKey(currentMapFileName);
+    const auto inherited = [&](const EditorFileState& state)
+    {
+        return ordinarySave && !assetsBasePath.isEmpty() && !state.sourcePath().isEmpty() &&
+            !EditorAssetPath::isLexicallyInside(assetsBasePath, state.sourcePath());
+    };
+    const bool shouldSaveMap = isModified || !inherited(mapFileState);
+    const bool shouldSaveNpc = includeLinkedLists && saveNpcWithMap && isNpcListOpen &&
+        (isNpcListModified || !inherited(npcFileState));
+    const bool shouldSaveObj = includeLinkedLists && saveObjWithMap && isObjectListOpen &&
+        (isObjectListModified || !inherited(objectFileState));
+    if (!shouldSaveMap && !shouldSaveNpc && !shouldSaveObj)
+        return true;
+    if (ordinarySave &&
+        ((shouldSaveMap && !EditorSaveConfirmation::checkDependency(this, assetsBasePath, mapFileState.sourcePath(), fileName)) ||
+         (shouldSaveNpc && !EditorSaveConfirmation::checkDependency(this, assetsBasePath, npcFileState.sourcePath(), currentNpcFileName)) ||
+         (shouldSaveObj && !EditorSaveConfirmation::checkDependency(this, assetsBasePath, objectFileState.sourcePath(), currentObjectFileName))))
+        return false;
     const bool npcUsesDefaultTarget = shouldSaveNpc &&
         (currentNpcFileName.isEmpty() || npcListLoadedFromRuntimeSave);
     const bool objectUsesDefaultTarget = shouldSaveObj &&
@@ -1875,6 +1901,11 @@ bool MapEditorWindow::saveMapFile(const QString& fileName)
     if (shouldSaveObj && !currentObjectFileName.isEmpty() &&
         !objectListLoadedFromRuntimeSave)
         objFileName = currentObjectFileName;
+
+    if (!EditorSaveConfirmation::checkTarget(this, assetsBasePath, fileName) ||
+        (shouldSaveNpc && !EditorSaveConfirmation::checkTarget(this, assetsBasePath, npcFileName)) ||
+        (shouldSaveObj && !EditorSaveConfirmation::checkTarget(this, assetsBasePath, objFileName)))
+        return false;
 
     std::set<QString, CaseInsensitiveQStringLess> uniqueTargets;
     auto addUniqueTarget = [&uniqueTargets](const QString& path)
@@ -1890,6 +1921,12 @@ bool MapEditorWindow::saveMapFile(const QString& fileName)
             tr("地图、NPC 列表和物体列表不能保存到同一个文件。请先使用列表“另存为”选择不同路径。"));
         return false;
     }
+    auto mutationLease =
+        AuthoringMutationGate::instance().
+            acquireMutationLeaseForPath(fileName);
+    if (!mutationLease)
+        return false;
+
     if ((shouldSaveNpc &&
             !mutationLease.addResourcePath(npcFileName)) ||
         (shouldSaveObj &&
@@ -1979,7 +2016,7 @@ bool MapEditorWindow::saveMapFile(const QString& fileName)
     const EditorFileState expectedObject = objectFileState.forSave(objFileName);
     EditorFileState savedMap, savedNpc, savedObject;
     const QString transactionId = QUuid::createUuid().toString(QUuid::Id128);
-    if (!QDir().mkpath(baseDir))
+    if (shouldSaveMap && !QDir().mkpath(baseDir))
     {
         QMessageBox::warning(this, tr("保存失败"), tr("无法创建地图目录：%1").arg(baseDir));
         return false;
@@ -2110,7 +2147,7 @@ bool MapEditorWindow::saveMapFile(const QString& fileName)
     bool allWritesSucceeded = true;
     QString writeError;
 
-    if (!mapEditor.saveToFile(mapTempPath.toUtf8().toStdString()))
+    if (shouldSaveMap && !mapEditor.saveToFile(mapTempPath.toUtf8().toStdString()))
     {
         allWritesSucceeded = false;
         writeError = fileName;
@@ -2151,7 +2188,7 @@ bool MapEditorWindow::saveMapFile(const QString& fileName)
             QMessageBox::warning(this, tr("保存失败"), transactionError);
         return false;
     };
-    if (!addPreparedWrite(fileName, mapTempPath, expectedMap, savedMap) ||
+    if ((shouldSaveMap && !addPreparedWrite(fileName, mapTempPath, expectedMap, savedMap)) ||
         (shouldSaveNpc && !addPreparedWrite(npcFileName, npcTempPath, expectedNpc, savedNpc)) ||
         (shouldSaveObj && !addPreparedWrite(objFileName, objTempPath, expectedObject, savedObject)))
     {
@@ -2176,8 +2213,15 @@ bool MapEditorWindow::saveMapFile(const QString& fileName)
     if (!transactionError.isEmpty())
         QMessageBox::warning(this, tr("事务清理警告"), transactionError);
 
+    const bool newMapPath = currentMapFileName != fileName;
     currentMapFileName = fileName;
-    mapFileState = savedMap;
+    if (newMapPath)
+    {
+        sceneLists = MapSceneLists::resolve(assetsBasePath, sceneMapPath());
+        linkedNpc.clear();
+        linkedObject.clear();
+    }
+    if (shouldSaveMap) mapFileState = savedMap;
     mapEditor.setMapFileName(fileName.toUtf8().toStdString());
     rollbackMpcPath = false;
     rollbackMapFileName = false;
@@ -2210,12 +2254,77 @@ bool MapEditorWindow::saveMapFile()
     return saveMapFile(currentMapFileName);
 }
 
+bool MapEditorWindow::saveAllModified()
+{
+    if (isModified)
+    {
+        QString target = currentMapFileName;
+        if (target.isEmpty())
+            target = QFileDialog::getSaveFileName(this, tr("保存地图"),
+                QDir(assetsBasePath).filePath("map"), tr("地图文件 (*.map)"));
+        if (target.isEmpty() || !saveMapFile(target, false))
+            return false;
+    }
+
+    bool succeeded = true;
+    QStringList skipped;
+    const auto saveList = [&](const QString& path, bool runtimeList, bool npc)
+    {
+        if (path.isEmpty() || runtimeList ||
+            (QFileInfo::exists(path) && !QFileInfo(path).isWritable()))
+        {
+            skipped.append(npc ? tr("NPC 列表") : tr("物体列表"));
+            return;
+        }
+        const bool saved = npc ? saveNpcListAsFile(path) : saveObjectListAsFile(path);
+        succeeded = saved && succeeded;
+    };
+    if (isNpcListOpen && isNpcListModified)
+        saveList(currentNpcFileName, npcListLoadedFromRuntimeSave, true);
+    if (isObjectListOpen && isObjectListModified)
+        saveList(currentObjectFileName, objectListLoadedFromRuntimeSave, false);
+    if (!skipped.isEmpty())
+        QMessageBox::information(this, tr("部分改动需要另存"),
+            tr("请选择保存位置后再保存以下改动：%1").arg(skipped.join(tr("、"))));
+    return succeeded && skipped.isEmpty();
+}
+
+void MapEditorWindow::showRuntimeEntityLists()
+{
+    if (assetsBasePath.isEmpty() || currentMapFileName.isEmpty())
+        return;
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("当前存档中的 NPC 和物体"));
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* lists = new QTabWidget(&dialog);
+    for (const bool npc : {true, false})
+    {
+        const auto& current = npc ? currentNpcFileName : currentObjectFileName;
+        const auto name = QFileInfo(current.isEmpty() ? linkedSceneList(npc) : current).fileName();
+        const auto file = name.isEmpty() ? QFileInfo(currentMapFileName).completeBaseName() +
+            (npc ? ".npc" : ".obj") : name;
+        QFile input(QDir(assetsBasePath).filePath("save/game/" + file));
+        auto* text = new QPlainTextEdit(lists);
+        text->setReadOnly(true);
+        text->setToolTip(QDir::toNativeSeparators(input.fileName()));
+        text->setPlainText(input.open(QIODevice::ReadOnly)
+            ? QString::fromUtf8(input.readAll()) : tr("当前存档中没有这份列表。"));
+        lists->addTab(text, npc ? tr("NPC") : tr("物体"));
+    }
+    layout->addWidget(lists);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    dialog.resize(640, 480);
+    dialog.exec();
+}
+
 bool MapEditorWindow::copyMapFile(const QString& fileName, QString* errorMessage)
 {
     auto fail = [&](const QString& message) { if (errorMessage) *errorMessage = message; return false; };
     if (errorMessage) errorMessage->clear();
     if (!mapEditor.isLoaded() || assetsBasePath.isEmpty() || !EditorAssetPath::isInside(assetsBasePath, fileName))
-        return fail(tr("请先打开地图，并将副本保存在当前项目中。"));
+        return fail(tr("请先打开地图，并将副本保存在当前游戏中。"));
     const QString name = QFileInfo(fileName).completeBaseName();
     if (QFileInfo::exists(fileName) || ContentAuthoring::mapNames(assetsBasePath).contains(name, Qt::CaseInsensitive) ||
         !ContentAuthoring::resolve(assetsBasePath, "ini/save/" + name + ".npc").isEmpty() ||
@@ -2313,6 +2422,7 @@ bool MapEditorWindow::loadNpcListFromFile(const QString& fileName, bool confirmR
         return false;
     }
 
+    linkedNpc.clear();
     currentNpcFileName = target;
     npcFileState = openedState;
     npcListLoadedFromRuntimeSave =
@@ -2362,6 +2472,7 @@ bool MapEditorWindow::loadObjectListFromFile(const QString& fileName, bool confi
         return false;
     }
 
+    linkedObject.clear();
     currentObjectFileName = target;
     objectFileState = openedState;
     objectListLoadedFromRuntimeSave =
@@ -2380,16 +2491,19 @@ bool MapEditorWindow::loadObjectListFromFile(const QString& fileName, bool confi
 
 bool MapEditorWindow::saveEntityListToFile(const QString& fileName, bool npc, EditorFileState* savedState)
 {
+    if (isRuntimeSaveListPath(assetsBasePath, fileName) ||
+        !EditorSaveConfirmation::checkTarget(this, assetsBasePath, fileName))
+        return false;
+    if (!QDir().mkpath(QFileInfo(fileName).absolutePath())) return false;
+    EditorFileState& state = npc ? npcFileState : objectFileState;
+    const EditorFileState expected = state.forSave(fileName);
+    if (!EditorSaveConfirmation::checkDependency(this, assetsBasePath, expected.sourcePath(), fileName))
+        return false;
     auto mutationLease =
         AuthoringMutationGate::instance().
             acquireMutationLeaseForPath(fileName);
     if (!mutationLease)
         return false;
-    if (isRuntimeSaveListPath(assetsBasePath, fileName))
-        return false;
-    if (!QDir().mkpath(QFileInfo(fileName).absolutePath())) return false;
-    EditorFileState& state = npc ? npcFileState : objectFileState;
-    const EditorFileState expected = state.forSave(fileName);
     const QString temporaryPath = fileName + ".tmp." + QUuid::createUuid().toString(QUuid::Id128);
     const bool serialized = npc ? canvas->saveNpcList(temporaryPath.toUtf8().toStdString())
                                 : canvas->saveObjectList(temporaryPath.toUtf8().toStdString());
@@ -2419,7 +2533,8 @@ bool MapEditorWindow::saveContentDocument(const QString& path)
         return saveNpcListAsFile(currentNpcFileName);
     if (key == EditorAssetPath::logicalComparisonKey(currentObjectFileName))
         return saveObjectListAsFile(currentObjectFileName);
-    return key == EditorAssetPath::logicalComparisonKey(currentMapFileName) && saveMapFile();
+    return key == EditorAssetPath::logicalComparisonKey(currentMapFileName) &&
+        !currentMapFileName.isEmpty() && saveMapFile(currentMapFileName, false);
 }
 
 bool MapEditorWindow::reloadContentDocument(const QString& path)
@@ -2564,7 +2679,7 @@ void MapEditorWindow::onOpenMap()
     if (defaultDir.isEmpty() && !currentMapFileName.isEmpty())
         defaultDir = QFileInfo(currentMapFileName).absolutePath();
 
-    QString filter = tr("地图文件 (*.map);;所有文件 (*.*)");
+    QString filter = tr("地图文件 (*.map *.tmx);;所有文件 (*.*)");
     QString fileName = QFileDialog::getOpenFileName(
         this,
         tr("打开地图文件"),
@@ -2625,7 +2740,8 @@ void MapEditorWindow::onSaveMapAs()
 {
     QString filter = tr("地图文件 (*.map);;所有文件 (*.*)");
     QString fileName = QFileDialog::getSaveFileName(this,
-        tr("保存地图文件"), currentMapFileName, filter);
+        tr("保存地图文件"), currentMapFileName.isEmpty() && !assetsBasePath.isEmpty()
+            ? QDir(assetsBasePath).filePath("map") : currentMapFileName, filter);
 
     if (!fileName.isEmpty())
     {
@@ -2931,7 +3047,8 @@ void MapEditorWindow::onEntityMoved(int index, bool isNpc, int newTileX, int new
             &canvas->getNpcListRef(), &canvas->getObjectListRef()));
         syncDirtyStateFromUndoHistory();
     }
-    minimapWidget->update();
+    updateEntityInfoPanel(index, isNpc);
+    onEntityListChanged();
 }
 
 void MapEditorWindow::onEntityListChanged()
@@ -2992,6 +3109,7 @@ void MapEditorWindow::onEntityPlaced(int index, bool isNpc)
         // 列表未打开时标记为"新建列表"，确保保存地图时能写出
         if (!isNpcListOpen)
         {
+            linkedNpc.clear();
             isNpcListOpen = true;
             currentNpcFileName.clear();
             npcFileState = {};
@@ -3001,6 +3119,7 @@ void MapEditorWindow::onEntityPlaced(int index, bool isNpc)
     {
         if (!isObjectListOpen)
         {
+            linkedObject.clear();
             isObjectListOpen = true;
             currentObjectFileName.clear();
             objectFileState = {};
@@ -4032,6 +4151,11 @@ bool MapEditorWindow::resolveCloseTransaction(const ClosePlan& plan)
     return true;
 }
 
+void MapEditorWindow::commitDiscardedClose()
+{
+    commitCloseTransaction({{CloseDecision::Discard, CloseDecision::Discard, CloseDecision::Discard}});
+}
+
 void MapEditorWindow::commitCloseTransaction(const ClosePlan& plan)
 {
     if (plan.decisions.size() != 3 || plan.isCancelled())
@@ -4162,7 +4286,7 @@ void MapEditorWindow::updateWindowTitle()
     QString title;
     if (currentMapFileName.isEmpty())
     {
-        title = tr("地图编辑器 - 未加载");
+        title = mapEditor.isLoaded() ? tr("地图编辑器 - 未命名 *") : tr("地图编辑器 - 未加载");
     }
     else
     {
@@ -4264,7 +4388,7 @@ void MapEditorWindow::onEditMpcInfo()
     if (resolveManagedMpcDirAbsolute().isEmpty())
     {
         QMessageBox::warning(this, tr("资源目录无效"),
-            tr("请先设置有效的 assets 根目录，并确保地图 MPC 路径不包含绝对路径或 ..。"));
+            tr("请先选择有效的游戏目录，并确保地图 MPC 路径不包含绝对路径或 ..。"));
         return;
     }
 
@@ -4868,7 +4992,7 @@ MapEditorWindow::StageResult MapEditorWindow::prepareMpcResource(
     if (finalAbsPath.isEmpty())
     {
         QMessageBox::warning(this, tr("资源目录无效"),
-            tr("地图 MPC 路径不是 assets 根目录内的安全相对路径，不能写入资源。"));
+            tr("地图 MPC 路径必须相对于当前游戏目录，不能使用绝对路径或 ..。"));
         return StageResult::Failed;
     }
 
@@ -5483,7 +5607,7 @@ void MapEditorWindow::onAddMpcSlot()
     if (resolveManagedMpcDirAbsolute().isEmpty())
     {
         QMessageBox::warning(this, tr("资源目录无效"),
-            tr("请先设置有效的 assets 根目录，并确保地图 MPC 路径不包含绝对路径或 ..。"));
+            tr("请先选择有效的游戏目录，并确保地图 MPC 路径不包含绝对路径或 ..。"));
         return;
     }
 
@@ -5590,7 +5714,7 @@ void MapEditorWindow::onEditMpcSlot()
     if (resolveManagedMpcDirAbsolute().isEmpty())
     {
         QMessageBox::warning(this, tr("资源目录无效"),
-            tr("请先设置有效的 assets 根目录，并确保地图 MPC 路径不包含绝对路径或 ..。"));
+            tr("请先选择有效的游戏目录，并确保地图 MPC 路径不包含绝对路径或 ..。"));
         return;
     }
 
@@ -6799,6 +6923,8 @@ void MapEditorWindow::setupFloatingToolBar()
     QList<ToolBinding> editTools = {
         { ui->actionToolSelect },
         { ui->actionToolPan },
+        { ui->actionToolTilePaint },
+        { ui->actionToolTilePicker },
         { ui->actionToolAreaSelect },
         { ui->actionToolObstaclePaint },
         { ui->actionToolTrapPaint },
@@ -7210,6 +7336,7 @@ void MapEditorWindow::syncPaintUIFromAllLayersPick(const MapTileData& tileData)
 
 void MapEditorWindow::updateEntityTabs()
 {
+    updateSceneSelectors();
     if (!entityTabs)
         return;
 
@@ -7273,6 +7400,12 @@ void MapEditorWindow::updateEntityTabs()
         }
 
         entityFilePathLabel->setText(npcInfo + QStringLiteral(" | ") + objInfo);
+        entityFilePathLabel->setToolTip(
+            tr("NPC 读取：%1\nNPC 保存：%2\n物体读取：%3\n物体保存：%4")
+                .arg(npcFileState.sourcePath(),
+                     npcListLoadedFromRuntimeSave ? tr("另存为") : currentNpcFileName,
+                     objectFileState.sourcePath(),
+                     objectListLoadedFromRuntimeSave ? tr("另存为") : currentObjectFileName));
     }
 }
 

@@ -230,7 +230,7 @@ bool StoryGraphWindow::submitAnalysis(
         showAnalysisError(
             QStringLiteral(
                 "story_graph.resource.context_unavailable"),
-            tr("剧情图资源上下文不可用。"));
+            tr("无法读取剧情图所需的游戏资源。"));
         return false;
     }
     if (request.entrySource.identity.virtualPath.isEmpty() ||

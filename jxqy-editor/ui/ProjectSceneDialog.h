@@ -40,9 +40,8 @@ private:
     void removeSelectedVariables();
     void browseResource(
         QLineEdit* targetEdit,
-        const QStringList& preferredDirectories,
-        const QString& title,
-        const QString& filter);
+        const QString& folder,
+        const QStringList& filters);
     bool collectIntegerVariables(
         QMap<QString, int>& variables,
         QString& errorMessage,

@@ -2,6 +2,7 @@
 #include "../File/File.h"
 #include "../Game/Config/Config.h"
 #include "../Game/GameManager/GameManager.h"
+#include "../Game/Menu/Menu.h"
 #include "../Game/GameManager/SaveFileManager.h"
 #include "../Game/Menu/MenuMouseWheel.h"
 #include "../Resource/ResourceManager.h"

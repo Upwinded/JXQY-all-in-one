@@ -14,6 +14,8 @@ enum class VisitState
 	Complete
 };
 
+using InstalledProfiles = std::map<std::string, const OnlineUpdate::InstalledResourceProfile*>;
+
 class Planner
 {
 public:
@@ -21,11 +23,12 @@ public:
 		const OnlineUpdate::Catalog& catalogValue,
 		const ModRelease::SemanticVersion& engineVersionValue,
 		const OnlineUpdate::InstalledResourceArtifactMap& installedArtifactsValue,
-		OnlineUpdate::ResourceDownloadPlan& outputValue)
+		OnlineUpdate::ResourceDownloadPlan& outputValue,
+		const InstalledProfiles* profiles = nullptr)
 		: catalog(catalogValue),
 		  engineVersion(engineVersionValue),
 		  installedArtifacts(installedArtifactsValue),
-		  output(outputValue)
+		  output(outputValue), installedProfiles(profiles)
 	{
 	}
 
@@ -35,20 +38,44 @@ public:
 	{
 		const std::string key = OnlineUpdate::foldGameId(requestedGameId);
 		const auto catalogIterator = catalog.resourcePackages.find(key);
-		if (catalogIterator == catalog.resourcePackages.end())
+		const auto* online = catalogIterator == catalog.resourcePackages.end() ? nullptr : &catalogIterator->second;
+		const OnlineUpdate::InstalledResourceProfile* local = nullptr;
+		if (installedProfiles)
+		{
+			const auto found = installedProfiles->find(key);
+			if (found != installedProfiles->end())
+			{
+				local = found->second;
+				if (!local || (online && local->resourceOnly != online->resourceOnly))
+				{
+					output.status = OnlineUpdate::ResourcePlanStatus::AmbiguousInstallation;
+					output.blockingGameId = requestedGameId;
+					return false;
+				}
+				if (online && ModRelease::isNewerResourceVersion(local->version, online->versionText))
+				{
+					online = nullptr; // Keep this installation and follow its own dependencies.
+				}
+			}
+			else if (online && !online->resourceOnly)
+			{
+				output.status = OnlineUpdate::ResourcePlanStatus::MissingInstalledGame;
+				output.blockingGameId = requestedGameId;
+				return false;
+			}
+		}
+		if (!online && !local)
 		{
 			output.status = OnlineUpdate::ResourcePlanStatus::TargetNotFound;
 			output.blockingGameId = requestedGameId;
 			return false;
 		}
-		const OnlineUpdate::ResourcePackage& package = catalogIterator->second;
-
-		if (ModRelease::compareSemanticVersionPrecedence(
-				package.minimumEngineVersion, engineVersion) > 0)
+		if (online && ModRelease::compareSemanticVersionPrecedence(
+				online->minimumEngineVersion, engineVersion) > 0)
 		{
 			output.status =
 				OnlineUpdate::ResourcePlanStatus::RequiresNewerEngine;
-			output.blockingGameId = package.gameId;
+			output.blockingGameId = requestedGameId;
 			return false;
 		}
 
@@ -56,7 +83,7 @@ public:
 		if (state == VisitState::Visiting)
 		{
 			output.status = OnlineUpdate::ResourcePlanStatus::DependencyCycle;
-			output.blockingGameId = package.gameId;
+			output.blockingGameId = requestedGameId;
 			return false;
 		}
 		if (state == VisitState::Complete)
@@ -64,7 +91,7 @@ public:
 			return true;
 		}
 		state = VisitState::Visiting;
-		for (const std::string& dependencyGameId : package.dependencyGameIds)
+		for (const std::string& dependencyGameId : online ? online->dependencyGameIds : local->dependencyGameIds)
 		{
 			if (!visit(dependencyGameId))
 			{
@@ -72,6 +99,11 @@ public:
 			}
 		}
 		state = VisitState::Complete;
+		if (!online)
+		{
+			return true;
+		}
+		const OnlineUpdate::ResourcePackage& package = *online;
 
 		const auto installed = installedArtifacts.find(key);
 		const bool fullArtifactMatches =
@@ -235,43 +267,15 @@ private:
 	const ModRelease::SemanticVersion& engineVersion;
 	const OnlineUpdate::InstalledResourceArtifactMap& installedArtifacts;
 	OnlineUpdate::ResourceDownloadPlan& output;
+	const InstalledProfiles* installedProfiles;
 	std::map<std::string, VisitState> states;
 };
 }
 
 namespace OnlineUpdate
 {
-ResourceDownloadPlan planResourceDownload(
-	const Catalog& catalog,
-	const std::string& requestedGameId,
-	const std::string& currentEngineVersion,
-	const InstalledResourceArtifactMap& installedArtifacts,
-	RequestedResourceDownloadMode requestedMode)
+static InstalledResourceArtifactMap normalizeInstalledArtifacts(const InstalledResourceArtifactMap& installedArtifacts)
 {
-	ResourceDownloadPlan result;
-	result.requestedGameId = requestedGameId;
-	const auto requestedPackage = catalog.resourcePackages.find(
-		foldGameId(requestedGameId));
-	if (requestedPackage == catalog.resourcePackages.end())
-	{
-		result.status = ResourcePlanStatus::TargetNotFound;
-		result.blockingGameId = requestedGameId;
-		return result;
-	}
-	if (requestedPackage->second.resourceOnly)
-	{
-		result.status = ResourcePlanStatus::ResourceOnlyTarget;
-		result.blockingGameId = requestedGameId;
-		return result;
-	}
-	const ModRelease::SemanticVersionParseResult engineVersion =
-		ModRelease::parseSemanticVersion(currentEngineVersion);
-	if (!engineVersion.succeeded())
-	{
-		result.status = ResourcePlanStatus::InvalidCurrentEngineVersion;
-		return result;
-	}
-
 	InstalledResourceArtifactMap normalizedInstalledArtifacts;
 	std::set<std::string> conflictedGameIds;
 	for (const auto& installed : installedArtifacts)
@@ -335,6 +339,99 @@ ResourceDownloadPlan planResourceDownload(
 			conflictedGameIds.insert(gameId);
 		}
 	}
+	return normalizedInstalledArtifacts;
+}
+
+InstalledResourceUpdatePlan planInstalledResourceUpdates(
+	const Catalog& catalog, const std::string& currentEngineVersion,
+	const std::vector<InstalledResourceProfile>& profiles,
+	const InstalledResourceArtifactMap& installedArtifacts)
+{
+	InstalledResourceUpdatePlan result;
+	const auto engineVersion = ModRelease::parseSemanticVersion(currentEngineVersion);
+	if (!engineVersion.succeeded())
+	{
+		result.resources.status = ResourcePlanStatus::InvalidCurrentEngineVersion;
+		return result;
+	}
+	InstalledProfiles installed;
+	for (const auto& profile : profiles)
+	{
+		if (!profile.gameId.empty())
+		{
+			auto entry = installed.emplace(foldGameId(profile.gameId), &profile);
+			if (!entry.second) entry.first->second = nullptr;
+		}
+	}
+	const auto receipts = normalizeInstalledArtifacts(installedArtifacts);
+	std::set<std::string> scheduled;
+	for (const auto& entry : installed)
+	{
+		const auto* local = entry.second;
+		if (!local || local->resourceOnly) continue;
+		result.hasInstalledGame = true;
+		ResourceDownloadPlan candidate;
+		Planner planner(catalog, engineVersion.version, receipts, candidate, &installed);
+		if (!planner.visit(local->gameId))
+		{
+			if (candidate.status == ResourcePlanStatus::TotalSizeOverflow)
+			{
+				result.resources = std::move(candidate);
+				return result;
+			}
+			auto& skipped = candidate.status == ResourcePlanStatus::RequiresNewerEngine
+				? result.requiresNewerEngine : result.unavailableDependencies;
+			skipped.push_back(local->gameId);
+			continue;
+		}
+		for (const auto& item : candidate.downloadOrder)
+		{
+			if (!scheduled.insert(foldGameId(item.package->gameId)).second) continue;
+			if (item.downloadSize > std::numeric_limits<std::uint64_t>::max() - result.resources.totalDownloadBytes)
+			{
+				result.resources.status = ResourcePlanStatus::TotalSizeOverflow;
+				result.resources.blockingGameId = item.package->gameId;
+				return result;
+			}
+			result.resources.totalDownloadBytes += item.downloadSize;
+			result.resources.downloadOrder.push_back(item);
+		}
+	}
+	return result;
+}
+
+ResourceDownloadPlan planResourceDownload(
+	const Catalog& catalog,
+	const std::string& requestedGameId,
+	const std::string& currentEngineVersion,
+	const InstalledResourceArtifactMap& installedArtifacts,
+	RequestedResourceDownloadMode requestedMode)
+{
+	ResourceDownloadPlan result;
+	result.requestedGameId = requestedGameId;
+	const auto requestedPackage = catalog.resourcePackages.find(
+		foldGameId(requestedGameId));
+	if (requestedPackage == catalog.resourcePackages.end())
+	{
+		result.status = ResourcePlanStatus::TargetNotFound;
+		result.blockingGameId = requestedGameId;
+		return result;
+	}
+	if (requestedPackage->second.resourceOnly)
+	{
+		result.status = ResourcePlanStatus::ResourceOnlyTarget;
+		result.blockingGameId = requestedGameId;
+		return result;
+	}
+	const ModRelease::SemanticVersionParseResult engineVersion =
+		ModRelease::parseSemanticVersion(currentEngineVersion);
+	if (!engineVersion.succeeded())
+	{
+		result.status = ResourcePlanStatus::InvalidCurrentEngineVersion;
+		return result;
+	}
+
+	const auto normalizedInstalledArtifacts = normalizeInstalledArtifacts(installedArtifacts);
 
 	Planner planner(
 		catalog, engineVersion.version, normalizedInstalledArtifacts, result);

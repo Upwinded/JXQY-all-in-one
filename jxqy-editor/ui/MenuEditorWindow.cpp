@@ -701,10 +701,10 @@ void MenuEditorWindow::updatePagePermissions()
     }
     if (pageRestriction.isEmpty() && !documentContextFingerprint.isEmpty()
         && documentContextFingerprint != pageContextFingerprint())
-        pageRestriction = tr("资源上下文或功能设置已改变，请重新选择页面；待保存编辑保留。");
+        pageRestriction = tr("游戏资源或功能设置已变化，请重新选择页面。未保存的修改已保留。");
     if (pageRestriction.isEmpty() && !documentStructureIssue.isEmpty()) pageRestriction = documentStructureIssue;
     if (resourceRecoveryBlocked) pageRestriction = tr("资源事务恢复失败，保存已停用：%1").arg(resourceRecoveryErrors.join('\n'));
-    if (!pageResources.problem.isEmpty()) pageRestriction = tr("资源上下文解析失败：%1").arg(pageResources.problem);
+    if (!pageResources.problem.isEmpty()) pageRestriction = tr("无法读取游戏资源：%1").arg(pageResources.problem);
     themeCombo->setEnabled(selectedPage != "titleteam" && !isNoticePage(selectedPage));
     saveAction->setEnabled(canEditPage());
     bagGridAction->setEnabled(canEditPage() && isGoodsMenu());
@@ -3082,6 +3082,9 @@ bool MenuEditorWindow::saveDocumentToPath(const QString& filePath, bool updateCu
         pageContextLabel->setText(error);
         return false;
     }
+    // Resolving the open document's dependency needs the catalog before the write lease.
+    if (filePath.trimmed().isEmpty() || !canAdoptDocumentPath(filePath))
+        return false;
 
     auto mutationLease =
         AuthoringMutationGate::instance().
@@ -3098,14 +3101,11 @@ bool MenuEditorWindow::saveDocumentToPath(const QString& filePath, bool updateCu
                 .arg(resourceRecoveryErrors.join('\n')));
         return false;
     }
-    if (filePath.trimmed().isEmpty() ||
-        !canAdoptDocumentPath(filePath))
-    {
-        return false;
-    }
-
     if (selectedPage == "dicegame") return saveDiceDocument(filePath, updateCurrentPath);
     if (selectedPage == "npcinfo" || selectedPage == "controllerhelp") return saveFixedWindowDocument(filePath, updateCurrentPath);
+    if (!hasUnsavedChanges && !EditorAssetPath::isLexicallyInside(assetsBasePath, currentFilePath) &&
+        EditorAssetPath::logicalComparisonKey(filePath) == EditorAssetPath::logicalComparisonKey(pageTargetPath()))
+        return true;
     if ((selectedPage == "joystick" || selectedPage == "skills") && !hasUnsavedChanges) return true;
 
     if ((selectedPage == "option" || selectedPage == "partnerhead" || selectedPage == "yesno" || selectedPage == "titleteam" || isNoticePage(selectedPage)) && !hasUnsavedChanges) return true;
@@ -4235,8 +4235,6 @@ void MenuEditorWindow::updatePreview()
             previewComponent.rawValues = props.rawValues;
             previewComponent.rawValues["autoshrink"] = props.autoShrink ? "true" : "false";
             if (selectedPage == "yesno" && state > 0 && definition.name == "label") previewComponent.text = tr("确认操作？（示例，不保存）");
-            for (const QString& colorKey : {QString("backgroundcolor"), QString("hoverbackgroundcolor"), QString("pressedbackgroundcolor")})
-                if (props.rawValues.contains(colorKey)) previewComponent.rawValues[colorKey] = QString::number(parseEditorColor(props.rawValues.value(colorKey), 0xFFFFFFFF));
             if (tooltip && state > 0)
             {
                 const bool expanded = state > 1;

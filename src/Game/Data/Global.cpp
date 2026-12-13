@@ -330,7 +330,9 @@ void Global::applyResourceManifestFeatures(const ResourceManifest& manifest)
 {
 	scriptPlayerName = manifest.scriptPlayerName;
 	feature = GameFeatureFlags();
-	feature.sharePartnerHealingMagic = manifest.isBaseGame();
+	const bool isBaseGame = manifest.isBaseGame();
+	feature.allowFriendlyMagicTargets = !isBaseGame;
+	feature.sharePartnerHealingMagic = isBaseGame;
 	feature.sharePartnerDrugEffects = manifest.resolvedSharePartnerDrugEffects();
 	feature.equipmentSexRestriction = manifest.resolvedEquipmentSexRestriction();
 	minimumMagicDamage = manifest.resolvedMinimumMagicDamage();

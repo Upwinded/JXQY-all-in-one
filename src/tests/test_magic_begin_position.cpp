@@ -119,6 +119,9 @@ int main()
 		"begin-position tile step follows odd-row direction geometry") && ok;
 	ok = check(samePoint(getMagicBeginPositionSubPoint({ 10, 10 }, -2), { 11, 10 }),
 		"begin-position tile step normalizes negative directions") && ok;
+	ok = check(samePoint(getMagicBeginPositionSubPoint({ 0, -3 }, -1), { 1, -2 })
+		&& samePoint(getMagicBeginPositionSubPoint({ 0, -4 }, 9), { -1, -3 }),
+		"wrapped directions preserve parity on negative map rows") && ok;
 	const int minimumInteger = (std::numeric_limits<int>::min)();
 	const int maximumInteger = (std::numeric_limits<int>::max)();
 	ok = check(samePoint(getMagicBeginPositionSubPoint({ maximumInteger, minimumInteger }, 6),

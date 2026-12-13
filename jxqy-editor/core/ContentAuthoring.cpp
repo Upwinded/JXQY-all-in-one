@@ -1,5 +1,6 @@
 #include "ContentAuthoring.h"
 #include "MenuPageContext.h"
+#include "MapSceneLists.h"
 
 #include "EditorAssetPath.h"
 #include "DurableFileTransaction.h"
@@ -270,8 +271,9 @@ QStringList ContentAuthoring::mapNames(const QString& assetsRoot)
     for (const auto& root : rootsFor(assetsRoot))
     {
         if (!root.available) continue;
-        for (const auto& file : QDir(QDir(root.rootPath).filePath("map")).entryInfoList({"*.map"}, QDir::Files, QDir::Name))
+        for (const auto& file : QDir(QDir(root.rootPath).filePath("map")).entryInfoList({"*.map", "*.tmx"}, QDir::Files, QDir::Name))
         {
+            if (file.suffix().compare("tmx", Qt::CaseInsensitive) == 0 && !MapSceneLists::hasMapHeader(file.filePath())) continue;
             const QString name = file.completeBaseName();
             if (!found.contains(name.toCaseFolded()))
             {
@@ -324,7 +326,7 @@ QString ContentAuthoring::createBindingScript(const QString& assetsRoot, const Q
     const QString target = QDir(assetsRoot).filePath(relative);
     if (!QFileInfo(assetsRoot).isDir() || !EditorAssetPath::isInside(assetsRoot, target) || !QDir().mkpath(QFileInfo(target).path()))
     {
-        error = QCoreApplication::translate("ContentAuthoring", "无法创建项目脚本目录。");
+        error = QCoreApplication::translate("ContentAuthoring", "无法在当前游戏中创建脚本目录。");
         return {};
     }
     DurableFileTransaction transaction(assetsRoot);
@@ -381,8 +383,14 @@ QList<ContentResourceEntry> ContentAuthoring::resources(ContentKind kind, const 
 QList<ContentFileEntry> ContentAuthoring::files(const QString& assetsRoot,
     const QStringList& folders, const QStringList& nameFilters, QString* error)
 {
+    return files(MenuPageContext::resolve(assetsRoot), folders, nameFilters, error);
+}
+
+QList<ContentFileEntry> ContentAuthoring::files(const MenuPageContext& context,
+    const QStringList& folders, const QStringList& nameFilters, QString* error,
+    const std::function<bool()>& cancelled)
+{
     if (error) error->clear();
-    const auto context = MenuPageContext::resolve(assetsRoot);
     if (!context.recoveryErrors.isEmpty())
     {
         if (error) *error = context.recoveryErrors.join('\n');
@@ -401,13 +409,12 @@ QList<ContentFileEntry> ContentAuthoring::files(const QString& assetsRoot,
                 QDirIterator::Subdirectories | QDirIterator::FollowSymlinks);
             while (iterator.hasNext())
             {
+                if (cancelled && cancelled()) return {};
                 const QString path = iterator.next();
                 const QString relative = QDir(root).relativeFilePath(path);
                 const auto parts = relative.split('/');
-                if (parts.contains(".jxqy_editor", Qt::CaseInsensitive) || parts.contains(".git", Qt::CaseInsensitive)) continue;
-                const QString name = QFileInfo(path).fileName();
-                if (name.startsWith(".jxqy_", Qt::CaseInsensitive) || name == ".gitignore" || name == ".gitattributes" || name == ".gitmodules") continue;
-                if (!nameFilters.isEmpty() && !QDir::match(nameFilters, QFileInfo(path).fileName())) continue;
+                if (std::any_of(parts.cbegin(), parts.cend(), EditorAssetPath::isInternalResourceName)) continue;
+                if (!nameFilters.isEmpty() && !QDir::match(nameFilters, parts.last())) continue;
                 const QString key = relative.toCaseFolded();
                 if (seen.contains(key)) continue;
                 const QString source = context.readable(relative);
@@ -446,13 +453,51 @@ QString ContentAuthoring::referenceName(ContentKind kind, const QString& assetsR
     return relative;
 }
 
+QString ContentAuthoring::owningGameRoot(const QString& filePath)
+{
+    if (filePath.isEmpty()) return {};
+    QString folder = QFileInfo(filePath).absolutePath();
+    // Save As can point at a directory that has not been created yet.
+    while (!ResourcePackScanner::hasManifest(folder))
+    {
+        const QString parent = QFileInfo(folder).absolutePath();
+        if (parent == folder) return {};
+        folder = parent;
+    }
+    return folder;
+}
+
+QString ContentAuthoring::dependencyTarget(const QString& assetsRoot, const QString& sourcePath)
+{
+    if (assetsRoot.isEmpty() || sourcePath.isEmpty() ||
+        EditorAssetPath::isLexicallyInside(assetsRoot, sourcePath))
+        return {};
+    const auto context = MenuPageContext::resolve(assetsRoot);
+    const QString owner = owningGameRoot(sourcePath);
+    for (const QString& root : context.allReadRoots())
+    {
+        QString relative;
+        if (!EditorAssetPath::makeLogicalResourceRelativePath(root, sourcePath, relative))
+            continue;
+        if (!owner.isEmpty() && EditorAssetPath::logicalComparisonKey(owner) !=
+            EditorAssetPath::logicalComparisonKey(root))
+            continue;
+        const auto first = relative.section('/', 0, 0).toLower();
+        if (first == "game_profile.ini" || first == "save" || first.startsWith('.'))
+            return {};
+        for (const auto& provider : context.rootsFor(relative))
+        {
+            if (EditorAssetPath::logicalComparisonKey(provider) == EditorAssetPath::logicalComparisonKey(root))
+                return QDir(assetsRoot).filePath(relative);
+        }
+    }
+    return {};
+}
+
 QString ContentAuthoring::projectPath(const QString& assetsRoot, const QString& sourcePath)
 {
-    if (assetsRoot.isEmpty() || sourcePath.isEmpty()) return sourcePath;
-    const QString relative = virtualPath(assetsRoot, sourcePath);
-    QString target;
-    return !relative.isEmpty() && EditorAssetPath::resolveLogicalResourcePath(assetsRoot, relative, target)
-        ? target : sourcePath;
+    const QString target = dependencyTarget(assetsRoot, sourcePath);
+    return target.isEmpty() ? sourcePath : target;
 }
 
 QString ContentAuthoring::fallback(const QString& assetsRoot, const QString& resourcePath)
