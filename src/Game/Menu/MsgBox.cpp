@@ -4,11 +4,10 @@
 #include "ChooseMenu.h"
 #include "Dialog.h"
 #include "TimerMenu.h"
+#include "TopMenu.h"
 #include "../../Component/TextLayout.h"
-#include "../../Engine/Engine.h"
 
 #include <algorithm>
-#include <array>
 #include <limits>
 
 namespace
@@ -124,70 +123,33 @@ bool MsgBox::updatePlacement()
 	const Rect dialog = displayedPanel(menu.dialog.get());
 	const Rect choice = displayedPanel(menu.chooseMenu.get());
 	const Rect portrait = dialog.h > 0 ? menu.dialog->portraitBounds() : Rect{};
-	const std::array<Rect, 4> obstacles{ dialog, choice, portrait, timer };
-	const auto available = [&](const Rect& candidate)
-	{
-		return std::none_of(obstacles.begin(), obstacles.end(),
-			[&](const Rect& obstacle) { return overlaps(candidate, obstacle); });
-	};
-	if (available(preferred))
+	if (!overlaps(preferred, dialog) && !overlaps(preferred, choice) &&
+		!overlaps(preferred, portrait) && !overlaps(preferred, timer))
 	{
 		return moveTo(preferred);
 	}
 
-	// Try the row above the story panel first. A portrait or a narrow
-	// custom panel can leave room on either side of the centered position.
-	int width = 0, height = 0;
-	engine->getWindowSize(width, height);
-	const int right = width - rect.w;
-	const int bottom = height - rect.h;
-	if (right < 0 || bottom < 0)
+	// Keep the authored horizontal position even when the speaker changes sides.
+	const Rect top = displayedPanel(menu.topMenu.get());
+	Rect target = preferred;
+	for (const Rect& panel : { dialog, choice, portrait, timer })
+	{
+		if (overlaps(target, panel))
+		{
+			target.y = std::max(0, panel.y - target.h - MessageGap);
+		}
+	}
+	if (overlaps(target, top))
+	{
+		target.y = top.y + top.h;
+	}
+	// In a short viewport only the top edge of the portrait may be covered.
+	if (target.y >= preferred.y || overlaps(target, dialog) || overlaps(target, choice) ||
+		overlaps(target, timer) || (overlaps(target, portrait) && target.y + target.h > portrait.y + MessageGap))
 	{
 		return false;
 	}
-	const auto tryRow = [&](int y, int gap)
-	{
-		Rect candidate{ right / 2, std::clamp(y, 0, bottom), rect.w, rect.h };
-		if (available(candidate))
-		{
-			return moveTo(candidate);
-		}
-		for (const Rect& blocker : obstacles)
-		{
-			if (blocker.h <= 0 || blocker.y >= candidate.y + rect.h || blocker.y + blocker.h <= candidate.y)
-			{
-				continue;
-			}
-			for (int x : { blocker.x + blocker.w + gap, blocker.x - rect.w - gap })
-			{
-				candidate.x = std::clamp(x, 0, right);
-				if (available(candidate))
-				{
-					return moveTo(candidate);
-				}
-			}
-		}
-		return false;
-	};
-	// Keep the usual spacing when possible, then allow an exact fit.
-	for (int gap : { MessageGap, 0 })
-	{
-		for (const Rect& obstacle : obstacles)
-		{
-			if (obstacle.h > 0 && tryRow(obstacle.y - rect.h - gap, gap))
-			{
-				return true;
-			}
-		}
-		for (const Rect& obstacle : obstacles)
-		{
-			if (obstacle.h > 0 && tryRow(obstacle.y + obstacle.h + gap, gap))
-			{
-				return true;
-			}
-		}
-	}
-	return false;
+	return moveTo(target);
 }
 
 void MsgBox::onUpdate()

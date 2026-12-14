@@ -170,7 +170,8 @@ void NPCActionBase::calStepLastTime(float speed)
         stepDistance = 1.0f;
     }
     auto tempStepLastTime = (0.5f / speed / (float)Config::getGameSpeed());
-    _npc->stepLastTime = static_cast<UTime>(round(stepDistance * tempStepLastTime));
+    // Even at script-defined speeds, each half-step must advance the movement clock.
+    _npc->stepLastTime = static_cast<UTime>(std::max(1.0f, std::round(stepDistance * tempStepLastTime)));
 }
 
 std::optional<NPCActionBase::ChaseTarget> NPCActionBase::resolveChaseTarget(

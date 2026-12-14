@@ -300,7 +300,9 @@ StepResult NPCActionMove::handleFollowerStepIn(Player* player, bool& canWalkNext
         _npc->offset = { 0, 0 };
         if (chase->visible && _npc->evaluateAndPlan(leader) && _npc->executeActionPlan(leader))
         {
-            return StepResult::Terminated;
+            // Replanning can keep this movement active. Commit its next step
+            // so the same tile entry is not processed again in this frame.
+            return isCurrentMovement() ? StepResult::Continue : StepResult::Terminated;
         }
         _npc->changeFollowAttack(chase->position);
     }
