@@ -1999,6 +1999,7 @@ void ResourceSelectScene::rebuildResourceEntries()
 					? entry->second.displayName : ids[i];
 			}
 		};
+		appendSkipped(batch.duplicateGameIds, u8"重复安装，已跳过：");
 		appendSkipped(batch.requiresNewerEngine, u8"需新版主程序：");
 		appendSkipped(batch.unavailableDependencies, u8"请检查本地依赖：");
 	}
@@ -2605,8 +2606,8 @@ void ResourceSelectScene::finishOnlineCatalogCheck(
 		catalogStatusText = u8"检查完成：";
 		if (resourceSucceeded)
 		{
+			if (!installedUpdateNotice.empty()) catalogStatusText += installedUpdateNotice + u8"；";
 			catalogStatusText += u8"已安装资源可更新 " + std::to_string(installedUpdateCount) + u8" 项";
-			if (!installedUpdateNotice.empty()) catalogStatusText += u8"；" + installedUpdateNotice;
 			if (onlineOnlyCount) catalogStatusText += u8"；可下载新游戏 " + std::to_string(onlineOnlyCount) + u8" 个";
 		}
 		else if (catalogCheckWorkerResult->resource.configured)
@@ -4072,7 +4073,8 @@ void ResourceSelectScene::beginInstalledUpdateConfirmation()
 	}
 	buildResourceList();
 	refreshCheckUpdatesButton();
-	catalogStatusText = error.empty() ? u8"已安装资源没有可用更新" : error;
+	catalogStatusText = error.empty() ? installedUpdateNotice : error;
+	if (catalogStatusText.empty()) catalogStatusText = u8"已安装资源没有可用更新";
 	if (!error.empty())
 	{
 		confirmation.items.clear();

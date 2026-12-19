@@ -881,6 +881,16 @@ const GameInput::PhysicalInputManager& EngineBase::inputActions() const
 	return *physicalInputManager;
 }
 
+void EngineBase::setControllerBindings(const GameInput::InputBindingResolver& bindings)
+{
+	physicalInputManager->setControllerBindings(bindings);
+}
+
+void EngineBase::setBindingCapture(bool enabled)
+{
+	physicalInputManager->setBindingCapture(enabled);
+}
+
 bool EngineBase::consumeInputAction(GameInput::InputAction inputAction)
 {
 	return physicalInputManager->consumePressed(inputAction);
@@ -2805,6 +2815,38 @@ bool EngineBase::beginRenderTargetSession(
 			RenderTargetSessionState();
 		return false;
 	}
+	// SDL leaves new target pixels undefined. Small maps do not cover the
+	// entire save image. Reused dialogue targets must keep their earlier text.
+	if (reusableTarget != nullptr) return true;
+	uint8_t previousRed = 0;
+	uint8_t previousGreen = 0;
+	uint8_t previousBlue = 0;
+	uint8_t previousAlpha = 0;
+	(void)SDL_GetRenderDrawColor(
+		activeRenderer,
+		&previousRed,
+		&previousGreen,
+		&previousBlue,
+		&previousAlpha);
+	const bool initialized =
+		SDL_SetRenderDrawColor(
+			activeRenderer,
+			0,
+			0,
+			0,
+			0) &&
+		SDL_RenderClear(activeRenderer);
+	(void)SDL_SetRenderDrawColor(
+		activeRenderer,
+		previousRed,
+		previousGreen,
+		previousBlue,
+		previousAlpha);
+	if (!initialized)
+	{
+		(void)abortRenderTargetSession(kind);
+		return false;
+	}
 	return true;
 }
 
@@ -2949,50 +2991,7 @@ void EngineBase::resetRenderTargetSessionForShutdown()
 
 bool EngineBase::beginDrawTalk(int w, int h)
 {
-	if (!beginRenderTargetSession(
-		RenderTargetSessionKind::talk,
-		w,
-		h,
-		nullptr))
-	{
-		return false;
-	}
-
-	std::lock_guard<std::recursive_mutex> locker(
-		renderTargetSessionMutex);
-	SDL_Renderer* activeRenderer =
-		renderTargetSession.sessionRenderer;
-	uint8_t previousRed = 0;
-	uint8_t previousGreen = 0;
-	uint8_t previousBlue = 0;
-	uint8_t previousAlpha = 0;
-	(void)SDL_GetRenderDrawColor(
-		activeRenderer,
-		&previousRed,
-		&previousGreen,
-		&previousBlue,
-		&previousAlpha);
-	const bool initialized =
-		SDL_SetRenderDrawColor(
-			activeRenderer,
-			0,
-			0,
-			0,
-			0) &&
-		SDL_RenderClear(activeRenderer);
-	(void)SDL_SetRenderDrawColor(
-		activeRenderer,
-		previousRed,
-		previousGreen,
-		previousBlue,
-		previousAlpha);
-	if (!initialized)
-	{
-		(void)abortRenderTargetSession(
-			RenderTargetSessionKind::talk);
-		return false;
-	}
-	return true;
+	return beginRenderTargetSession(RenderTargetSessionKind::talk, w, h, nullptr);
 }
 
 bool EngineBase::beginDrawTalk(const _shared_image& target)
@@ -3365,18 +3364,19 @@ void EngineBase::drawImageWithMask(_shared_image image, Rect * src, Rect * dst, 
 	drawImage(mask, nullptr, pd);
 }
 
-void EngineBase::drawImageWithMaskEx(_shared_image image, int x, int y, unsigned char r, unsigned char g, unsigned char b, unsigned char a)
+void EngineBase::drawImageWithMaskEx(_shared_image image, int x, int y, unsigned char r, unsigned char g, unsigned char b,
+	unsigned char a, unsigned char opacity)
 {
 	if (image == nullptr)
 	{
 		return;
 	}
 	_shared_image mask = createMask(r, g, b, a);
-	drawImageWithMaskEx(image, x, y, mask);
+	drawImageWithMaskEx(image, x, y, mask, opacity);
 	//freeImage(mask);
 }
 
-void EngineBase::drawImageWithMaskEx(_shared_image image, int x, int y, _shared_image mask)
+void EngineBase::drawImageWithMaskEx(_shared_image image, int x, int y, _shared_image mask, unsigned char opacity)
 {
 	if (image == nullptr || mask == nullptr)
 	{
@@ -3393,7 +3393,7 @@ void EngineBase::drawImageWithMaskEx(_shared_image image, int x, int y, _shared_
 	dst.w = w;
 	dst.y = y;
 	dst.h = h;
-	drawImageWithMaskEx(image, nullptr, &dst, mask);
+	drawImageWithMaskEx(image, nullptr, &dst, mask, opacity);
 }
 
 void EngineBase::drawImageWithMaskEx(_shared_image image, Rect * src, Rect * dst, unsigned char r, unsigned char g, unsigned char b, unsigned char a)
@@ -3407,7 +3407,7 @@ void EngineBase::drawImageWithMaskEx(_shared_image image, Rect * src, Rect * dst
 	//freeImage(mask);
 }
 
-void EngineBase::drawImageWithMaskEx(_shared_image image, Rect * src, Rect * dst, _shared_image mask)
+void EngineBase::drawImageWithMaskEx(_shared_image image, Rect * src, Rect * dst, _shared_image mask, unsigned char opacity)
 {
 	if (image == nullptr ||
 		mask == nullptr ||
@@ -3495,6 +3495,10 @@ void EngineBase::drawImageWithMaskEx(_shared_image image, Rect * src, Rect * dst
 	SDL_SetTextureBlendMode(
 		temporaryTarget.get(),
 		SDL_BLENDMODE_BLEND);
+	if (opacity != 255)
+	{
+		SDL_SetTextureAlphaMod(temporaryTarget.get(), opacity);
+	}
 	drawImage(temporaryTarget, src, dst);
 }
 

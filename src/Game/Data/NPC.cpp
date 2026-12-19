@@ -8,6 +8,7 @@
 #include <exception>
 #include <limits>
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <unordered_set>
 #include "NPC.h"
@@ -15,6 +16,7 @@
 #include "SaveIniPersistence.h"
 #include "BuySellInventory.h"
 #include "ColorStyle.h"
+#include "../../Types/MapTranslucency.h"
 #include "DefeatedNpcExperience.h"
 #include "Goods.h"
 #include "MagicHitRate.h"
@@ -1305,6 +1307,123 @@ int NPC::resolvePathType() const
 int NPC::resolveDestinationPathType() const
 {
 	return hasDestinationMapPosition() ? nptPerfectMaxPlayerTry : nptEnd;
+}
+
+bool NPC::isScriptMoveTo(Point destination) const
+{
+	return kind != nkFlyingAnimal && (scriptMoveDestination == destination
+		|| (haveAsyncDest && gotoExDest == destination));
+}
+
+namespace
+{
+constexpr int ScriptWalkLookahead = 32;
+
+// In half-tile coordinates a shortest unobstructed route uses at most
+// two adjacent directions. Try both orders without moving through corners,
+// actors, reserved tiles or new traps. Keep the endpoint of the section.
+void straightenScriptSection(Map& map, Point from, std::deque<Point>& path,
+	int start, int count, int directions, bool shortcutOnly)
+{
+	const Point to = path[start + count - 1];
+	const int dx = 2 * (to.x - from.x) + (to.y & 1) - (from.y & 1);
+	const int dy = to.y - from.y;
+	const int diagonal = std::min(std::abs(dx), std::abs(dy));
+	const int axial = std::abs(std::abs(dx) - std::abs(dy)) / 2;
+	const int steps = diagonal + axial;
+	if (steps == 0 || steps > count || (shortcutOnly && steps >= count)) return;
+	const int diagonalDir = dy < 0 ? (dx < 0 ? 3 : 5) : (dx < 0 ? 1 : 7);
+	const int axialDir = std::abs(dx) > std::abs(dy) ? (dx < 0 ? 2 : 6) : (dy < 0 ? 4 : 0);
+	if ((diagonal && !NPC::canMoveInDirection(diagonalDir, directions))
+		|| (axial && !NPC::canMoveInDirection(axialDir, directions))) return;
+
+	int oldAxial = 0;
+	int turns = 0;
+	Point previous = from;
+	Point lastDelta{};
+	for (int i = 0; i < count; ++i)
+	{
+		const Point next = path[start + i];
+		if (i + 1 < count && map.getTrapIndex(next) != 0) return;
+		const Point delta = Map::getTilePosition(next, previous);
+		if (delta.x == 0 || delta.y == 0) ++oldAxial;
+		if (i && delta != lastDelta) ++turns;
+		lastDelta = delta;
+		previous = next;
+	}
+	// Match Map::getPathAstar's 1 and 1.414 step costs. Equal-cost changes
+	// are only allowed during initial planning, never while walking.
+	const int saving = (count - steps) * 1000 + (oldAxial - axial) * 414;
+	if (saving < 0 || (saving == 0 && (shortcutOnly || turns <= 1))) return;
+
+	// Include the joins with untouched stretches in the turn comparison.
+	const auto joinTurns = [&](Point first, Point penultimate)
+	{
+		int result = 0;
+		if (start >= 2 && Map::getTilePosition(from, path[start - 2]) != Map::getTilePosition(first, from))
+			++result;
+		if (start + count < static_cast<int>(path.size())
+			&& Map::getTilePosition(path[start + count], to) != Map::getTilePosition(to, penultimate))
+			++result;
+		return result;
+	};
+
+	std::array<Point, ScriptWalkLookahead> candidate;
+	for (int order = 0; order < 2; ++order)
+	{
+		Point tile = from;
+		int i = 0;
+		for (; i < steps; ++i)
+		{
+			const bool useDiagonal = order == 0 ? i < diagonal : i >= axial;
+			const int direction = useDiagonal ? diagonalDir : axialDir;
+			if (!map.canWalkDirectlyTo(tile, direction)) break;
+			tile = Map::getSubPoint(tile, direction);
+			if (i + 1 < steps && map.getTrapIndex(tile) != 0) break;
+			candidate[i] = tile;
+		}
+		if (i == steps && tile == to)
+		{
+			if (saving == 0 && 1 + joinTurns(candidate[0], candidate[steps - 2])
+				>= turns + joinTurns(path[start], path[start + count - 2])) continue;
+			if (count > steps)
+				path.erase(path.begin() + start, path.begin() + start + count - steps);
+			std::copy_n(candidate.begin(), steps, path.begin() + start);
+			return;
+		}
+		if (!axial || !diagonal) break;
+	}
+}
+}
+
+std::deque<Point> NPC::findScriptMovePath(Point from, Point destination) const
+{
+	if (!gm || !gm->map) return {};
+	const int directions = getMoveDirectionCount();
+	auto path = gm->map->findPath(from, destination, directions);
+	// Only group runs of adjacent directions. Preserve detour waypoints.
+	for (int start = 0; start < static_cast<int>(path.size());)
+	{
+		const Point origin = start == 0 ? from : path[start - 1];
+		int count = 1;
+		while (count < ScriptWalkLookahead && start + count < static_cast<int>(path.size())
+			&& Map::calDistance(origin, path[start + count]) == count + 1)
+		{
+			++count;
+		}
+		if (count >= 3)
+			straightenScriptSection(*gm->map, origin, path, start, count, directions, false);
+		start += count;
+	}
+	return path;
+}
+
+void NPC::tryShortenScriptWalk()
+{
+	if (stepList.size() < 2 || !isScriptMoveTo(stepList.back())
+		|| static_cast<int>(stepList.size()) <= Map::calDistance(position, stepList.back())) return;
+	const int count = std::min(ScriptWalkLookahead, static_cast<int>(stepList.size()));
+	straightenScriptSection(*gm->map, position, stepList, 0, count, getMoveDirectionCount(), true);
 }
 
 std::deque<Point> NPC::findPathByType(Point dest, int pathType, bool temporaryDisableRestrict) const
@@ -6569,7 +6688,7 @@ void NPC::beginWalk(Point dest)
 		updateMovePathAfterCurrentStep(dest);
 		return;
 	}
-	auto tempList = findPathByType(dest);
+	auto tempList = isScriptMoveTo(dest) ? findScriptMovePath(position, dest) : findPathByType(dest);
 	if (tempList.size() > 0)
 	{	
 		if (!canEnterMoveStep(tempList[0]))
@@ -6605,7 +6724,8 @@ void NPC::updateMovePathAfterCurrentStep(Point destination)
 		return;
 	}
 
-	auto path = findPathByTypeFrom(pathStart, destination, nptEnd, false);
+	auto path = isWalking() && isScriptMoveTo(destination) ? findScriptMovePath(pathStart, destination)
+		: findPathByTypeFrom(pathStart, destination, nptEnd, false);
 	if (path.empty() && pathStart != destination)
 	{
 		lastPathFindFailTime = getTime();
@@ -7361,6 +7481,11 @@ bool NPC::changeRadiusStep(Point dest, int radius, bool findNearDir)
 
 RadiusMoveResult NPC::beginRadiusMove(Point dest, int radius, bool isRun)
 {
+	return startRadiusMove(dest, radius, isRun, std::nullopt);
+}
+
+RadiusMoveResult NPC::startRadiusMove(Point dest, int radius, bool isRun, std::optional<Point> previousFollowPosition)
+{
 	auto action = isRun ? acRun : acWalk;
 	if (!canDoAction(action))
 	{
@@ -7390,7 +7515,9 @@ RadiusMoveResult NPC::beginRadiusMove(Point dest, int radius, bool isRun)
 		return rmrFailed;
 	}
 
-	auto tempList = gm->map->getRadiusPath(position, dest, radius, getMoveDirectionCount());
+	auto tempList = previousFollowPosition && radius > 0
+		? gm->map->findPartnerFollowPath(position, dest, radius, getMoveDirectionCount(), *previousFollowPosition)
+		: gm->map->getRadiusPath(position, dest, radius, getMoveDirectionCount());
 	if (tempList.size() > 0)
 	{
 		auto currentAction = actionManager->getCurrentAction();
@@ -7585,7 +7712,9 @@ bool NPC::isFollowAttack(std::shared_ptr<NPC> npc)
 void NPC::beginFollowWalk(Point dest)
 {
 	int followRadius = kind == nkPartner ? gm->global.getPartnerFollowRadius() : NPC_FOLLOW_RADIUS;
-	RadiusMoveResult result = beginRadiusWalk(dest, followRadius);
+	RadiusMoveResult result = kind == nkPartner
+		? startRadiusMove(dest, followRadius, false, position)
+		: beginRadiusWalk(dest, followRadius);
 	bool handled = result == rmrMoved || result == rmrAlreadyInRadius;
 	if (!handled && !usePathFinder())
 	{
@@ -7601,7 +7730,9 @@ void NPC::beginFollowWalk(Point dest)
 void NPC::beginFollowRun(Point dest)
 {
 	int followRadius = kind == nkPartner ? gm->global.getPartnerFollowRadius() : NPC_FOLLOW_RADIUS;
-	RadiusMoveResult result = beginRadiusRun(dest, followRadius);
+	RadiusMoveResult result = kind == nkPartner
+		? startRadiusMove(dest, followRadius, true, position)
+		: beginRadiusRun(dest, followRadius);
 	bool handled = result == rmrMoved || result == rmrAlreadyInRadius;
 	if (!handled && !usePathFinder())
 	{
@@ -7959,7 +8090,7 @@ void NPC::drawCriticalDamageTip(Point screenPosition, PointEx drawOffset, int ac
 	engine->setImageAlpha(criticalDamageTipImage, 255);
 }
 
-void NPC::draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colorStyle)
+void NPC::draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colorStyle, std::uint8_t opacity)
 {
 	if (!isVisibleForRuntime() || isHiddenByCarryMagic())
 	{
@@ -7969,39 +8100,45 @@ void NPC::draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colorSt
 	Point tile = position;
 	Point pos = Map::getTilePosition(tile, cenTile, cenScreen, coffset);
 	PointEx drawOffset = getDrawOffset();
+	const int anchorX = pos.x + (int)round(drawOffset.x);
+	const int anchorY = pos.y + (int)round(drawOffset.y);
 	int offsetX = 0;
 	int offsetY = 0;
-	_shared_image image = getActionShadow(&offsetX, &offsetY);
-	engine->drawImage(image, pos.x + (int)round(drawOffset.x) - offsetX, pos.y + (int)round(drawOffset.y) - offsetY);
-	if (selecting && relation == nrHostile)
+	const auto shadow = getActionShadow(&offsetX, &offsetY);
+	if (opacity == 255)
 	{
-		_shared_image image = getActionImage(&offsetX, &offsetY);
-		engine->drawImageWithMaskEx(image, pos.x + (int)round(drawOffset.x) - offsetX, pos.y + (int)round(drawOffset.y) - offsetY, 200, 0, 0, 220);
-	}
-	else if (selecting && (scriptFile != "" || scriptFileRight != ""))
-	{
-		_shared_image image = getActionImage(&offsetX, &offsetY);
-		engine->drawImageWithMaskEx(image, pos.x + (int)round(drawOffset.x) - offsetX, pos.y + (int)round(drawOffset.y) - offsetY, 200, 200, 0, 180);
-	}
-	else if (frozen && frozenVisualEffect && gm->global.feature.freezeVisualEffect)
-	{
-		_shared_image image = getActionImage(&offsetX, &offsetY);
-		engine->drawImageWithColor(image, pos.x + (int)round(drawOffset.x) - offsetX, pos.y + (int)round(drawOffset.y) - offsetY, 80, 80, 255);
-	}
-	else if (poisoned && poisonedVisualEffect && gm->global.feature.poisonVisualEffect)
-	{
-		_shared_image image = getActionImage(&offsetX, &offsetY);
-		engine->drawImageWithColor(image, pos.x + (int)round(drawOffset.x) - offsetX, pos.y + (int)round(drawOffset.y) - offsetY, 80, 255, 80);
-	}
-	else if (petrified && petrifiedVisualEffect && gm->global.feature.petrifyVisualEffect)
-	{
-		_shared_image image = getActionImage(&offsetX, &offsetY);
-		engine->drawImageWithColor(image, pos.x + (int)round(drawOffset.x) - offsetX, pos.y + (int)round(drawOffset.y) - offsetY, 160, 160, 160);
+		engine->drawImage(shadow, anchorX - offsetX, anchorY - offsetY);
 	}
 	else
 	{
-		_shared_image image = getActionImage(&offsetX, &offsetY);
-		ColorStyle::drawImage(engine, image, pos.x + (int)round(drawOffset.x) - offsetX, pos.y + (int)round(drawOffset.y) - offsetY, colorStyle);
+		engine->drawImageWithBlendAlpha(shadow, anchorX - offsetX, anchorY - offsetY, opacity, SDL_BLENDMODE_BLEND);
+	}
+	const auto image = getActionImage(&offsetX, &offsetY);
+	const int drawX = anchorX - offsetX;
+	const int drawY = anchorY - offsetY;
+	if (selecting && relation == nrHostile)
+	{
+		engine->drawImageWithMaskEx(image, drawX, drawY, 200, 0, 0, 220, opacity);
+	}
+	else if (selecting && (scriptFile != "" || scriptFileRight != ""))
+	{
+		engine->drawImageWithMaskEx(image, drawX, drawY, 200, 200, 0, 180, opacity);
+	}
+	else
+	{
+		if (frozen && frozenVisualEffect && gm->global.feature.freezeVisualEffect)
+		{
+			colorStyle = 0x005050FF;
+		}
+		else if (poisoned && poisonedVisualEffect && gm->global.feature.poisonVisualEffect)
+		{
+			colorStyle = 0x0050FF50;
+		}
+		else if (petrified && petrifiedVisualEffect && gm->global.feature.petrifyVisualEffect)
+		{
+			colorStyle = 0x00A0A0A0;
+		}
+		ColorStyle::drawImage(engine, image, drawX, drawY, colorStyle, opacity);
 	}
 
 	drawChangeMagicHitVisuals(pos, drawOffset);
@@ -8086,25 +8223,27 @@ void NPC::drawNPCAlpha(Point cenTile, Point cenScreen, PointEx coffset)
 	Point tile = position;
 	Point pos = Map::getTilePosition(tile, cenTile, cenScreen, coffset);
 	PointEx drawOffset = getDrawOffset();
+	const std::uint8_t opacity = gm && gm->map && gm->map->isTileTranslucent(tile)
+		? MapTranslucency::ActorOpacity : 255;
 	int offsetX, offsetY;
 	if (relation == nrHostile)
 	{
 		_shared_image image = getActionImage(&offsetX, &offsetY);
 		engine->setImageAlpha(image, 128);
-		engine->drawImageWithMaskEx(image, pos.x + (int)round(drawOffset.x) - offsetX, pos.y + (int)round(drawOffset.y) - offsetY, 200, 0, 0, 220);
+		engine->drawImageWithMaskEx(image, pos.x + (int)round(drawOffset.x) - offsetX, pos.y + (int)round(drawOffset.y) - offsetY, 200, 0, 0, 220, opacity);
 		engine->setImageAlpha(image, 255);
 	}
 	else if (scriptFile != "" || scriptFileRight != "")
 	{
 		_shared_image image = getActionImage(&offsetX, &offsetY);
 		engine->setImageAlpha(image, 128);
-		engine->drawImageWithMaskEx(image, pos.x + (int)round(drawOffset.x) - offsetX, pos.y + (int)round(drawOffset.y) - offsetY, 200, 200, 0, 180);
+		engine->drawImageWithMaskEx(image, pos.x + (int)round(drawOffset.x) - offsetX, pos.y + (int)round(drawOffset.y) - offsetY, 200, 200, 0, 180, opacity);
 		engine->setImageAlpha(image, 255);
 	}
 	else
 	{
 		_shared_image image = getActionImage(&offsetX, &offsetY);
-		engine->setImageAlpha(image, 128);
+		engine->setImageAlpha(image, (opacity + 1) / 2);
 		engine->drawImage(image, pos.x + (int)round(drawOffset.x) - offsetX, pos.y + (int)round(drawOffset.y) - offsetY);
 		engine->setImageAlpha(image, 255);
 	}
@@ -9074,41 +9213,21 @@ int NPC::estimatePhysicalReach(const Magic& magic, int level) const
 	const auto& levelInfo = magic.level[level];
 	const auto movementFrameBudget = [&](UTime legacyFlyTime)
 	{
-		const float rate = getLegacyMovementFrameCount(1.0f, Config::getGameSpeed());
 		const auto clock = Effect::makeFlightClock(magic, level);
-		const auto frames = static_cast<float>(clock.framesRemaining);
-		if (clock.mode == MagicTimingMode::LogicFrames)
+		if (clock.mode != MagicTimingMode::FixedMilliseconds)
 		{
-			return frames;
-		}
-		const int interval = magic.flyImage != nullptr ? std::max(0, magic.flyImage->interval) : 0;
-		if (clock.mode == MagicTimingMode::NativeAnimationFrames)
-		{
-			const float stepsPerAnimation = std::floor(interval * rate + 0.000001f) + 1.0f;
-			return std::max(0.0f, frames * stepsPerAnimation - 1.0f);
-		}
-		if (clock.mode == MagicTimingMode::CSharpAnimationFrames)
-		{
-			// C# advances at most once per update, so slower updates extend the range.
-			return frames * static_cast<float>(std::max(1, interval)) * rate;
+			return static_cast<float>(clock.remainingMovementFrames);
 		}
 		return getLegacyMovementFrameCount(static_cast<float>(legacyFlyTime), Config::getGameSpeed());
 	};
 
 	if (levelInfo.moveKind == mmkFly || levelInfo.moveKind == mmkFlyContinuous
-		|| levelInfo.moveKind == mmkFollow || levelInfo.moveKind == mmkThrow
+		|| levelInfo.moveKind == mmkFollow
 		|| levelInfo.moveKind == mmkSector || levelInfo.moveKind == mmkRandSector
 		|| levelInfo.moveKind == mmkMoveLine || levelInfo.moveKind == mmkVMove)
 	{
 		UTime flyTime = 0;
-		if (levelInfo.moveKind == mmkThrow)
-		{
-			if (magic.explodeImage != nullptr)
-			{
-				flyTime = IMP::getIMPImageActionTime(magic.explodeImage);
-			}
-		}
-		else if (levelInfo.lifeFrame > 0)
+		if (levelInfo.lifeFrame > 0)
 		{
 			flyTime = (UTime)((float)levelInfo.lifeFrame * EFFECT_FRAME_TIME);
 		}
@@ -9201,6 +9320,8 @@ int NPC::calcEffectiveUseDistance(const NPCAttackOption& option) const
 		dist = option.configuredUseDistance;
 	}
 
+	// Throws travel to the selected tile. Only the configured use distance
+	// (or the actor's attack radius) limits them, never the landing artwork.
 	int physReach = estimatePhysicalReach(*option.magic, level);
 	if (physReach > 0)
 	{

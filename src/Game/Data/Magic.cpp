@@ -1960,9 +1960,9 @@ std::vector<std::shared_ptr<Effect>> Magic::addFlyEffect(std::shared_ptr<Magic> 
 	}
 	int dir = getDirection(from, to);
 	Point src = from;
-	// A carried projectile starts at the caster, as in the C# world-position path.
-	// Advancing one tile first skips nearby targets before FlyMagic can emit.
-	if (!zeroMoveDirection && srcMagic->carryUser <= 0)
+	// Starting one tile ahead skips the entire arc for adjacent throws
+	// and skips nearby targets before a carried projectile can emit FlyMagic.
+	if (!zeroMoveDirection && srcMagic->carryUser <= 0 && srcMagic->level[lvl].moveKind != mmkThrow)
 	{
 		from = Map::getSubPoint(from, NPC::getDirection(from, to));
 	}
@@ -3294,7 +3294,7 @@ std::vector<std::shared_ptr<Effect>> Magic::addThrowExplodeEffect(std::shared_pt
 		auto e = ret[i];
 		e->waitTime = 0;
 		e->doing = ekFlying;
-		e->lifeTime = e->getFlyinUTime();
+		e->lifeTime = IMP::getIMPImageActionTime(e->magic.explodeImage);
 		if (e->lifeTime == 0)
 		{
 			e->lifeTime = (unsigned int)(MAX_FRAME_TIME * 2);

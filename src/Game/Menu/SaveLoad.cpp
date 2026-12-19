@@ -6,6 +6,7 @@
 #include "../GameManager/GameManager.h"
 #include "../Config/Config.h"
 
+#include <algorithm>
 #include <vector>
 
 SaveLoad::SaveLoad(bool s, bool l)
@@ -42,19 +43,25 @@ void SaveLoad::init()
 	snap = getComponentByName<ImageContainer>("snap");
 	listBox = getComponentByName<ListBox>("listBox");
 
-	// Older resource lists may still expose a tenth row without automatic-save support.
-	if (listBox)
+	// Keep the authored manual slots. The last row always targets rpg_auto,
+	// including on skins with only seven manual slots.
+	if (listBox && listBox->itemCount > 0)
 	{
 		for (const auto& definition : getComponentDefinitions())
 		{
 			if (definition.name != "listBox") continue;
 			INIReader ini(definition.file);
-			const int maximumSlots = ini.GetBoolean("Init", "AutomaticSave", false)
-				? SaveSlots::Automatic : SaveSlots::ManualCount;
-			if (listBox->itemCount > maximumSlots)
+			const bool hasAutomaticRow = ini.GetBoolean("Init", "AutomaticSave", false);
+			const int rows = SaveSlots::manualRowCount(listBox->itemCount, hasAutomaticRow) + 1;
+			if (!hasAutomaticRow || listBox->itemCount != rows || listBox->itemName.back().empty())
 			{
-				ini.SetInteger("Init", "ItemCount", maximumSlots);
+				const int rowHeight = std::max(1, listBox->rect.h / rows);
+				ini.SetInteger("Init", "ItemCount", rows);
+				ini.SetBoolean("Init", "FitItems", true);
+				ini.SetInteger("Init", "Font", std::min(listBox->itemSize, std::max(1, rowHeight - 2)));
+				ini.Set("Items", std::to_string(rows), u8"自动存档");
 				listBox->initFromIni(ini);
+				addedAutomaticRow = true;
 			}
 			break;
 		}
@@ -77,7 +84,8 @@ void SaveLoad::init()
 	setChildRectReferToParent();
 	if (listBox != nullptr && index >= 0)
 	{
-		if (listBox->setSelectedIndex(index))
+		const int row = index == SaveSlots::Automatic - 1 ? listBox->itemCount - 1 : index;
+		if (slotIndexForRow(row) == index && listBox->setSelectedIndex(row))
 		{
 			refreshSelectedSlotPreview();
 		}
@@ -182,14 +190,21 @@ bool SaveLoad::moveSlotSelection(int delta)
 	return selectSlot(selectedIndex);
 }
 
-bool SaveLoad::selectSlot(int selectedIndex)
+int SaveLoad::slotIndexForRow(int row) const
 {
-	if (listBox == nullptr)
+	if (!listBox || row < 0 || row >= listBox->itemCount) return -1;
+	return row == listBox->itemCount - 1 ? SaveSlots::Automatic - 1 : row;
+}
+
+bool SaveLoad::selectSlot(int row)
+{
+	const int selectedIndex = slotIndexForRow(row);
+	if (selectedIndex < 0)
 	{
 		return false;
 	}
-	const bool selectionChanged = index != selectedIndex || listBox->index != selectedIndex;
-	if (!listBox->setSelectedIndex(selectedIndex))
+	const bool selectionChanged = index != selectedIndex || listBox->index != row;
+	if (!listBox->setSelectedIndex(row))
 	{
 		return false;
 	}
@@ -294,7 +309,7 @@ void SaveLoad::onEvent()
 		logicRunning = false;
 		return;
 	}
-	if (index != listBox->index)
+	if (index != slotIndexForRow(listBox->index))
 	{
 		if (listBox->index < 0)
 		{
@@ -324,6 +339,8 @@ void SaveLoad::onEvent()
 
 void SaveLoad::freeResource()
 {
+	addedAutomaticRow = false;
+	readOnlyText.clear();
 	controllerPromptTextureCache.itemTextTextures.clear();
 	focusManager.clear();
 	snap = nullptr;
@@ -357,8 +374,22 @@ bool SaveLoad::onHandleUIAction(UIAction action)
 
 void SaveLoad::onDrawEnd()
 {
-	if (!visible || engine == nullptr
-		|| !Element::isCurrentRunOwner(this)
+	if (!visible || engine == nullptr) return;
+	// Some original backgrounds include the save caption even with the button hidden.
+	if (addedAutomaticRow && saveBtn && index == SaveSlots::Automatic - 1)
+	{
+		const Rect& area = saveBtn->rect;
+		const auto& text = readOnlyText.get(engine, u8"仅可读取", 14, 0xFFFFE6B5);
+		int width = 0, height = 0;
+		if (text && engine->getImageSize(text, width, height) && width <= area.w && height <= area.h)
+		{
+			const int x = area.x + (area.w - width) / 2;
+			const int y = area.y + (area.h - height) / 2;
+			engine->fillRect(x - 4, y - 3, width + 8, height + 6, 35, 30, 23, 245);
+			engine->drawImage(text, x, y);
+		}
+	}
+	if (!Element::isCurrentRunOwner(this)
 		|| !focusManager.isFocusPresented())
 	{
 		return;

@@ -147,7 +147,10 @@ void NPCActionMove::retarget()
     }
     _npc->offset = { 0, 0 };
     _npc->stepState = ssOut;
-    _npc->stepBeginTime = _npc->getTime();
+    // A queued move accepted at the tile center continues the existing
+    // clock. Keep the fraction of this frame already spent on the next step.
+    _npc->stepBeginTime = _npc->processingStepIn
+        ? _npc->stepBeginTime + _npc->stepLastTime : _npc->getTime();
     _previousPosition = _npc->position;
     _npc->direction = _npc->getDirection(_npc->stepList[0]);
     updateStepDuration();
@@ -210,6 +213,8 @@ void NPCActionMove::processStepIn()
     }
     if (isCurrentMovement())
     {
+        // Only reconsider the unreserved tail after events on this tile.
+        if (normalType == acWalk) _npc->tryShortenScriptWalk();
         commitNextStep(player, canWalkNextStep);
     }
 }
@@ -309,20 +314,41 @@ StepResult NPCActionMove::handleFollowerStepIn(Player* player, bool& canWalkNext
     else
     {
         _npc->offset = { 0, 0 };
-        _npc->stepList.clear();
         const auto movement = chooseFollowMovement(leader->position);
+        if (movement == acStand)
+        {
+            _npc->beginStand();
+            return StepResult::Terminated;
+        }
+        if (_npc->kind == nkPartner)
+        {
+            const int radius = gm->global.getPartnerFollowRadius();
+            auto& route = _npc->stepList;
+            // A temporary reservation at a narrow exit can force a long detour.
+            // Recheck those routes as the leader clears the passage.
+            const int directSteps = Map::calDistance(_npc->position, leader->position) - radius;
+            if (movement == normalType && !route.empty()
+                && static_cast<int>(route.size()) <= directSteps + 1
+                && Map::calDistance(route.back(), leader->position) <= radius
+                && gm->map->canWalk(route.back()) && gm->map->canSee(route.back(), leader->position)
+                && gm->map->canWalkDirectlyTo(_npc->position, _npc->getDirection(route.front())))
+            {
+                canWalkNextStep = true;
+                return StepResult::Continue;
+            }
+            route.clear();
+            _npc->startRadiusMove(leader->position, radius, movement == acRun, _previousPosition);
+            canWalkNextStep = !route.empty();
+            return StepResult::Continue;
+        }
+        _npc->stepList.clear();
         if (movement == acRun)
         {
             _npc->changeFollowRun(leader->position);
         }
-        else if (movement == acWalk)
-        {
-            _npc->changeFollowWalk(leader->position);
-        }
         else
         {
-            _npc->beginStand();
-            return StepResult::Terminated;
+            _npc->changeFollowWalk(leader->position);
         }
     }
     canWalkNextStep = !_npc->stepList.empty();

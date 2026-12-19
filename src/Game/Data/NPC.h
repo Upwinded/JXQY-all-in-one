@@ -447,6 +447,8 @@ class NPC :
 protected:
 	using GameElement::position;
 	using GameElement::offset;
+	bool isScriptMoveTo(Point destination) const;
+	std::deque<Point> findScriptMovePath(Point from, Point destination) const;
 	Point projectileCollisionStartPosition = { 0, 0 };
 	PointEx projectileCollisionStartOffset = { 0, 0 };
 	std::uint64_t projectileCollisionFrame = 0;
@@ -1392,6 +1394,8 @@ public:
 	virtual bool beginRetreatWalk(Point from, std::shared_ptr<GameElement> target = nullptr, int retreatDistance = 0);
 
 private:
+	RadiusMoveResult startRadiusMove(Point dest, int radius, bool isRun, std::optional<Point> previousFollowPosition);
+
 	// FollowPlayer tracks the current player independently of any script name.
 	bool followsCurrentPlayer = false;
 	std::optional<Point> scriptMoveDestination;
@@ -1406,6 +1410,7 @@ private:
 	EventWaitContext* currentEventWait = nullptr;
 	std::deque<Point> findPathByTypeFrom(Point from, Point dest, int pathType, bool temporaryDisableRestrict) const;
 	void updateMovePathAfterCurrentStep(Point destination);
+	void tryShortenScriptWalk();
 	void moveToForScript(Point dest, bool isRun);
 	bool finishScriptMoveAtOccupiedDestination();
 	bool executeRetreatMovement(Point retreatDest);
@@ -1462,7 +1467,7 @@ public:
 	// ---- 绘制 ----
 	_shared_image getActionImage(int * offsetx, int * offsety);
 	_shared_image getActionShadow(int * offsetx, int * offsety);
-	virtual void draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colorStyle);
+	virtual void draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colorStyle, std::uint8_t opacity = 255);
 	void drawNPCAlpha(Point cenTile, Point cenScreen, PointEx coffset);
 	void resetSignalImage();
 

@@ -15,6 +15,7 @@
 V3 保留 192 字节基础头；dataNil2 前 16 字节记录 headerSize、pathLen、UTF-8 flags 和
 mpcCount。基础头后依次是扩展 MPC 路径、MPC 信息块和 10 字节瓦片数组；
 扩展路径和 MPC 名称必须是有效 UTF-8，运行时不再猜测或转换 GBK。
+flags 含 0x02 时，瓦片数组后追加逐格的 H 层位图，原瓦片结构保持 10 字节。
 
 以下仅记录历史 Ver2.0 布局，供迁移对照：
 位置（10进制）	大小（bytes）	说明
@@ -153,6 +154,7 @@ public:
 	std::deque<Point> getLinePath(Point from, Point to, int maxStep = 100);
 	//得到距离to为radiusi数范围的点
 	std::deque<Point> getRadiusPath(Point from, Point to, int radius, int directionCount = 8);
+	std::deque<Point> findPartnerFollowPath(Point from, Point leader, int radius, int directionCount, Point previous);
 	//获得单步路径叠加
 	std::deque<Point> traceTowardTarget(Point from, Point to, int stepCount, int directionCount = 8);
 	//向某点方向移动一步的路径
@@ -209,6 +211,7 @@ public:
 	void drawTile(int layer, Point tile, Point cenTile, Point cenScreen, PointEx offset, uint32_t colorStyle);
 
 	bool isInMap(Point pos);
+	bool isTileTranslucent(Point pos) const;
 	Point clampToWalkable(Point pos);
 
 	void addWaterRipple(float x, float y);
@@ -242,7 +245,13 @@ private:
 	bool getVHPath(std::vector<Point>& subStep, int line, PathMap* pathMap, Point from, Point to, int stepIndex);
 
 	LinePathPoint getLineSubStepEx(Point from, PointEx fromOffset, float angle);
-	std::vector<Point> getLineSubStep(Point from, Point to, float angle);
+	// A ray crosses at most two corner tiles before entering the next tile.
+	struct LineSubStep
+	{
+		Point tiles[3];
+		size_t count = 0;
+	};
+	LineSubStep getLineSubStep(Point from, Point to, float angle);
 	std::vector<Point> getSubStep(PathMap * pathMap, Point from, Point to, int stepIndex);
 	bool isInMap(PathMap * pathMap, Point pos);
 	bool compareMapHead(MapData * md);

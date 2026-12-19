@@ -11,12 +11,15 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <queue>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include "Map.h"
 #include "TileGeometry.h"
 #include "../../File/Utf8.h"
+#include "../../Types/MapTranslucency.h"
 #include "ProjectedMovement.h"
 #include "ColorStyle.h"
 #include "../../Image/ImageAnimationPlayback.h"
@@ -492,6 +495,13 @@ bool Map::parsePreparedLoadCandidate(
 		return false;
 	}
 
+	const size_t translucencyBytes = (flags & MapTranslucency::Flag) != 0
+		? MapTranslucency::byteCount(static_cast<size_t>(tileCount)) : 0;
+	if (translucencyBytes > static_cast<size_t>(size - mpcBytes - tileBytes))
+	{
+		return false;
+	}
+
 	for (size_t i = 0; i < MAP_MPC_COUNT; i++)
 	{
 		std::vector<char> rawName(static_cast<size_t>(parsedData->head.nameLen));
@@ -547,6 +557,12 @@ bool Map::parsePreparedLoadCandidate(
 			mapReadData(&parsedData->tile[i][j].end[0], 1);
 			mapReadData(&parsedData->tile[i][j].end[1], 1);
 		}
+	}
+
+	if (translucencyBytes != 0)
+	{
+		const auto* bits = reinterpret_cast<const std::uint8_t*>(d);
+		parsedData->translucentTiles.assign(bits, bits + translucencyBytes);
 	}
 
 	MapSpatialIndex preparedSpatialIndex;
@@ -818,17 +834,22 @@ std::deque<Point> Map::getPathAstar(Point from, Point to, int directionCount, in
 
 	// 开放列表，使用优先队列
 	std::vector<MapNode> nodePool;
-	nodePool.reserve(static_cast<size_t>(w) * static_cast<size_t>(h));
+	const size_t tileCount = static_cast<size_t>(w) * h;
+	nodePool.reserve(tileCount);
+	const auto indexOf = [w](Point tile)
+	{
+		return static_cast<size_t>(tile.y) * w + tile.x;
+	};
 
 	std::priority_queue<MapNode*, std::vector<MapNode*>, MapNode::Compare> openList;
-	std::vector<std::vector<bool>> closedList(h, std::vector<bool>(w, false));
-	std::vector<std::vector<MapNode*>> mapNodes(h, std::vector<MapNode*>(w, nullptr));
+	std::vector<bool> closedList(tileCount, false);
+	std::vector<MapNode*> mapNodes(tileCount, nullptr);
 	int startPreferredDir = NPC::getDirection(from, to);
 
 	nodePool.emplace_back(from, 0.0f, static_cast<float>(calDistance(from, to)), nullptr);
 	MapNode* startMapNode = &nodePool.back();
 	openList.push(startMapNode);
-	mapNodes[from.y][from.x] = startMapNode;
+	mapNodes[indexOf(from)] = startMapNode;
 	int count_times = 0;
 	while (!openList.empty() && (maxTryCount < 0 || count_times++ <= maxTryCount))
 	{
@@ -846,7 +867,7 @@ std::deque<Point> Map::getPathAstar(Point from, Point to, int directionCount, in
 			break;
 		}
 
-		closedList[current->pos.y][current->pos.x] = true;
+		closedList[indexOf(current->pos)] = true;
 
 		int preferredDir = NPC::getDirection(current->pos, to);
 		int dirList[8] = {
@@ -869,7 +890,7 @@ std::deque<Point> Map::getPathAstar(Point from, Point to, int directionCount, in
 			{
 				continue;
 			}
-			if ((!canWalk(neighbor) && (neighbor != to)) || closedList[neighbor.y][neighbor.x])
+			if ((!canWalk(neighbor) && (neighbor != to)) || closedList[indexOf(neighbor)])
 			{
 				continue;
 			}
@@ -893,24 +914,25 @@ std::deque<Point> Map::getPathAstar(Point from, Point to, int directionCount, in
 				(float)getDirectionDistance8(i, preferredDir);
 			float candidatePriorityScore = tentativeG + calDistance(neighbor, to) + directionBias * 0.001f;
 
-			if (!mapNodes[neighbor.y][neighbor.x])
+			MapNode*& knownNode = mapNodes[indexOf(neighbor)];
+			if (!knownNode)
 			{
 				nodePool.emplace_back(neighbor, tentativeG, static_cast<float>(calDistance(neighbor, to)), current, firstDir, directionBias);
 				MapNode* newNode = &nodePool.back();
 				openList.push(newNode);
-				mapNodes[neighbor.y][neighbor.x] = newNode;
+				knownNode = newNode;
 			}
-			else if (tentativeG < mapNodes[neighbor.y][neighbor.x]->g ||
-				(std::abs(tentativeG - mapNodes[neighbor.y][neighbor.x]->g) < 0.0001f &&
-					candidatePriorityScore < mapNodes[neighbor.y][neighbor.x]->priorityScore))
+			else if (tentativeG < knownNode->g ||
+				(std::abs(tentativeG - knownNode->g) < 0.0001f &&
+					candidatePriorityScore < knownNode->priorityScore))
 			{
-				mapNodes[neighbor.y][neighbor.x]->parent = current;
-				mapNodes[neighbor.y][neighbor.x]->g = tentativeG;
-				mapNodes[neighbor.y][neighbor.x]->f = tentativeG + mapNodes[neighbor.y][neighbor.x]->h;
-				mapNodes[neighbor.y][neighbor.x]->firstDir = firstDir;
-				mapNodes[neighbor.y][neighbor.x]->directionBias = directionBias;
-				mapNodes[neighbor.y][neighbor.x]->priorityScore = candidatePriorityScore;
-				openList.push(mapNodes[neighbor.y][neighbor.x]);
+				knownNode->parent = current;
+				knownNode->g = tentativeG;
+				knownNode->f = tentativeG + knownNode->h;
+				knownNode->firstDir = firstDir;
+				knownNode->directionBias = directionBias;
+				knownNode->priorityScore = candidatePriorityScore;
+				openList.push(knownNode);
 			}
 		}
 	}
@@ -1145,8 +1167,93 @@ std::deque<Point> Map::getLinePath(Point from, Point to, int maxStep)
 	return path;
 }
 
+std::deque<Point> Map::findPartnerFollowPath(Point from, Point leader, int radius, int directionCount, Point previous)
+{
+	if (!isInMap(from) || !isInMap(leader) || radius <= 0 || calDistance(from, leader) <= radius)
+	{
+		return {};
+	}
+
+	// Search for a free tile in the follow area. The leader's own tile need
+	// not be reachable, and a wall can separate two otherwise nearby tiles.
+	const int width = data->head.width;
+	auto index = [width](Point tile) { return tile.y * width + tile.x; };
+	struct Visit
+	{
+		int cost = INT_MAX;
+		int parent = -1;
+	};
+	std::unordered_map<int, Visit> visited;
+	// Immutable queue entries allow a cheaper route to supersede an old one.
+	using Entry = std::tuple<int, int, int>; // estimated total, cost so far, tile index
+	std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> frontier;
+	visited[index(from)] = { 0, -1 };
+	frontier.emplace(0, 0, index(from));
+	constexpr int searchLimit = 128 * 128;
+	int expanded = 0;
+	while (!frontier.empty() && expanded < searchLimit)
+	{
+		const auto [estimate, cost, current] = frontier.top();
+		frontier.pop();
+		if (cost != visited.at(current).cost) continue;
+		++expanded;
+		const Point tile{ current % width, current / width };
+		if (calDistance(tile, leader) <= radius && canSee(tile, leader))
+		{
+			std::deque<Point> path;
+			for (int step = current; step != index(from); step = visited.at(step).parent)
+			{
+				path.push_front({ step % width, step / width });
+			}
+			return path;
+		}
+		for (int direction = 0; direction < 8; ++direction)
+		{
+			if (!NPC::canMoveInDirection(direction, directionCount) || !canWalkDirectlyTo(tile, direction)) continue;
+			const Point next = getSubPoint(tile, direction);
+			if (next == leader) continue;
+			// Same projected step lengths as getPathAstar. Charge one extra
+			// long step for an immediate reversal, but allow leaving a dead end.
+			constexpr int shortStep = 1000;
+			constexpr int longStep = 1414;
+			int nextCost = cost + (direction % 2 == 0 ? longStep : shortStep);
+			if (tile == from && next == previous) nextCost += longStep;
+			auto& visit = visited[index(next)];
+			if (nextCost >= visit.cost) continue;
+			visit = { nextCost, current };
+			const int remaining = std::max(0, calDistance(next, leader) - radius);
+			frontier.emplace(nextCost + remaining * shortStep, nextCost, index(next));
+		}
+	}
+	return {};
+}
+
+// An actor outside melee range must enter the ring of eight neighbours
+// before reaching either the target or a valid adjacent stopping point.
+// Ignore corner and direction restrictions here: only reject a sealed ring.
+static bool hasAdjacentApproach(Map& map, Point from, Point target)
+{
+	for (int direction = 0; direction < 8; ++direction)
+	{
+		const Point adjacent = Map::getSubPoint(target, direction);
+		if (!map.canWalk(adjacent)) continue;
+		for (int incoming = 0; incoming < 8; ++incoming)
+		{
+			const Point outside = Map::getSubPoint(adjacent, incoming);
+			if (outside == from) return true;
+			if (Map::calDistance(outside, target) > 1 && map.canWalk(outside)) return true;
+		}
+	}
+	return false;
+}
+
 std::deque<Point> Map::getRadiusPath(Point from, Point to, int radius, int directionCount)
 {
+	if (radius == 1 && isInMap(from) && isInMap(to) && calDistance(from, to) > 1
+		&& !hasAdjacentApproach(*this, from, to))
+	{
+		return {};
+	}
 	auto result = findPath(from, to, directionCount);
 	if (!result.empty())
 	{
@@ -1372,19 +1479,19 @@ std::deque<Point> Map::getPassPath(Point from, Point to, Point flyDirection, Poi
 	while (leftStep--)
 	{
 		bool nextStep = true;
-		std::vector<Point> stepList = getLineSubStep(nowStep, dest, angle);
-		for (size_t i = 0; i < stepList.size(); i++)
+		const auto step = getLineSubStep(nowStep, dest, angle);
+		for (size_t i = 0; i < step.count; i++)
 		{
-			if (stepList[i] != to)
+			if (step.tiles[i] != to)
 			{
-				result.push_back(stepList[i]);
+				result.push_back(step.tiles[i]);
 			}
 			else
 			{
 				return result;
 			}
 		}
-		nowStep = stepList[stepList.size() - 1];
+		nowStep = step.tiles[step.count - 1];
 	}
 	return result;
 }
@@ -1492,14 +1599,14 @@ Point Map::getJumpPath(Point from, Point to, int jumpRadius)
 	Point nowStep = from;
 	while (true)
 	{
-		std::vector<Point> stepList = getLineSubStep(nowStep, to, angle);
-		if (stepList.empty())
+		const auto step = getLineSubStep(nowStep, to, angle);
+		if (step.count == 0)
 		{
 			break;
 		}
 		// C# JumpAlongPath checks the next entered tile, not walls that only
 		// touch the ray at a corner. The final substep is that center tile.
-		nowStep = stepList.back();
+		nowStep = step.tiles[step.count - 1];
 		if (!canJump(nowStep))
 		{
 			break;
@@ -1568,32 +1675,32 @@ bool Map::canSee(Point from, Point to)
 	Point nowStep = from;
 	while (true)
 	{
-		std::vector<Point> stepList = getLineSubStep(nowStep, to, angle);
-		if (stepList.size() == 0)
+		const auto step = getLineSubStep(nowStep, to, angle);
+		if (step.count == 0)
 		{
 			return false;
 		}
 		bool canSeeNext = false;
-		for (size_t i = 0; i < stepList.size() - 1; i++)
+		for (size_t i = 0; i < step.count - 1; i++)
 		{
-			if (canSeeTile(stepList[i]))
+			if (canSeeTile(step.tiles[i]))
 			{
 				canSeeNext = true;
 			}
 		}
-		if (stepList.size() > 1 && canSeeNext == false)
+		if (step.count > 1 && canSeeNext == false)
 		{
 			return false;
 		}
-		if (stepList[stepList.size() - 1] == to)
+		if (step.tiles[step.count - 1] == to)
 		{
 			return true;
 		}
-		if (!canSeeTile(stepList[stepList.size() - 1]))
+		if (!canSeeTile(step.tiles[step.count - 1]))
 		{
 			return false;
 		}
-		nowStep = stepList[stepList.size() - 1];
+		nowStep = step.tiles[step.count - 1];
 	}
 	return false;
 }
@@ -1884,10 +1991,14 @@ void Map::drawMap()
 	const EffectMap& emap = gm->effectManager->createMap(cenTile.x - xscal, cenTile.y - yscal, xscal * 2, yscal * 2 + tileHeightScal);
 	const auto friendlyTarget = gm->global.feature.allowFriendlyMagicTargets && gm->controller
 		? gm->controller->getFriendlyMagicTarget() : nullptr;
+	const auto* translucencyBits = data && !data->translucentTiles.empty()
+		? data->translucentTiles.data() : nullptr;
 
 	for (int i = cenTile.y - yscal; i < cenTile.y + yscal + tileHeightScal; i++)
 	{
 		int emapRow = i - (cenTile.y - yscal);
+		const EffectTile* pendingWallImpacts = nullptr;
+		std::uint8_t pendingWallImpactOpacity = 255;
 		for (int j = cenTile.x - xscal; j < cenTile.x + xscal; j++)
 		{
 			if (data == nullptr || j < 0 || j >= data->head.width || i < 0 || i >= data->head.height)
@@ -1895,29 +2006,49 @@ void Map::drawMap()
 				continue;
 			}
 			int emapCol = j - (cenTile.x - xscal);
-			auto& effectTileIndices = emap.tile[emapRow][emapCol].index;
+			const auto& effectTile = emap.tile[emapRow][emapCol];
+			const auto& effectTileIndices = effectTile.index;
+			const bool translucent = translucencyBits && MapTranslucency::isMarked(
+				translucencyBits, static_cast<size_t>(i) * data->head.width + j);
+			const std::uint8_t actorOpacity = translucent ? MapTranslucency::ActorOpacity : 255;
+			const std::uint8_t effectOpacity = translucent ? MapTranslucency::EffectOpacity : 255;
+			const bool hasRightTile = j + 1 < cenTile.x + xscal && j + 1 < data->head.width;
 			for (size_t k = 0; k < effectTileIndices.size(); k++)
 			{
-				auto effect = gm->effectManager->effectList[effectTileIndices[k]];
+				const auto& effect = gm->effectManager->getDrawableEffect(effectTileIndices[k]);
 				if (effect != nullptr)
 				{
-					if (effect->getMoveKind() == mmkFollow)
+					if (effect->getMoveKind() == mmkFollow || (hasRightTile && effect->drawAfterRightWallTile))
 					{
 						continue;
 					}
 					if ((float)effect->offset.y < 0 || (float)effect->flyingDirection.y > 0)
 					{
-						effect->draw(cenTile, cenScreen, offset, effectColorStyle);
+						effect->draw(cenTile, cenScreen, offset, effectColorStyle, effectOpacity);
 					}
 				}
 			}
 
 			Point tile = { j, i };
 			drawTile(1, tile, cenTile, cenScreen, offset, mapColorStyle);
+			// Reuse the previous cell's indices; multiple impacts retain their
+			// original order and the next cell's objects still occlude them.
+			if (pendingWallImpacts)
+			{
+				for (int index : pendingWallImpacts->index)
+				{
+					const auto& effect = gm->effectManager->getDrawableEffect(index);
+					if (effect && effect->drawAfterRightWallTile)
+					{
+						effect->draw(cenTile, cenScreen, offset, effectColorStyle, pendingWallImpactOpacity);
+					}
+				}
+				pendingWallImpacts = nullptr;
+			}
 
             spatialIndex.visitObjectsAt(tile, [&](const auto& object)
             {
-                gm->objectManager->drawOBJ(object, cenTile, cenScreen, offset, actorColorStyle);
+                gm->objectManager->drawOBJ(object, cenTile, cenScreen, offset, actorColorStyle, actorOpacity);
                 return SpatialVisitControl::Continue;
             });
             spatialIndex.visitNPCsAt(tile, NPCSpatialCategory::Occupied, [&](const auto& actor)
@@ -1930,21 +2061,27 @@ void Map::drawMap()
 				{
 					if (!gm->player->isJumping() || gm->player->getJumpState() != jsJumping)
 					{
-						gm->player->draw(cenTile, cenScreen, offset, actorColorStyle);
+						gm->player->draw(cenTile, cenScreen, offset, actorColorStyle, actorOpacity);
 					}
 				}
 				else
 				{
-					gm->npcManager->drawNPC(actor, cenTile, cenScreen, offset, actorColorStyle);
+					gm->npcManager->drawNPC(actor, cenTile, cenScreen, offset, actorColorStyle, actorOpacity);
 				}
                 return SpatialVisitControl::Continue;
             });
 
 			for (size_t k = 0; k < effectTileIndices.size(); k++)
 			{
-				auto effect = gm->effectManager->effectList[effectTileIndices[k]];
+				const auto& effect = gm->effectManager->getDrawableEffect(effectTileIndices[k]);
 				if (effect != nullptr)
 				{
+					if (hasRightTile && effect->drawAfterRightWallTile)
+					{
+						pendingWallImpacts = &effectTile;
+						pendingWallImpactOpacity = effectOpacity;
+						continue;
+					}
 					if (effect->getMoveKind() == mmkFollow)
 					{
 						auto followTarget = effect->target.lock();
@@ -1952,12 +2089,12 @@ void Map::drawMap()
 						{
 							continue;
 						}
-						effect->draw(cenTile, cenScreen, offset, effectColorStyle);
+						effect->draw(cenTile, cenScreen, offset, effectColorStyle, effectOpacity);
 						continue;
 					}
 					if ((float)effect->offset.y >= 0 && effect->flyingDirection.y <= 0)
 					{
-						effect->draw(cenTile, cenScreen, offset, effectColorStyle);
+						effect->draw(cenTile, cenScreen, offset, effectColorStyle, effectOpacity);
 					}
 				}
 			}
@@ -1998,9 +2135,11 @@ void Map::drawMap()
 	{
 		gm->npcManager->drawNPCSelectedAlpha(cenTile, cenScreen, offset);
 	}
+	const bool playerTranslucent = isTileTranslucent(gm->player->getPosition());
 	if (gm->player->isJumping() && gm->player->getJumpState() == jsJumping)
 	{
-		gm->player->draw(cenTile, cenScreen, offset, actorColorStyle);
+		gm->player->draw(cenTile, cenScreen, offset, actorColorStyle,
+			playerTranslucent ? MapTranslucency::ActorOpacity : 255);
 		for (size_t i = 0; i < gm->effectManager->effectList.size(); i++)
 		{
 			auto effect = gm->effectManager->effectList[i];
@@ -2009,7 +2148,8 @@ void Map::drawMap()
 				auto followTarget = effect->target.lock();
 				if (followTarget == gm->player)
 				{
-					effect->draw(cenTile, cenScreen, offset, effectColorStyle);
+					effect->draw(cenTile, cenScreen, offset, effectColorStyle,
+						isTileTranslucent(effect->position) ? MapTranslucency::EffectOpacity : 255);
 				}
 			}
 		}
@@ -2020,7 +2160,8 @@ void Map::drawMap()
 			cenTile,
 			cenScreen,
 			offset,
-			actorColorStyle);
+			actorColorStyle,
+			playerTranslucent ? MapTranslucency::ActorOpacity / 2 : 128);
 	}
 
 	if (gm->global.data.waterEffect)
@@ -2459,6 +2600,15 @@ bool Map::isInMap(Point pos)
 	return true;
 }
 
+bool Map::isTileTranslucent(Point pos) const
+{
+	return data && !data->translucentTiles.empty() &&
+		pos.x >= 0 && pos.x < data->head.width &&
+		pos.y >= 0 && pos.y < data->head.height &&
+		MapTranslucency::isMarked(data->translucentTiles.data(),
+			static_cast<size_t>(pos.y) * data->head.width + pos.x);
+}
+
 Point Map::clampToWalkable(Point pos)
 {
 	if (data == nullptr)
@@ -2637,13 +2787,12 @@ LinePathPoint Map::getLineSubStepEx(Point from, PointEx fromOffset, float angle)
 	return result;
 }
 
-std::vector<Point> Map::getLineSubStep(Point from, Point to, float angle)
+Map::LineSubStep Map::getLineSubStep(Point from, Point to, float angle)
 {
-	std::vector<Point> result;
-	result.resize(0);
+	LineSubStep result;
 	if (from == to)
 	{
-		result.push_back(from);
+		result.tiles[result.count++] = from;
 		return result;
 	}
 	//angle以向右为x、向上为y正方向的坐标系，与屏幕向下y增大的方向相反
@@ -2654,13 +2803,13 @@ std::vector<Point> Map::getLineSubStep(Point from, Point to, float angle)
 		Point pos;
 		pos.x = from.x + line;
 		pos.y = from.y - 1;
-		result.push_back(pos);
+		result.tiles[result.count++] = pos;
 		pos.x = from.x + line;
 		pos.y = from.y + 1;
-		result.push_back(pos);
+		result.tiles[result.count++] = pos;
 		pos.x = from.x + 1;
 		pos.y = from.y;
-		result.push_back(pos);
+		result.tiles[result.count++] = pos;
 	}
 	//向上时
 	else if (angle == static_cast<float>(M_PI / 2))
@@ -2668,13 +2817,13 @@ std::vector<Point> Map::getLineSubStep(Point from, Point to, float angle)
 		Point pos;
 		pos.x = from.x - 1 + line;
 		pos.y = from.y - 1;
-		result.push_back(pos);
+		result.tiles[result.count++] = pos;
 		pos.x = from.x + line;
 		pos.y = from.y - 1;
-		result.push_back(pos);
+		result.tiles[result.count++] = pos;
 		pos.x = from.x;
 		pos.y = from.y - 2;
-		result.push_back(pos);
+		result.tiles[result.count++] = pos;
 	}
 	//向左时
 	else if (angle == static_cast<float>(M_PI))
@@ -2682,13 +2831,13 @@ std::vector<Point> Map::getLineSubStep(Point from, Point to, float angle)
 		Point pos;
 		pos.x = from.x - 1 + line;
 		pos.y = from.y - 1;
-		result.push_back(pos);
+		result.tiles[result.count++] = pos;
 		pos.x = from.x - 1 + line;
 		pos.y = from.y + 1;
-		result.push_back(pos);
+		result.tiles[result.count++] = pos;
 		pos.x = from.x - 1;
 		pos.y = from.y;
-		result.push_back(pos);
+		result.tiles[result.count++] = pos;
 	}
 	//向下时
 	else if (angle == static_cast<float>(M_PI * 3 / 2))
@@ -2696,13 +2845,13 @@ std::vector<Point> Map::getLineSubStep(Point from, Point to, float angle)
 		Point pos;
 		pos.x = from.x - 1 + line;
 		pos.y = from.y + 1;
-		result.push_back(pos);
+		result.tiles[result.count++] = pos;
 		pos.x = from.x + line;
 		pos.y = from.y + 1;
-		result.push_back(pos);
+		result.tiles[result.count++] = pos;
 		pos.x = from.x;
 		pos.y = from.y + 2;
-		result.push_back(pos);
+		result.tiles[result.count++] = pos;
 	}
 	else
 	{
@@ -2717,28 +2866,28 @@ std::vector<Point> Map::getLineSubStep(Point from, Point to, float angle)
 			Point pos;
 			pos.x = from.x + line;
 			pos.y = from.y - 1;
-			result.push_back(pos);
+			result.tiles[result.count++] = pos;
 		}
 		else if (angle == atan2(1, -1))
 		{
 			Point pos;
 			pos.x = from.x - 1 + line;
 			pos.y = from.y - 1;
-			result.push_back(pos);
+			result.tiles[result.count++] = pos;
 		}
 		else if (angle == atan2(-1, -1))
 		{
 			Point pos;
 			pos.x = from.x - 1 + line;
 			pos.y = from.y + 1;
-			result.push_back(pos);
+			result.tiles[result.count++] = pos;
 		}
 		else if (angle == atan2(-1, 1))
 		{
 			Point pos;
 			pos.x = from.x + line;
 			pos.y = from.y + 1;
-			result.push_back(pos);
+			result.tiles[result.count++] = pos;
 		}
 		else if (angle < M_PI / 4 || angle > 7 * M_PI / 4)
 		{
@@ -2755,14 +2904,14 @@ std::vector<Point> Map::getLineSubStep(Point from, Point to, float angle)
 				Point pos;
 				pos.x = from.x + line;
 				pos.y = from.y + 1;
-				result.push_back(pos);
+				result.tiles[result.count++] = pos;
 			}
 			else if (newAngle > angle)
 			{
 				Point pos;
 				pos.x = from.x + line;
 				pos.y = from.y - 1;
-				result.push_back(pos);
+				result.tiles[result.count++] = pos;
 			}
 			else
 			{
@@ -2771,14 +2920,14 @@ std::vector<Point> Map::getLineSubStep(Point from, Point to, float angle)
 					Point pos;
 					pos.x = from.x + line;
 					pos.y = from.y + 1;
-					result.push_back(pos);
+					result.tiles[result.count++] = pos;
 				}
 				else
 				{
 					Point pos;
 					pos.x = from.x + line;
 					pos.y = from.y - 1;
-					result.push_back(pos);
+					result.tiles[result.count++] = pos;
 				}
 			}
 		}
@@ -2789,14 +2938,14 @@ std::vector<Point> Map::getLineSubStep(Point from, Point to, float angle)
 				Point pos;
 				pos.x = from.x + line;
 				pos.y = from.y - 1;
-				result.push_back(pos);
+				result.tiles[result.count++] = pos;
 			}
 			else if (newAngle > angle)
 			{
 				Point pos;
 				pos.x = from.x - 1 + line;
 				pos.y = from.y - 1;
-				result.push_back(pos);
+				result.tiles[result.count++] = pos;
 			}
 			else
 			{
@@ -2805,14 +2954,14 @@ std::vector<Point> Map::getLineSubStep(Point from, Point to, float angle)
 					Point pos;
 					pos.x = from.x + line;
 					pos.y = from.y - 1;
-					result.push_back(pos);
+					result.tiles[result.count++] = pos;
 				}
 				else
 				{
 					Point pos;
 					pos.x = from.x - 1 + line;
 					pos.y = from.y - 1;
-					result.push_back(pos);
+					result.tiles[result.count++] = pos;
 				}
 			}
 		}
@@ -2823,14 +2972,14 @@ std::vector<Point> Map::getLineSubStep(Point from, Point to, float angle)
 				Point pos;
 				pos.x = from.x - 1 + line;
 				pos.y = from.y - 1;
-				result.push_back(pos);
+				result.tiles[result.count++] = pos;
 			}
 			else if (newAngle > angle)
 			{
 				Point pos;
 				pos.x = from.x - 1 + line;
 				pos.y = from.y + 1;
-				result.push_back(pos);
+				result.tiles[result.count++] = pos;
 			}
 			else
 			{
@@ -2839,14 +2988,14 @@ std::vector<Point> Map::getLineSubStep(Point from, Point to, float angle)
 					Point pos;
 					pos.x = from.x - 1 + line;
 					pos.y = from.y - 1;
-					result.push_back(pos);
+					result.tiles[result.count++] = pos;
 				}
 				else
 				{
 					Point pos;
 					pos.x = from.x - 1 + line;
 					pos.y = from.y + 1;
-					result.push_back(pos);
+					result.tiles[result.count++] = pos;
 				}
 			}
 		}
@@ -2857,14 +3006,14 @@ std::vector<Point> Map::getLineSubStep(Point from, Point to, float angle)
 				Point pos;
 				pos.x = from.x - 1 + line;
 				pos.y = from.y + 1;
-				result.push_back(pos);
+				result.tiles[result.count++] = pos;
 			}
 			else if (newAngle > angle)
 			{
 				Point pos;
 				pos.x = from.x + line;
 				pos.y = from.y + 1;
-				result.push_back(pos);
+				result.tiles[result.count++] = pos;
 			}
 			else
 			{
@@ -2873,14 +3022,14 @@ std::vector<Point> Map::getLineSubStep(Point from, Point to, float angle)
 					Point pos;
 					pos.x = from.x - 1 + line;
 					pos.y = from.y + 1;
-					result.push_back(pos);
+					result.tiles[result.count++] = pos;
 				}
 				else
 				{
 					Point pos;
 					pos.x = from.x + line;
 					pos.y = from.y + 1;
-					result.push_back(pos);
+					result.tiles[result.count++] = pos;
 				}
 			}
 		}

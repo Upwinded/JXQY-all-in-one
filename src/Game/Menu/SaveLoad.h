@@ -21,8 +21,11 @@ private:
 	bool load = true;
 	UIFocusManager focusManager;
 	ControllerPromptTextureCache controllerPromptTextureCache;
+	bool addedAutomaticRow = false;
+	CachedTextTexture readOnlyText;
 
 public:
+	// Zero-based save slot, independent of the row count of the current skin.
 	int index = -1;
 
 	std::shared_ptr<ListBox> listBox = nullptr;
@@ -37,7 +40,8 @@ public:
 private:
 	void configureFocus(const std::string& preferredFocusId);
 	bool moveSlotSelection(int delta);
-	bool selectSlot(int selectedIndex);
+	int slotIndexForRow(int row) const;
+	bool selectSlot(int row);
 	void refreshSelectedSlotPreview();
 	void requestSave();
 	void requestLoad();

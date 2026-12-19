@@ -191,7 +191,7 @@ public:
 	void showMessage(const std::string & str);
 	void processGlobalInputFrame(bool toggleTouchControls = false);
 	void requestTouchControlsToggle();
-	void setAutomaticSaveEnabled(bool enabled);
+	bool setAutomaticSaveEnabled(bool enabled);
 	void requestAutomaticSaveAfterMapLoad();
 	void resetAutomaticSave();
 	void saveSlotScreenshot(int slot);

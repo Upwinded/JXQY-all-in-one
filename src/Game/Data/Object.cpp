@@ -2,6 +2,7 @@
 #include "../../Engine/Engine.h"
 #include "../../Engine/AudioDecodeSafety.h"
 #include "ColorStyle.h"
+#include "../../Types/MapTranslucency.h"
 #include "MediaPathResolver.h"
 #include "MobileTouchInteraction.h"
 #include "../GameManager/GameManager.h"
@@ -177,38 +178,49 @@ void Object::drawAlpha(Point cenTile, Point cenScreen, PointEx coffset)
 {
 	Point tile = position;
 	Point pos = Map::getTilePosition(tile, cenTile, cenScreen, coffset);
+	const std::uint8_t opacity = gm && gm->map && gm->map->isTileTranslucent(tile)
+		? MapTranslucency::ActorOpacity : 255;
 	int offsetX, offsetY;
 	if (selecting && canSelectForInteraction())
 	{
 		_shared_image image = getActionImage(&offsetX, &offsetY);
 		engine->setImageAlpha(image, 128);
-		engine->drawImageWithMaskEx(image, pos.x + (int)round(offset.x) - offsetX, pos.y + (int)round(offset.y) - offsetY, 200, 200, 0, 150);
+		engine->drawImageWithMaskEx(image, pos.x + (int)round(offset.x) - offsetX, pos.y + (int)round(offset.y) - offsetY, 200, 200, 0, 150, opacity);
 		engine->setImageAlpha(image, 255);
 	}
 	else
 	{
 		_shared_image image = getActionImage(&offsetX, &offsetY);
-		engine->setImageAlpha(image, 128);
+		engine->setImageAlpha(image, (opacity + 1) / 2);
 		engine->drawImage(image, pos.x + (int)round(offset.x) - offsetX, pos.y + (int)round(offset.y) - offsetY);
 		engine->setImageAlpha(image, 255);
 	}
 }
 
-void Object::draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colorStyle)
+void Object::draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colorStyle, std::uint8_t opacity)
 {
 	Point tile = position;
 	Point pos = Map::getTilePosition(tile, cenTile, cenScreen, coffset);
 	int offsetX, offsetY;
-	_shared_image image = getActionShadow(&offsetX, &offsetY);
-	engine->drawImage(image, pos.x + (int)round(offset.x) - offsetX, pos.y + (int)round(offset.y) - offsetY);
-	image = getActionImage(&offsetX, &offsetY);
-	if (selecting && canSelectForInteraction())
+	const int anchorX = pos.x + (int)round(offset.x);
+	const int anchorY = pos.y + (int)round(offset.y);
+	const auto shadow = getActionShadow(&offsetX, &offsetY);
+	if (opacity == 255)
 	{
-		engine->drawImageWithMaskEx(image, pos.x + (int)round(offset.x) - offsetX, pos.y + (int)round(offset.y) - offsetY, 200, 200, 0, 150);
+		engine->drawImage(shadow, anchorX - offsetX, anchorY - offsetY);
 	}
 	else
 	{
-		ColorStyle::drawImage(engine, image, pos.x + (int)round(offset.x) - offsetX, pos.y + (int)round(offset.y) - offsetY, colorStyle);
+		engine->drawImageWithBlendAlpha(shadow, anchorX - offsetX, anchorY - offsetY, opacity, SDL_BLENDMODE_BLEND);
+	}
+	const auto image = getActionImage(&offsetX, &offsetY);
+	if (selecting && canSelectForInteraction())
+	{
+		engine->drawImageWithMaskEx(image, anchorX - offsetX, anchorY - offsetY, 200, 200, 0, 150, opacity);
+	}
+	else
+	{
+		ColorStyle::drawImage(engine, image, anchorX - offsetX, anchorY - offsetY, colorStyle, opacity);
 		
 	}
 }

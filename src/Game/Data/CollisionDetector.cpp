@@ -13,6 +13,40 @@ namespace
 {
 	bool checkNPCAtPosition(std::shared_ptr<NPC> npc, std::shared_ptr<Effect> effect);
 
+	bool shouldDrawAfterRightWallTile(const Effect& effect, Point impact)
+	{
+		if (effect.doing != ekExploding || effect.flyingDirection.y >= 0 || !gm->map->isInMap(impact))
+		{
+			return false;
+		}
+		const int kind = effect.getMoveKind();
+		if (kind != mmkFly && kind != mmkFlyContinuous && kind != mmkCircle
+			&& kind != mmkHeartCircle && kind != mmkHelixCircle && kind != mmkSector
+			&& kind != mmkRandSector && kind != mmkMoveLine && kind != mmkVMove)
+		{
+			return false;
+		}
+
+		// beginExplode backs the sprite away from the impact. Only the next
+		// column on its draw row can be deferred across, never a whole wall.
+		const int rows = effect.position.y - impact.y;
+		if (rows < 1 || rows > 2) return false;
+		const auto& tiles = gm->map->data->tile;
+		const auto& hit = tiles[impact.y][impact.x];
+		const auto material = hit.layer[1].mpc;
+		if (material == 0 || tileObstacleAllowsMagic(hit.obstacle)) return false;
+
+		Point next = impact;
+		for (int step = 0; step < rows; ++step)
+		{
+			next = Map::getSubPoint(next, 7); // down-right along the isometric wall
+			if (!gm->map->isInMap(next)) return false;
+			const auto& tile = tiles[next.y][next.x];
+			if (tile.layer[1].mpc != material || tileObstacleAllowsMagic(tile.obstacle)) return false;
+		}
+		return next == Point{effect.position.x + 1, effect.position.y};
+	}
+
 	struct CollisionPosition
 	{
 		Point position = { 0, 0 };
@@ -675,6 +709,7 @@ void CollisionDetector::detectCollision()
 			if (!effect->handleBallWallCollision(wallPosition, wallFallback))
 			{
 				effect->beginExplode(wallPosition);
+				effect->drawAfterRightWallTile = shouldDrawAfterRightWallTile(*effect, wallPosition);
 			}
 			collided = true;
 		}

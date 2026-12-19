@@ -271,6 +271,7 @@ void PhysicalInputManager::setWindowFocused(bool focused)
 
 void PhysicalInputManager::releaseAllInputs()
 {
+	captureActive = false;
 	const GamepadAxisState releasedAxis = axisState;
 	const InputDeviceID releasedSourceDeviceID = resolveSourceDeviceID(
 		UnknownInputDeviceID);
@@ -330,11 +331,43 @@ void PhysicalInputManager::releaseForContextTransition()
 	}
 }
 
+void PhysicalInputManager::setControllerBindings(const InputBindingResolver& value)
+{
+	if (controllerMapping == value) return;
+	releaseAllInputs();
+	clearActionEdges();
+	controllerMapping = value;
+}
+
+void PhysicalInputManager::setBindingCapture(bool enabled)
+{
+	// Ignore the button that opened the recorder and require neutral again
+	// before the recorded button can activate the confirmation dialog.
+	releaseAllInputs();
+	clearActionEdges();
+	captureActive = enabled;
+}
+
+InputAction PhysicalInputManager::capturedSlot() const
+{
+	if (!captureActive) return InputAction::Count;
+	if (isButtonDown(SDL_GAMEPAD_BUTTON_START)
+		|| actionStates[actionIndex(InputAction::OpenSystemMenu)].pressed)
+	{
+		return InputAction::OpenSystemMenu;
+	}
+	for (const auto& entry : InputBindingResolver::editable)
+	{
+		if (actionStates[actionIndex(entry.action)].pressed) return entry.action;
+	}
+	return InputAction::Count;
+}
+
 const InputActionState& PhysicalInputManager::action(InputAction inputAction) const
 {
 	static const InputActionState emptyState;
-	const std::size_t index = actionIndex(inputAction);
-	if (index >= InputActionCount)
+	const std::size_t index = actionIndex(controllerMapping.slotFor(inputAction));
+	if (captureActive || index >= InputActionCount)
 	{
 		return emptyState;
 	}
@@ -358,8 +391,8 @@ bool PhysicalInputManager::wasActionReleased(InputAction inputAction) const
 
 bool PhysicalInputManager::consumePressed(InputAction inputAction)
 {
-	const std::size_t index = actionIndex(inputAction);
-	if (index >= InputActionCount || !actionStates[index].pressed)
+	const std::size_t index = actionIndex(controllerMapping.slotFor(inputAction));
+	if (captureActive || index >= InputActionCount || !actionStates[index].pressed)
 	{
 		return false;
 	}
@@ -511,9 +544,14 @@ void PhysicalInputManager::unregisterGamepad(SDL_JoystickID instanceID)
 	const bool wasActive = instanceID == activeInstanceID;
 	const bool wasPreviouslyActiveAwaitingReclaim =
 		instanceID == previouslyActiveInstanceIDAwaitingReclaim;
-	if (wasActive)
+	// The player may enter the recorder with the mouse before the first
+	// button press has claimed a controller.
+	if (wasActive || (captureActive && !activeGamepad && registeredGamepads.size() == 1))
 	{
 		releaseAllInputs();
+	}
+	if (wasActive)
+	{
 		activeGamepad = nullptr;
 		activeInstanceID = 0;
 		gamepadName.clear();
@@ -1352,7 +1390,8 @@ void PhysicalInputManager::updateTriggerActions()
 			{
 				const bool bindingDown = binding.modifier == ControllerControl::RightShoulder
 					? chordActive : pressed && !(isLeftTrigger && leftTriggerChordConsumed);
-				if (isActionDown(binding.action) != bindingDown)
+				// This is a physical slot, before the user's mapping.
+				if (actionStates[actionIndex(binding.action)].down != bindingDown)
 				{
 					setActionDown(binding.action, bindingDown);
 				}

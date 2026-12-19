@@ -138,7 +138,7 @@ public:
 	bool selecting = false;
 
 	void drawAlpha(Point cenTile, Point cenScreen, PointEx coffset);
-	void draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colorStyle);
+	void draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colorStyle, std::uint8_t opacity = 255);
 
 	int nowAction = oaStay;
 	_shared_image getActionImage(int * offsetx, int * offsety);

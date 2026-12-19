@@ -1066,10 +1066,11 @@ void Engine::drawImageWithMask(_shared_image image, Rect * src, Rect * dst, _sha
 	EngineBase::drawImageWithMask(image, src, dst, mask);
 }
 
-void Engine::drawImageWithMaskEx(_shared_image image, int x, int y, unsigned char r, unsigned char g, unsigned char b, unsigned char a)
+void Engine::drawImageWithMaskEx(_shared_image image, int x, int y, unsigned char r, unsigned char g, unsigned char b,
+	unsigned char a, unsigned char opacity)
 {
 	ConditionalLock locker(_mutex, multiThreadedMode);
-	EngineBase::drawImageWithMaskEx(image, x, y, r, g, b, a);
+	EngineBase::drawImageWithMaskEx(image, x, y, r, g, b, a, opacity);
 }
 
 void Engine::drawImageWithMaskEx(_shared_image image, int x, int y, _shared_image mask)

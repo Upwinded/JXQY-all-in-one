@@ -29,6 +29,7 @@ struct ControllerPromptLabelTheme
 	SDL_GamepadButtonLabel east = SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN;
 	SDL_GamepadButtonLabel west = SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN;
 	SDL_GamepadButtonLabel north = SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN;
+	GameInput::InputBindingResolver bindings{};
 };
 
 struct ControllerPromptDrawOptions
@@ -76,7 +77,7 @@ enum class ControllerPromptOwnerPolicy
 	ActiveNonModalOwner,
 };
 
-// Formats semantic actions from their fixed spatial bindings. Menus provide only
+// Formats semantic actions from the active spatial bindings. Menus provide only
 // the action meaning and description; device-family labels stay centralized here.
 class ControllerPromptPresenter
 {
@@ -113,6 +114,7 @@ public:
 			inputManager.presentationButtonLabel(SDL_GAMEPAD_BUTTON_EAST),
 			inputManager.presentationButtonLabel(SDL_GAMEPAD_BUTTON_WEST),
 			inputManager.presentationButtonLabel(SDL_GAMEPAD_BUTTON_NORTH),
+			inputManager.controllerBindings(),
 		};
 	}
 
@@ -149,7 +151,7 @@ public:
 		const ControllerPromptLabelTheme& theme)
 	{
 		const GameInput::ControllerActionBinding* binding =
-			GameInput::defaultControllerBinding(action);
+			GameInput::defaultControllerBinding(theme.bindings.slotFor(action));
 		if (binding == nullptr)
 		{
 			return std::string();

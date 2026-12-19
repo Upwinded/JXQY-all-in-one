@@ -99,7 +99,12 @@ void NPCActionStand::update(UTime frameTime)
 			_npc->nextFollowCheckTime = now + NPC_FOLLOW_INTERVAL + jitter;
 		};
 		if (_npc->nextFollowCheckTime == 0) scheduleFollowCheck();
-		if (now >= _npc->nextFollowCheckTime)
+		// A little slack avoids starting and stopping on every single tile.
+		// Keep the regular retry interval when the previous search failed.
+		const bool fallingBehind = _npc->kind == nkPartner && gm->player && gm->map
+			&& gm->map->calDistance(_npc->position, gm->player->getPosition()) - 1 > gm->global.getPartnerFollowRadius()
+			&& (_npc->lastPathFindFailTime == 0 || now - _npc->lastPathFindFailTime >= NPC_FOLLOW_INTERVAL);
+		if (now >= _npc->nextFollowCheckTime || fallingBehind)
 		{
 			auto leader = _npc->resolveFollowTarget();
 			if (leader && _npc->isFollowAttack(leader) && _npc->kind != nkPartner)

@@ -73,6 +73,7 @@ namespace GameInput
 {
 enum class InputAction : std::uint8_t;
 class PhysicalInputManager;
+class InputBindingResolver;
 }
 
 #ifdef _WIN32
@@ -323,6 +324,8 @@ public:
 	virtual ~EngineBase();
 
 	const GameInput::PhysicalInputManager& inputActions() const;
+	void setControllerBindings(const GameInput::InputBindingResolver& bindings);
+	void setBindingCapture(bool enabled);
 	// Consumes only the current frame's pressed edge; held state remains readable.
 	bool consumeInputAction(GameInput::InputAction inputAction);
 	void releasePhysicalInputsForContextTransition();
@@ -613,10 +616,11 @@ protected:
 	void drawImageWithMask(_shared_image image, Rect *src, Rect * dst, unsigned char r, unsigned char g, unsigned char b, unsigned char a);
 	void drawImageWithMask(_shared_image image, Rect *src, Rect * dst, _shared_image mask);
 	//在图片上层覆盖遮罩
-	void drawImageWithMaskEx(_shared_image image, int x, int y, unsigned char r, unsigned char g, unsigned char b, unsigned char a);
-	void drawImageWithMaskEx(_shared_image image, int x, int y, _shared_image mask);
+	void drawImageWithMaskEx(_shared_image image, int x, int y, unsigned char r, unsigned char g, unsigned char b,
+		unsigned char a, unsigned char opacity = 255);
+	void drawImageWithMaskEx(_shared_image image, int x, int y, _shared_image mask, unsigned char opacity = 255);
 	void drawImageWithMaskEx(_shared_image image, Rect *src, Rect * dst, unsigned char r, unsigned char g, unsigned char b, unsigned char a);
-	void drawImageWithMaskEx(_shared_image image, Rect *src, Rect * dst, _shared_image mask);
+	void drawImageWithMaskEx(_shared_image image, Rect *src, Rect * dst, _shared_image mask, unsigned char opacity = 255);
 	
 	void setScreenMask(unsigned char r, unsigned char g, unsigned char b, unsigned char a);
 	void drawScreenMask();

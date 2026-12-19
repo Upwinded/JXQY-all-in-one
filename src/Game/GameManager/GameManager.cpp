@@ -1287,18 +1287,24 @@ void GameManager::resetAutomaticSave()
 	automaticSavePending = false;
 }
 
-void GameManager::setAutomaticSaveEnabled(bool enabled)
+bool GameManager::setAutomaticSaveEnabled(bool enabled)
 {
+	const bool previous = Config::automaticSaveEnabled;
 	Config::automaticSaveEnabled = enabled;
+	if (!Config::save())
+	{
+		Config::automaticSaveEnabled = previous;
+		return false;
+	}
 	resetAutomaticSave();
-	Config::save();
+	return true;
 }
 
 void GameManager::requestAutomaticSaveAfterMapLoad()
 {
 	// Full save loads also use the scene loaders. Only script-driven scene
 	// changes request a new automatic save, after the outer script completes.
-	if (Config::automaticSaveEnabled && global.feature.automaticSave && script.running && !editorRunMode)
+	if (Config::automaticSaveEnabled && script.running && !editorRunMode)
 	{
 		automaticSavePending = true;
 		automaticSaveQuietElapsed = 0;
@@ -1346,7 +1352,7 @@ bool GameManager::canAutomaticallySave()
 
 void GameManager::updateAutomaticSave(UTime elapsed, UTime safeFrameElapsed)
 {
-	if (!Config::automaticSaveEnabled || !global.feature.automaticSave)
+	if (!Config::automaticSaveEnabled)
 	{
 		resetAutomaticSave();
 		return;

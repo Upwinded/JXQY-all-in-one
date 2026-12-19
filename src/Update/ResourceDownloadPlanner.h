@@ -78,6 +78,7 @@ struct InstalledResourceUpdatePlan
 {
 	ResourceDownloadPlan resources;
 	bool hasInstalledGame = false;
+	std::vector<std::string> duplicateGameIds;
 	std::vector<std::string> requiresNewerEngine;
 	std::vector<std::string> unavailableDependencies;
 };

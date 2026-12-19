@@ -62,6 +62,11 @@ public:
 	std::shared_ptr<GameElement> getActiveTimeStopperUser();
 
 	const EffectMap& createMap(int x, int y, int w, int h);
+	size_t drawableEffectCount() const { return effectList.size() + finishingEffects.size(); }
+	const std::shared_ptr<Effect>& getDrawableEffect(size_t index) const
+	{
+		return index < effectList.size() ? effectList[index] : finishingEffects[index - effectList.size()];
+	}
 
 	void freeResource();
 	virtual void onUpdate();
@@ -101,15 +106,19 @@ private:
 		std::shared_ptr<MagicDispatchContext> dispatchContext = nullptr;
 	};
 
+	std::vector<std::shared_ptr<Effect>> finishingEffects;
 	EffectMap cachedEffectMap;
 	int cachedWidth = 0;
 	int cachedHeight = 0;
 	std::weak_ptr<Effect> timeStopperEffect;
+	bool noTimeStopper = false;
+	bool mayHaveSolidMagic = false;
 	std::vector<TrailMagicInfo> trailMagicList;
 	std::vector<DelayedMagicInfo> delayedMagicList;
 	std::uint64_t projectileCollisionFrame = 0;
 
-	bool isTimeStopperCandidate(std::shared_ptr<Effect> effect) const;
+	bool isTimeStopperCandidate(const std::shared_ptr<Effect>& effect) const;
+	void appendEffect(const std::shared_ptr<Effect>& effect);
 	void updateTrailMagic();
 	void updateDelayedMagic();
 };

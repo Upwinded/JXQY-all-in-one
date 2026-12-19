@@ -205,6 +205,10 @@ NPCActionType NPCActionBase::chooseFollowMovement(Point destination) const
     const bool partner = _npc->kind == nkPartner;
     const int radius = partner ? gm->global.getPartnerFollowRadius() : NPC_FOLLOW_RADIUS;
     const int runRadius = partner ? gm->global.getPartnerFollowRunRadius() : NPC_FOLLOW_RADIUS_RUN;
-    if (distance > runRadius && _npc->canDoAction(acRun)) return acRun;
+    // The run radius starts pursuit. Match a walking leader for the last
+    // step so the partner doesn't run into the tile being vacated.
+    const bool catchingUp = partner && _npc->isRunning() && distance > radius
+        && (distance - radius > 1 || !gm->player->isWalking());
+    if ((distance > runRadius || catchingUp) && _npc->canDoAction(acRun)) return acRun;
     return distance > radius ? acWalk : acStand;
 }

@@ -52,6 +52,11 @@ PElement getScrollbarFocusElement(const std::shared_ptr<Scrollbar>& scrollbar)
 	return scrollbar->slideBtn;
 }
 
+int volumePosition(const Scrollbar& slider, float volume)
+{
+	return slider.min + static_cast<int>(std::lround(std::clamp(volume, 0.0f, 1.0f) * (slider.max - slider.min)));
+}
+
 bool consumeHorizontalNavigation(UIFocusDirection direction)
 {
 	return direction == UIFocusDirection::Left
@@ -142,6 +147,8 @@ void Option::init()
 
 
 	setChildRectReferToParent();
+	// Layout the panel and any rebuilt footer against the original skin, before extra rows extend rect.
+	resourceWindowRect = rect;
 	resourceCheatSettingsButtonRect = cheatSettingsButton != nullptr ? cheatSettingsButton->rect : Rect{};
 	for (const auto& definition : componentDefinitions)
 	{
@@ -535,54 +542,34 @@ void Option::applySpeedPosition()
 	Config::save();
 }
 
-void Option::applyMusicCheckBox()
+void Option::applyMusicMute(bool muted)
 {
-	if (musicCB == nullptr || music == nullptr)
-	{
-		return;
-	}
-	const int requestedPosition = musicCB->checked ? music->min : music->max;
-	if (music->position == requestedPosition)
-	{
-		return;
-	}
-	music->setPosition(requestedPosition);
-	applyMusicPosition();
+	if (!music || muted == (Config::getMusicVolume() <= 0.0f)) return;
+	Config::setMusicMuted(muted);
+	music->setPosition(volumePosition(*music, Config::getMusicVolume()));
+	musicPos = music->position;
+	if (musicCB) musicCB->checked = muted;
+	Config::save();
 }
 
-void Option::applySoundCheckBox()
+void Option::applySoundMute(bool muted)
 {
-	if (soundCB == nullptr || sound == nullptr)
-	{
-		return;
-	}
-	const int requestedPosition = soundCB->checked ? sound->min : sound->max;
-	if (sound->position == requestedPosition)
-	{
-		return;
-	}
-	sound->setPosition(requestedPosition);
-	applySoundPosition();
+	if (!sound || muted == (Config::getSoundVolume() <= 0.0f)) return;
+	Config::setSoundMuted(muted);
+	sound->setPosition(volumePosition(*sound, Config::getSoundVolume()));
+	soundPos = sound->position;
+	if (soundCB) soundCB->checked = muted;
+	Config::save();
 }
 
 void Option::toggleMusicMute()
 {
-	if (musicCB == nullptr)
-	{
-		return;
-	}
-	musicCB->checked = !musicCB->checked;
-	applyMusicCheckBox();
+	applyMusicMute(Config::getMusicVolume() > 0.0f);
 }
 
 void Option::toggleSoundMute()
 {
-	if (soundCB == nullptr)
-	{
-		return;
-	}
-	soundCB->checked = !soundCB->checked;
-	applySoundCheckBox();
+	applySoundMute(Config::getSoundVolume() > 0.0f);
 }
 
 void Option::resetSpeedToDefault()
@@ -691,11 +678,11 @@ void Option::onEvent()
 	}
 	if (musicCB && musicCB->getResult(erClick))
 	{
-		applyMusicCheckBox();
+		applyMusicMute(musicCB->checked);
 	}
 	if (soundCB && soundCB->getResult(erClick))
 	{
-		applySoundCheckBox();
+		applySoundMute(soundCB->checked);
 	}
 	if (speedCB && speedCB->getResult(erClick))
 	{
@@ -970,22 +957,15 @@ void Option::createFooterOptions()
 	}
 	if (themeButton)
 	{
-		themeButton->setUTF8Str(gameManager->global.feature.automaticSave
-			? (Config::useQingyuUi ? u8"界面：青玉·重进生效" : u8"界面：原版·重进生效")
-			: (Config::useQingyuUi ? u8"界面：青玉 · 重进游戏生效" : u8"界面：原版 · 重进游戏生效"));
+		themeButton->setUTF8Str(Config::useQingyuUi ? u8"界面：青玉·重进生效" : u8"界面：原版·重进生效");
 	}
-	if (gameManager->global.feature.automaticSave && automaticSaveButton == nullptr)
+	if (automaticSaveButton == nullptr)
 	{
 		automaticSaveButton = std::make_shared<FlatTextButton>();
 		automaticSaveButton->name = "automaticSaveButton";
 		addChild(automaticSaveButton);
 	}
-	if (automaticSaveButton)
-	{
-		automaticSaveButton->visible = automaticSaveButton->activated = gameManager->global.feature.automaticSave;
-		automaticSaveButton->setUTF8Str(Config::automaticSaveEnabled ? u8"自动存档：开" : u8"自动存档：关");
-		if (!gameManager->global.feature.automaticSave) automaticSaveButton.reset();
-	}
+	automaticSaveButton->setUTF8Str(Config::automaticSaveEnabled ? u8"自动存档：开" : u8"自动存档：关");
 	layoutFooterOptions();
 
 }
@@ -1028,7 +1008,7 @@ void Option::layoutFooterOptions()
 	for (const auto& definition : componentDefinitions)
 		if (definition.name == "cheatSettingsButton") explicitFooter = definition.optionLayout == OptionLayout::Explicit;
 	const bool legacy = getComponentByName("cheatSettingsButton") != nullptr && !explicitFooter;
-	const auto layout = OptionLayout::footer(rect, rtnBtn ? &rtnBtn->rect : nullptr, height,
+	const auto layout = OptionLayout::footer(resourceWindowRect, rtnBtn ? &rtnBtn->rect : nullptr, height,
 		touchControlsButton != nullptr, themeButton != nullptr, automaticSaveButton != nullptr,
 		legacy ? &resourceCheatSettingsButtonRect : nullptr);
 	const std::vector<std::pair<std::string, std::shared_ptr<FlatTextButton>>> buttons = {
@@ -1059,8 +1039,18 @@ void Option::toggleAutomaticSaveOption()
 {
 	if (auto* gameManager = GameManager::getInstance())
 	{
-		gameManager->setAutomaticSaveEnabled(!Config::automaticSaveEnabled);
-		automaticSaveButton->setUTF8Str(Config::automaticSaveEnabled ? u8"自动存档：开" : u8"自动存档：关");
+		automaticSaveSettingFailed = !gameManager->setAutomaticSaveEnabled(!Config::automaticSaveEnabled);
+		if (!moreSettingsMode)
+		{
+			if (automaticSaveSettingFailed)
+			{
+				automaticSaveButton->setUTF8Str(Config::automaticSaveEnabled ? u8"保存失败，仍为开" : u8"保存失败，仍为关");
+			}
+			else
+			{
+				automaticSaveButton->setUTF8Str(Config::automaticSaveEnabled ? u8"自动存档：开" : u8"自动存档：关");
+			}
+		}
 	}
 }
 
@@ -1178,7 +1168,7 @@ Rect Option::getCheatPanelRect() const
 	const auto configured = configuredOptionGeometry.find("cheatPanelBackground");
 	if (configured != configuredOptionGeometry.end() && hasExplicitOptionLayout("cheatPanelBackground"))
 		return configured->second.rectangle;
-	return OptionLayout::cheatBounds(rect);
+	return OptionLayout::cheatBounds(resourceWindowRect);
 }
 
 void Option::layoutCheatPanel()
@@ -1396,7 +1386,7 @@ void Option::syncConfigControls()
 		}
 		else
 		{
-			int pos = Config::getMusicVolume() > 1.0f ? music->max : (int)(Config::getMusicVolume() * (float)(music->max - music->min) + music->min);
+			const int pos = volumePosition(*music, Config::getMusicVolume());
 			music->setPosition(pos);
 			if (musicCB) musicCB->checked = false;
 		}
@@ -1421,7 +1411,7 @@ void Option::syncConfigControls()
 		}
 		else
 		{
-			int pos = Config::getSoundVolume() > 1.0f ? sound->max : (int)(Config::getSoundVolume() * (float)(sound->max - sound->min) + sound->min);
+			const int pos = volumePosition(*sound, Config::getSoundVolume());
 			sound->setPosition(pos);
 			if (soundCB) soundCB->checked = false;
 		}

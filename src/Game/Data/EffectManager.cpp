@@ -274,7 +274,7 @@ EffectManager::~EffectManager()
 	freeResource();
 }
 
-bool EffectManager::isTimeStopperCandidate(std::shared_ptr<Effect> effect) const
+bool EffectManager::isTimeStopperCandidate(const std::shared_ptr<Effect>& effect) const
 {
 	if (effect == nullptr)
 	{
@@ -287,6 +287,9 @@ bool EffectManager::isTimeStopperCandidate(std::shared_ptr<Effect> effect) const
 
 std::shared_ptr<Effect> EffectManager::getActiveTimeStopperEffect()
 {
+	// Every NPC and effect queries this gate in both frame passes. Only
+	// adding or restoring a time-stop effect can invalidate an empty search.
+	if (noTimeStopper) return nullptr;
 	auto active = timeStopperEffect.lock();
 	if (isTimeStopperCandidate(active))
 	{
@@ -302,6 +305,7 @@ std::shared_ptr<Effect> EffectManager::getActiveTimeStopperEffect()
 			return effect;
 		}
 	}
+	noTimeStopper = true;
 	return nullptr;
 }
 
@@ -326,6 +330,13 @@ bool EffectManager::isActiveTimeStopper(std::shared_ptr<Effect> effect)
 	return active != nullptr && effect != nullptr && active.get() == effect.get();
 }
 
+void EffectManager::appendEffect(const std::shared_ptr<Effect>& effect)
+{
+	effectList.push_back(effect);
+	if (effect->magic.solid > 0) mayHaveSolidMagic = true;
+	if (effect->isTimeStopper()) noTimeStopper = false;
+}
+
 void EffectManager::addEffect(std::shared_ptr<Effect> effect)
 {
 	if (effect.get() == nullptr)
@@ -333,13 +344,9 @@ void EffectManager::addEffect(std::shared_ptr<Effect> effect)
 		return;
 	}
 	effect->projectileCollisionCreationFrame = projectileCollisionFrame;
-	effectList.push_back(effect);
+	appendEffect(effect);
 	addChild(effect);
 	effect->initTime();
-	if (isTimeStopperCandidate(effect) && getActiveTimeStopperEffect() == nullptr)
-	{
-		timeStopperEffect = effect;
-	}
 }
 
 void EffectManager::deleteEffect(std::shared_ptr<Effect> effect)
@@ -356,7 +363,7 @@ void EffectManager::deleteEffect(std::shared_ptr<Effect> effect)
 			effect->releaseRuntimeBindings();
 			effectList.erase(effectList.begin() + i);
 			removeChild(effect);
-			if (isActiveTimeStopper(effect))
+			if (timeStopperEffect.lock() == effect)
 			{
 				timeStopperEffect.reset();
 			}
@@ -367,8 +374,16 @@ void EffectManager::deleteEffect(std::shared_ptr<Effect> effect)
 
 void EffectManager::clearEffect()
 {
-	std::vector<std::shared_ptr<Effect>> newList;
-	newList.resize(0);
+	finishingEffects.erase(std::remove_if(finishingEffects.begin(), finishingEffects.end(),
+		[this](const std::shared_ptr<Effect>& effect)
+		{
+			if (effect->hasRemainingAnimation()) return false;
+			removeChild(effect);
+			return true;
+		}), finishingEffects.end());
+
+	size_t retained = 0;
+	bool retainedSolidMagic = false;
 	for (size_t i = 0; i < effectList.size(); i++)
 	{
 		if (effectList[i] != nullptr)
@@ -376,21 +391,32 @@ void EffectManager::clearEffect()
 			unsigned int ret = effectList[i]->getResult();
 			if (ret & erLifeExhaust)
 			{
-				if (isActiveTimeStopper(effectList[i]))
+				if (timeStopperEffect.lock() == effectList[i])
 				{
 					timeStopperEffect.reset();
 				}
 				effectList[i]->releaseRuntimeBindings();
-				removeChild(effectList[i]);
+				if (effectList[i]->hasRemainingAnimation())
+				{
+					// Keep the child's pausable clock, but remove it from all gameplay queries.
+					finishingEffects.push_back(effectList[i]);
+				}
+				else
+				{
+					removeChild(effectList[i]);
+				}
 				effectList[i] = nullptr;
 			}
 			else
 			{
-				newList.push_back(effectList[i]);
+				if (effectList[i]->magic.solid > 0) retainedSolidMagic = true;
+				if (i != retained) effectList[retained] = std::move(effectList[i]);
+				++retained;
 			}
 		}
 	}
-	effectList = newList;
+	effectList.resize(retained);
+	mayHaveSolidMagic = retainedSolidMagic;
 }
 
 void EffectManager::addTrailMagic(
@@ -627,12 +653,8 @@ void EffectManager::loadFromIni(INIReader& ini)
 			continue;
 		}
 		addChild(effect);
-		effectList.push_back(effect);
+		appendEffect(effect);
 		effect->restoreRuntimeBindingsAfterLoad();
-		if (isTimeStopperCandidate(effect) && getActiveTimeStopperEffect() == nullptr)
-		{
-			timeStopperEffect = effect;
-		}
 	}
 
 	auto loadPendingMagic = [&](const std::string& pendingSection)
@@ -860,6 +882,9 @@ void EffectManager::disableAllEffect()
 
 bool EffectManager::hasSolidEffectAt(Point position) const
 {
+	// A path search can query thousands of tiles. Ordinary projectiles
+	// never block them. For solid magic always check live position and state.
+	if (!mayHaveSolidMagic) return false;
 	for (const auto& effect : effectList)
 	{
 		if (effect != nullptr && effect->position == position && effect->isSolidObstacle())
@@ -897,11 +922,13 @@ const EffectMap& EffectManager::createMap(int x, int y, int w, int h)
 		}
 	}
 
-	for (size_t i = 0; i < effectList.size(); i++)
+	for (size_t i = 0; i < drawableEffectCount(); ++i)
 	{
-		if (effectList[i] != nullptr && effectList[i]->position.x >= x && effectList[i]->position.y >= y && effectList[i]->position.x < x + w && effectList[i]->position.y < y + h)
+		const auto& effect = getDrawableEffect(i);
+		if (effect != nullptr && effect->position.x >= x && effect->position.y >= y
+			&& effect->position.x < x + w && effect->position.y < y + h)
 		{
-			cachedEffectMap.tile[effectList[i]->position.y - y][effectList[i]->position.x - x].index.push_back(i);
+			cachedEffectMap.tile[effect->position.y - y][effect->position.x - x].index.push_back(i);
 		}
 	}
 	return cachedEffectMap;
@@ -910,7 +937,10 @@ const EffectMap& EffectManager::createMap(int x, int y, int w, int h)
 void EffectManager::freeResource()
 {
 	timeStopperEffect.reset();
+	noTimeStopper = false;
+	mayHaveSolidMagic = false;
 	removeAllChild();
+	finishingEffects.clear();
 	for (size_t i = 0; i < effectList.size(); i++)
 	{
 		if (effectList[i] != nullptr)

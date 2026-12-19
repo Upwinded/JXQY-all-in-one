@@ -1,4 +1,5 @@
 #include "MsgBox.h"
+#include "../Config/Config.h"
 #include "../GameManager/GameManager.h"
 #include "BottomMenu.h"
 #include "ChooseMenu.h"
@@ -120,8 +121,8 @@ bool MsgBox::updatePlacement()
 		}
 	}
 
-	const Rect dialog = displayedPanel(menu.dialog.get());
-	const Rect choice = displayedPanel(menu.chooseMenu.get());
+	const Rect dialog = Config::messagesAvoidDialogs ? displayedPanel(menu.dialog.get()) : Rect{};
+	const Rect choice = Config::messagesAvoidDialogs ? displayedPanel(menu.chooseMenu.get()) : Rect{};
 	const Rect portrait = dialog.h > 0 ? menu.dialog->portraitBounds() : Rect{};
 	if (!overlaps(preferred, dialog) && !overlaps(preferred, choice) &&
 		!overlaps(preferred, portrait) && !overlaps(preferred, timer))

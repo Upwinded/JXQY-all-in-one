@@ -12,9 +12,10 @@ namespace MenuSurfaceCatalog
 		StartupTitle,
 		TitleTeam,
 		VideoPlayback,
-		ControllerHelp,
 		System,
 		Option,
+		TouchLayoutEditor,
+		GamepadBindingEditor,
 		SaveLoadTitle,
 		SaveLoadSystem,
 		GlobalYesNo,
@@ -161,13 +162,6 @@ namespace MenuSurfaceCatalog
 			FocusRestorePolicy::PreviousValidOrDefault,
 			ControllerInteractionKind::ActionOnly,
 			"cxx:VideoPage,VideoPlayer; surface action:skip; script:PlayMovie,StopMovie" },
-		{ SurfaceId::ControllerHelp, "controller-help",
-			SurfaceScope::Global, ModalKind::Modal,
-			WorldPointerPolicy::BlockAll, WorldSemanticPolicy::Block,
-			FocusPolicy::None, DefaultFocusPolicy::None,
-			FocusRestorePolicy::PreviousValidOrDefault,
-			ControllerInteractionKind::ActionOnly,
-			"cxx:ControllerHelpOverlay" },
 		{ SurfaceId::System, "system",
 			SurfaceScope::InGame, ModalKind::Modal,
 			WorldPointerPolicy::BlockAll, WorldSemanticPolicy::Block,
@@ -181,7 +175,21 @@ namespace MenuSurfaceCatalog
 			FocusPolicy::Scoped, DefaultFocusPolicy::MenuDefined,
 			FocusRestorePolicy::PreviousValidOrDefault,
 			ControllerInteractionKind::FocusGraph,
-			"cxx:Option; aggregate:ini/ui/option/*.menu.ini; parent:System" },
+			"cxx:Option; aggregate:ini/ui/option/*.menu.ini,ini/ui/moresettings/*.menu.ini; parent:System,Option" },
+		{ SurfaceId::TouchLayoutEditor, "option.touch-layout",
+			SurfaceScope::Global, ModalKind::Modal,
+			WorldPointerPolicy::BlockAll, WorldSemanticPolicy::Block,
+			FocusPolicy::None, DefaultFocusPolicy::None,
+			FocusRestorePolicy::PreviousValidOrDefault,
+			ControllerInteractionKind::ActionOnly,
+			"cxx:TouchLayoutEditor; surface actions:confirm,cancel; parent:Option" },
+		{ SurfaceId::GamepadBindingEditor, "option.gamepad-bindings",
+			SurfaceScope::Global, ModalKind::Modal,
+			WorldPointerPolicy::BlockAll, WorldSemanticPolicy::Block,
+			FocusPolicy::Scoped, DefaultFocusPolicy::MenuDefined,
+			FocusRestorePolicy::PreviousValidOrDefault,
+			ControllerInteractionKind::FocusGraph,
+			"cxx:GamepadBindingEditor; parent:Option" },
 		{ SurfaceId::SaveLoadTitle, "save-load.title",
 			SurfaceScope::Title, ModalKind::Modal,
 			WorldPointerPolicy::BlockAll, WorldSemanticPolicy::Block,
@@ -415,16 +423,17 @@ namespace MenuSurfaceCatalog
 		SurfaceId surfaceId;
 	};
 
-	inline constexpr std::array<TypeBinding, 41> kTypeBindings =
+	inline constexpr std::array<TypeBinding, 42> kTypeBindings =
 	{{
 		{ "ResourceSelectScene", SurfaceId::StartupResourceSelect },
 		{ "Title", SurfaceId::StartupTitle },
 		{ "TitleTeam", SurfaceId::TitleTeam },
 		{ "VideoPage", SurfaceId::VideoPlayback },
 		{ "VideoPlayer", SurfaceId::VideoPlayback },
-		{ "ControllerHelpOverlay", SurfaceId::ControllerHelp },
 		{ "System", SurfaceId::System },
 		{ "Option", SurfaceId::Option },
+		{ "TouchLayoutEditor", SurfaceId::TouchLayoutEditor },
+		{ "GamepadBindingEditor", SurfaceId::GamepadBindingEditor },
 		{ "SaveLoad", SurfaceId::SaveLoadTitle },
 		{ "SaveLoad", SurfaceId::SaveLoadSystem },
 		{ "YesNo", SurfaceId::GlobalYesNo },
@@ -466,12 +475,13 @@ namespace MenuSurfaceCatalog
 		SurfaceId surfaceId;
 	};
 
-	inline constexpr std::array<ResourceBinding, 33> kResourceBindings =
+	inline constexpr std::array<ResourceBinding, 34> kResourceBindings =
 	{{
 		{ "title", SurfaceId::StartupTitle },
 		{ "titleteam", SurfaceId::TitleTeam },
 		{ "system", SurfaceId::System },
 		{ "option", SurfaceId::Option },
+		{ "moresettings", SurfaceId::Option },
 		{ "saveload", SurfaceId::SaveLoadTitle },
 		{ "saveload", SurfaceId::SaveLoadSystem },
 		{ "yesno", SurfaceId::GlobalYesNo },
@@ -574,7 +584,7 @@ namespace MenuSurfaceCatalog
 		std::string_view reason;
 	};
 
-	inline constexpr std::array<Exemption, 52> kExemptions =
+	inline constexpr std::array<Exemption, 57> kExemptions =
 	{{
 		{ "type", "MenuController", "surface container and input dispatcher" },
 		{ "type", "Panel", "upMenu container, not an independently displayed surface" },
@@ -600,11 +610,16 @@ namespace MenuSurfaceCatalog
 		{ "type", "TextButton", "child control, not an independently displayed surface" },
 		{ "type", "TransImage", "display child, not an independently displayed surface" },
 		{ "type", "ControllerTransferParticipant", "input interface, not a surface" },
+		{ "type", "ControllerHelpOverlay", "retained for layout tests, no production entry" },
 		{ "type", "SlotGridController", "focus state helper, not a surface" },
 		{ "type", "ControllerPaneRouter", "focus routing helper, not a surface" },
 		{ "type", "SlotInteractionController", "focus state helper, not a surface" },
 		{ "type", "ResourcePackList", "child control of ResourceSelectScene" },
 		{ "type", "ResourcePackCard", "child control of ResourcePackList" },
+		{ "type", "DescriptionScrollbar", "description scroll control of ResourceSelectScene" },
+		{ "type", "Element", "non-interactive description focus area of ResourceSelectScene" },
+		{ "type", "TitleResourceListButton", "resource list button of Title" },
+		{ "type", "MedicineTouchButton", "medicine slot control of mobile.skills" },
 		{ "type", "FlatTextButton", "child control, not a surface" },
 		{ "type", "MinimapToggleButton", "child control of mobile.skills" },
 		{ "type", "ChooseMultipleSelection", "choice state, rendered by ChooseMenu" },

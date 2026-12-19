@@ -440,10 +440,6 @@ void Global::applyResourceManifestFeatures(const ResourceManifest& manifest)
 	feature.qingyuUi = Config::useQingyuUi
 		&& File::fileExist("ini\\ui\\qingyu\\theme.ini")
 		&& File::fileExist("asf\\ui\\qingyu\\panel.png");
-	INIReader saveList(feature.qingyuUi
-		? "ini\\ui\\qingyu\\saveload\\listBox.ini"
-		: "ini\\ui\\saveload\\listbox.ini");
-	feature.automaticSave = saveList.GetBoolean("Init", "AutomaticSave", false);
 	if (feature.qingyuUi)
 	{
 		feature.topButtonsLayout = true;

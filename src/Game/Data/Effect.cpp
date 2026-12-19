@@ -446,14 +446,7 @@ void Effect::eventRun()
 
 UTime Effect::getFlyingImageTime()
 {
-	if (getMoveKind() == mmkThrow)
-	{
-		return IMP::getIMPImageActionTime(magic.explodeImage);
-	}
-	else
-	{
-		return IMP::getIMPImageActionTime(magic.flyImage);
-	}
+	return IMP::getIMPImageActionTime(magic.flyImage);
 }
 
 UTime Effect::getExplodinUTime()
@@ -510,6 +503,8 @@ void Effect::beginExplode(
 	Point pos,
 	std::optional<PointEx> collisionOffset)
 {
+	const bool landingHit = getMoveKind() == mmkThrow && doing == ekFlying;
+	drawAfterRightWallTile = false;
 	doing = ekExploding;
 	if (magic.level[level].moveKind == mmkSummon)
 	{
@@ -557,11 +552,40 @@ void Effect::beginExplode(
 		position = pos;
 		updatePosition();
 	}
-	if (magic.level[level].moveKind != mmkPoint)
+	if (getMoveKind() != mmkPoint)
 	{
+		const UTime imageStart = beginTime;
 		beginTime = getTime();
 		lifeTime = getExplodinUTime();
-		playSound(doing);
+		if (landingHit)
+		{
+			// beginDrop already played the sound. Keep the original landing cycle
+			// when a collision retires this tile, even on the creation update.
+			const UTime duration = IMP::getIMPImageActionTime(magic.explodeImage);
+			if (getTime() - imageStart < duration)
+			{
+				finishingAnimation = FinishingAnimation{ imageStart, 0, duration };
+			}
+		}
+		else if (finishingAnimation && finishingAnimation->vanishDuration > 0)
+		{
+			finishingAnimation->vanishSoundPending = !magic.vanishSound.empty();
+		}
+		else
+		{
+			playSound(doing);
+		}
+		if (getMoveKind() == mmkFullScreen && magic.superModeImage.empty() && !magic.superImage
+			&& magic.vanishImage.empty() && !magic.explodeImage && magic.flyImage)
+		{
+			// A level can switch to full-screen with only the original projectile
+			// artwork. Display it on each hit without pausing the world again.
+			finishingAnimation = FinishingAnimation{ getTime(), getFlyingImageTime(), 0 };
+		}
+	}
+	else if (lifeTime == 0 && magic.level[level].lifeFrame == 0 && !magic.flyImage)
+	{
+		finishStationaryAnimation(shouldExplodeWhenLifeFrameEnds());
 	}
 	triggerExplodeMagic(position);
 	if (!vibrationTriggered && magic.vibratingScreen > 0 && gm != nullptr && gm->camera != nullptr)
@@ -578,6 +602,7 @@ void Effect::beginExplode(
 
 void Effect::beginFly()
 {
+	drawAfterRightWallTile = false;
 	resetFlightClock();
 	magicWhenNewPositionLastTile = position;
 	magicWhenNewPositionInitialized = true;
@@ -593,6 +618,34 @@ void Effect::beginFly()
 		beginTime = getTime();
 		lifeTime = getFlyinUTime();
 		beginMeteorMove();
+	}
+}
+
+void Effect::advanceThrow(double elapsedMilliseconds)
+{
+	const Point from = position;
+	const PointEx fromOffset = offset;
+	updateEffectPositionForFrames(getLegacyMovementFrameCount(static_cast<float>(elapsedMilliseconds),
+		Config::getGameSpeed()), static_cast<float>(speed));
+	const bool reached = position == dest || Map::getTileDistance(src, srcOffset, position, offset)
+		>= Map::getTileDistance(src, srcOffset, dest, destOffset);
+	if (reached)
+	{
+		position = dest;
+		offset = destOffset;
+	}
+	passPath = getPassPath(from, fromOffset, position, offset);
+	updateMagicWhenNewPosition();
+	if (reached)
+	{
+		beginDrop();
+	}
+	else if (speed <= 0 || flyingDirection.is_zero())
+	{
+		// Invalid trajectories must not leave a permanent active projectile.
+		logicRunning = false;
+		doing = ekHiding;
+		result = erLifeExhaust;
 	}
 }
 
@@ -623,9 +676,10 @@ UTime Effect::getFlyinUTime()
 {
 	if (getMoveKind() == mmkThrow)
 	{
+		// The arc itself ends at dest. Landing areas set their own lifetime.
 		return getFlyingImageTime();
 	}
-	else if (magic.level[level].lifeFrame <= 0)
+	if (magic.level[level].lifeFrame <= 0)
 	{
 		if (magic.flyImage == nullptr && getMoveKind() == mmkRegion)
 		{
@@ -635,21 +689,9 @@ UTime Effect::getFlyinUTime()
 	}
 	else
 	{
-		const int kind = getMoveKind();
-		const auto mode = gm != nullptr && !isSelfAnchoredMoveKind(kind)
-			&& kind != mmkFullScreen && kind != mmkSummon && kind != mmkTimeStop && magic.meteorMove <= 0
-			? gm->global.magicTimingMode : MagicTimingMode::FixedMilliseconds;
-		if (mode == MagicTimingMode::LogicFrames)
+		if (flightClock.mode != MagicTimingMode::FixedMilliseconds)
 		{
-			const double rate = getLegacyMovementFrameCount(1.0f, Config::getGameSpeed());
-			return rate > 0.0 ? static_cast<UTime>(std::ceil(magic.level[level].lifeFrame / rate)) : 0;
-		}
-		if (mode == MagicTimingMode::NativeAnimationFrames || mode == MagicTimingMode::CSharpAnimationFrames)
-		{
-			const int interval = magic.flyImage != nullptr
-				? ImageAnimationPlayback::effectiveFrameInterval(magic.flyImage->interval)
-				: ImageAnimationPlayback::LegacyZeroIntervalMilliseconds;
-			return static_cast<UTime>(magic.level[level].lifeFrame) * interval;
+			return static_cast<UTime>(std::ceil(flightClock.remainingMilliseconds));
 		}
 		return (unsigned int)((float)magic.level[level].lifeFrame * EFFECT_FRAME_TIME);
 	}
@@ -680,6 +722,8 @@ void Effect::updateSound()
 
 void Effect::initParam()
 {
+	drawAfterRightWallTile = false;
+	finishingAnimation.reset();
 	flightClock = {};
 	waitTimingMode = MagicTimingMode::FixedMilliseconds;
 	flightClockExpired = false;
@@ -1664,6 +1708,11 @@ void Effect::finishTransportEffect()
 			if (gm->player) gm->player->clearQueuedActionFor(*caster);
 			caster->setPosition(*destination, false);
 			caster->setOffset({ 0.0f, 0.0f });
+			if (finishingAnimation)
+			{
+				position = *destination;
+				offset = {};
+			}
 		}
 	}
 
@@ -2052,6 +2101,7 @@ bool Effect::handleLeapAfterHit(std::shared_ptr<NPC> hitTarget)
 	srcOffset = offset;
 	changeFollowTarget(nextTarget);
 	leapFlying = true;
+	flightExpirationPending = false;
 	flightClock = {};
 	flightClockExpired = false;
 	doing = ekFlying;
@@ -2059,6 +2109,7 @@ bool Effect::handleLeapAfterHit(std::shared_ptr<NPC> hitTarget)
 	lifeTime = (UTime)((float)magic.level[level].leapFrame * EFFECT_FRAME_TIME);
 	if (lifeTime == 0)
 	{
+		resetFlightClock();
 		lifeTime = getFlyinUTime();
 	}
 	passPath.clear();
@@ -2493,14 +2544,15 @@ void Effect::updateEffectPositionForFrames(double movementFrames, float flySpeed
 
 void Effect::calTime()
 {
-	lifeTime = getFlyinUTime();
 	waitTime = (unsigned int)(((float)magic.level[level].waitFrame) * EFFECT_FRAME_TIME);
 	waitTimingMode = gm != nullptr ? gm->global.magicTimingMode : MagicTimingMode::FixedMilliseconds;
 	resetFlightClock();
+	lifeTime = getFlyinUTime();
 }
 
 void Effect::resetFlightClock()
 {
+	finishingAnimation.reset();
 	flightClock = makeFlightClock(magic, level);
 	flightClockExpired = false;
 	flightExpirationPending = false;
@@ -2516,24 +2568,57 @@ MagicFlightClock Effect::makeFlightClock(const Magic& magic, int level)
 	{
 		return clock;
 	}
-	clock.mode = gm->global.magicTimingMode;
-	clock.framesRemaining = std::max(0, levelInfo.lifeFrame);
+	const auto mode = gm->global.magicTimingMode;
+	double count = std::max(0, levelInfo.lifeFrame);
 	if (levelInfo.lifeFrame <= 0 && magic.flyImage != nullptr)
 	{
-		clock.framesRemaining = static_cast<double>(ImageAnimationPlayback::calculateLayout(
-			magic.flyImage->frame.size(), magic.flyImage->directions).framesPerDirection);
-		// Sword2's zero-LifeFrame fallback remains one timed animation cycle.
-		if (clock.mode == MagicTimingMode::LogicFrames)
+		if (mode == MagicTimingMode::LogicFrames)
 		{
-			clock.mode = MagicTimingMode::FixedMilliseconds;
+			// Sword2 uses one timed cycle when there is no explicit lifetime.
+			count = IMP::getIMPImageActionTime(magic.flyImage) * MagicFlightClock::DefaultRate;
+		}
+		else
+		{
+			count = static_cast<double>(ImageAnimationPlayback::calculateLayout(
+				magic.flyImage->frame.size(), magic.flyImage->directions).framesPerDirection);
 		}
 	}
 	else if (levelInfo.lifeFrame <= 0 && kind == mmkRegion)
 	{
 		// The original empty-image frame count is one collision-bearing logic step.
-		clock.framesRemaining = 1.0;
+		count = 1.0;
 	}
-	return clock;
+	// Extra delays between shots shift their start, never their range.
+	return MagicFlightClock::fromFrames(mode, count, magic.flyImage ? magic.flyImage->interval : 0,
+		std::max(0, levelInfo.waitFrame) * EFFECT_FRAME_TIME);
+}
+
+MagicFlightStep Effect::advanceFlightClock(double elapsedMilliseconds)
+{
+	const double rate = getLegacyMovementFrameCount(1.0f, Config::getGameSpeed());
+	if (moveBackActive)
+	{
+		return { elapsedMilliseconds * rate, false };
+	}
+	// Speed settings apply to travel, not to stationary areas, control or trails.
+	const bool moving = speed > 0 && !flyingDirection.is_zero() && !roundMoveActive;
+	const auto step = flightClock.advance(elapsedMilliseconds, moving ? rate : MagicFlightClock::DefaultRate);
+	flightClockExpired = step.expired;
+	return step;
+}
+
+void Effect::finishTravel()
+{
+	const int kind = getMoveKind();
+	if (kind == mmkRegion || kind == mmkFly || kind == mmkFlyContinuous)
+	{
+		// Keep the final swept segment eligible until CollisionDetector has checked it.
+		flightExpirationPending = true;
+	}
+	else
+	{
+		expireFlight();
+	}
 }
 
 bool Effect::flightLifetimeExpired() const
@@ -2558,8 +2643,8 @@ double Effect::consumeWaitTime(UTime frameTime)
 	{
 		waitFramesRemaining = static_cast<double>(waitTime) / EFFECT_FRAME_TIME;
 	}
-	const double rate = getLegacyMovementFrameCount(1.0f, Config::getGameSpeed());
-	if (frameTime == 0 || rate <= 0.0)
+	constexpr double rate = MagicFlightClock::DefaultRate;
+	if (frameTime == 0)
 	{
 		return -1.0;
 	}
@@ -2796,6 +2881,7 @@ bool Effect::beginMoveBack()
 		return false;
 	}
 
+	flightExpirationPending = false;
 	moveBackActive = true;
 	return true;
 }
@@ -3017,7 +3103,14 @@ void Effect::finishFlightExpiration()
 	{
 		return;
 	}
-	if (shouldExplodeWhenLifeFrameEnds())
+	expireFlight();
+}
+
+void Effect::expireFlight()
+{
+	const bool explode = shouldExplodeWhenLifeFrameEnds();
+	finishStationaryAnimation(explode);
+	if (explode)
 	{
 		beginExplode(position);
 	}
@@ -3026,6 +3119,56 @@ void Effect::finishFlightExpiration()
 		doing = ekHiding;
 	}
 	result = doing == ekHiding ? erLifeExhaust : erExplode;
+}
+
+void Effect::finishStationaryAnimation(bool explode)
+{
+	const int kind = getMoveKind();
+	const bool stationary = flyingDirection.is_zero() && !leapFlying && !roundMoveActive
+		&& magic.meteorMove <= 0 && magic.moveImitateUser <= 0 && magic.traceEnemy <= 0
+		&& magic.followMouse <= 0 && !moveBackActive;
+	const bool completeFlight = stationary && (kind == mmkPoint || kind == mmkLine || kind == mmkRegion);
+	const bool vanishOnExpiry = kind == mmkLine || kind == mmkTrail || kind == mmkTransport || kind == mmkControl;
+	// A circling point can finish at a different tile. Show the end image
+	// there without freezing the moving sprite to complete its first cycle.
+	const bool visualOnly = kind == mmkPoint ? explode
+		: stationary && vanishOnExpiry && !explode && magic.noExplodeWhenLifeFrameEnd <= 0;
+	if (finishingAnimation || (!completeFlight && !visualOnly)
+		|| (!magic.flyImage && !magic.flyingImage.empty()))
+	{
+		return;
+	}
+
+	const UTime duration = completeFlight ? getFlyingImageTime() : 0;
+	const UTime elapsed = getTime() - beginTime;
+	const bool finishFlight = elapsed < duration;
+	// Combat explosions already own their image and sound unless the image
+	// must wait for an unfinished first cycle. Never dispatch extra magic here.
+	const UTime vanish = visualOnly || (finishFlight && explode)
+		? IMP::getIMPImageActionTime(magic.explodeImage) : 0;
+	if (!finishFlight && vanish == 0)
+	{
+		return;
+	}
+	finishingAnimation = FinishingAnimation{ finishFlight ? getTime() - elapsed : getTime(),
+		finishFlight ? duration : 0, vanish };
+	if (visualOnly && vanish > 0 && !magic.vanishSound.empty())
+	{
+		if (finishFlight)
+		{
+			finishingAnimation->vanishSoundPending = true;
+		}
+		else
+		{
+			playSound(ekExploding);
+		}
+	}
+}
+
+bool Effect::hasRemainingAnimation() const
+{
+	return finishingAnimation && getTime() - finishingAnimation->beginTime
+		< finishingAnimation->flightDuration + finishingAnimation->vanishDuration;
 }
 
 void Effect::initRoundMove(int index)
@@ -3160,6 +3303,12 @@ unsigned char Effect::getLum()
 	if (noLum)
 	{
 		return 0;
+	}
+	if (finishingAnimation)
+	{
+		if (!hasRemainingAnimation()) return 0;
+		return getTime() - finishingAnimation->beginTime < finishingAnimation->flightDuration
+			? magic.level[level].flyingLum : magic.level[level].vanishLum;
 	}
 	if (doing == ekFlying || doing == ekThrowing)
 	{
@@ -3333,8 +3482,8 @@ void Effect::initFromIni(
 			"MagicLevelSpeed",
 			magic.level[clampMagicLevel(level)].speed));
 	}
-	// Old saves retain their stored millisecond lifetime. Only new records
-	// carry a frame budget, so a resource update cannot restart an in-flight spell.
+	// Records without a timing mode keep their saved LifeTime and BeginTime.
+	// Never recalculate a full flight from the active resource on load.
 	MagicTimingMode savedTimingMode;
 	if (tryParseMagicTimingMode(ini->Get(section, "MagicTimingMode", ""), savedTimingMode))
 	{
@@ -3347,14 +3496,30 @@ void Effect::initFromIni(
 			&& std::isfinite(logicalRemainder) && logicalRemainder >= 0.0 && logicalRemainder < 1.0
 			&& std::isfinite(waitFrames) && waitFrames >= -1.0)
 		{
-			flightClock.mode = savedTimingMode;
-			flightClock.framesRemaining = frames;
-			flightClock.animationElapsedMilliseconds = animationElapsed;
-			flightClock.logicalFrameRemainder = logicalRemainder;
-			flightClock.animationFrame = ini->GetTime(section, "MagicAnimationFrame", 0);
 			waitFramesRemaining = waitFrames;
 			waitTimingMode = savedTimingMode;
 			tryParseMagicTimingMode(ini->Get(section, "MagicWaitTimingMode", ""), waitTimingMode);
+			const int interval = magic.flyImage ? magic.flyImage->interval : 0;
+			if (savedTimingMode == MagicTimingMode::LogicFrames)
+			{
+				// Converted clocks store travel in logic steps. Native flights also
+				// have a final step that consumes time without moving.
+				const double tail = waitTimingMode == MagicTimingMode::NativeAnimationFrames
+					? 1.0 - logicalRemainder : 0.0;
+				flightClock = { waitTimingMode, (frames + tail) / MagicFlightClock::DefaultRate, frames };
+			}
+			else if (savedTimingMode == MagicTimingMode::CSharpAnimationFrames && doing == ekFlying
+				&& (frames > 0.0 || ini->GetTime(section, "MagicAnimationFrame", 0) > 0))
+			{
+				const double wait = std::max(0, magic.level[level].waitFrame) * EFFECT_FRAME_TIME;
+				flightClock = MagicFlightClock::resumeCSharp(frames, interval, animationElapsed,
+					wait + static_cast<double>(getTime() - beginTime));
+			}
+			else
+			{
+				flightClock = MagicFlightClock::fromFrames(savedTimingMode, frames, interval,
+					doing == ekHiding ? waitTime : 0, animationElapsed, logicalRemainder);
+			}
 		}
 	}
 	additionalEffect = savedAdditionalEffectText.empty()
@@ -3561,12 +3726,25 @@ void Effect::saveToIni(
 	ini->SetTime(section, "BeginTime", tempBeginTime);
 	ini->SetTime(section, "LifeTime", lifeTime);
 	ini->SetTime(section, "WaitTime", waitTime);
-	ini->Set(section, "MagicTimingMode", magicTimingModeToString(flightClock.mode));
+	// LogicFrames already supports fractional travel, including on older
+	// readers. Keep the source wait rule, and save the native terminal step's
+	// progress separately so a reload never gives the projectile extra range.
+	const bool nativeFlight = flightClock.mode == MagicTimingMode::NativeAnimationFrames
+		&& flightClock.remainingMilliseconds > 0.0;
+	const auto savedMode = nativeFlight || flightClock.mode == MagicTimingMode::CSharpAnimationFrames
+		? MagicTimingMode::LogicFrames : flightClock.mode;
+	const double tail = flightClock.remainingMilliseconds * MagicFlightClock::DefaultRate
+		- flightClock.remainingMovementFrames;
+	const double remainder = nativeFlight ? std::clamp(1.0 - tail, 0.0, 0.999999) : 0.0;
+	const UTime interval = magic.flyImage ? ImageAnimationPlayback::effectiveFrameInterval(magic.flyImage->interval)
+		: ImageAnimationPlayback::LegacyZeroIntervalMilliseconds;
+	const UTime animationTime = doing == ekFlying ? tempBeginTime : 0;
+	ini->Set(section, "MagicTimingMode", magicTimingModeToString(savedMode));
 	ini->Set(section, "MagicWaitTimingMode", magicTimingModeToString(waitTimingMode));
-	ini->SetReal(section, "MagicLifeFramesRemaining", flightClock.framesRemaining);
-	ini->SetReal(section, "MagicAnimationElapsedMilliseconds", flightClock.animationElapsedMilliseconds);
-	ini->SetReal(section, "MagicLogicalFrameRemainder", flightClock.logicalFrameRemainder);
-	ini->SetTime(section, "MagicAnimationFrame", flightClock.animationFrame);
+	ini->SetReal(section, "MagicLifeFramesRemaining", static_cast<float>(flightClock.remainingMovementFrames));
+	ini->SetReal(section, "MagicAnimationElapsedMilliseconds", static_cast<float>(animationTime % interval));
+	ini->SetReal(section, "MagicLogicalFrameRemainder", static_cast<float>(remainder));
+	ini->SetTime(section, "MagicAnimationFrame", animationTime / interval);
 	ini->SetReal(section, "MagicWaitFramesRemaining", waitFramesRemaining);
 	ini->SetInteger(section, "Damage", damage);
 	ini->SetInteger(section, "Damage2", damage2);
@@ -3896,7 +4074,7 @@ int Effect::calculateThrowHeightOffset(
 	return static_cast<int>(height);
 }
 
-void Effect::draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colorStyle)
+void Effect::draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colorStyle, std::uint8_t opacity)
 {
 	Point tile = position;
 	Point pos = Map::getTilePosition(tile, cenTile, cenScreen, coffset);
@@ -3919,10 +4097,10 @@ void Effect::draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colo
 	const int drawY = clampDrawCoordinate(pos.y, offset.y, offsetY, offsetH);
 	if (ColorStyle::isNormal(colorStyle))
 	{
-		if (magic.level[level].alphaBlend > 0)
+		if (magic.level[level].alphaBlend > 0 || opacity != 255)
 		{
 			engine->drawImageWithBlendAlpha(image, drawX,
-				drawY, 255, SDL_BLENDMODE_BLEND, rotation.angle, &rotation.center);
+				drawY, opacity, SDL_BLENDMODE_BLEND, rotation.angle, &rotation.center);
 		}
 		else
 		{
@@ -3935,7 +4113,7 @@ void Effect::draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colo
 		{
 			engine->setImageAlpha(image, 255);
 		}
-		ColorStyle::drawImage(engine, image, drawX, drawY, colorStyle, 255, rotation.angle, &rotation.center);
+		ColorStyle::drawImage(engine, image, drawX, drawY, colorStyle, opacity, rotation.angle, &rotation.center);
 	}
 }
 
@@ -3944,6 +4122,17 @@ _shared_image Effect::loadImage(int * x, int * y, EffectImageRotation* rotation)
 	if (rotation != nullptr)
 	{
 		*rotation = {};
+	}
+	if (finishingAnimation)
+	{
+		const UTime elapsed = getTime() - finishingAnimation->beginTime;
+		if (elapsed < finishingAnimation->flightDuration)
+		{
+			return IMP::loadImageForDirection(magic.flyImage, direction, elapsed, x, y);
+		}
+		const UTime vanishElapsed = elapsed - finishingAnimation->flightDuration;
+		return vanishElapsed < finishingAnimation->vanishDuration
+			? IMP::loadImageForDirection(magic.explodeImage, direction, vanishElapsed, x, y) : nullptr;
 	}
 	auto loadFlightImage = [&](const _shared_imp& image, UTime time)
 	{
@@ -4035,12 +4224,7 @@ _shared_image Effect::loadImage(int * x, int * y, EffectImageRotation* rotation)
 		}
 		else
 		{
-			const bool frameTimed = flightClock.mode == MagicTimingMode::NativeAnimationFrames
-				|| flightClock.mode == MagicTimingMode::CSharpAnimationFrames;
-			const UTime imageTime = frameTimed && magic.flyImage != nullptr
-				? flightClock.animationFrame * ImageAnimationPlayback::effectiveFrameInterval(magic.flyImage->interval)
-				: getTime() - beginTime;
-			return loadFlightImage(magic.flyImage, imageTime);
+			return loadFlightImage(magic.flyImage, getTime() - beginTime);
 		}		
 	}
 	else if (doing == ekSuperMode)
@@ -4065,6 +4249,21 @@ void Effect::freeResource()
 
 void Effect::onUpdate()
 {
+	if (finishingAnimation)
+	{
+		// The combat effect may already have retired while its first image cycle finishes.
+		if (finishingAnimation->vanishSoundPending
+			&& getTime() - finishingAnimation->beginTime >= finishingAnimation->flightDuration)
+		{
+			finishingAnimation->vanishSoundPending = false;
+			playSound(ekExploding);
+		}
+		if (doing == ekHiding)
+		{
+			updateSound();
+			return;
+		}
+	}
 	collisionSweepStartPosition = position;
 	collisionSweepStartOffset = offset;
 	collisionSweepInitialized = true;
@@ -4094,27 +4293,7 @@ void Effect::onUpdate()
 	}
 	else if (doing == ekThrowing)
 	{
-		Point from = position;
-		PointEx fromOffset = offset;
-		updateEffectPosition(ft, (float)speed);
-		Point to = position;
-		PointEx toOffset = offset;
-		//passPath = gm->map->getPassPath(from, to, flyingDirection, dest);
-		passPath = getPassPath(from, fromOffset, to, toOffset);
-		updateMagicWhenNewPosition();
-		if ((position == dest) || Map::getTileDistance(src, srcOffset, position, offset) >= Map::getTileDistance(src, srcOffset, dest, destOffset))
-		{
-			beginDrop();
-		}
-		else if (getTime() - beginTime > lifeTime)
-		{
-			if (logicRunning)
-			{
-				logicRunning = false;
-			}
-			doing = ekHiding;
-			result = erLifeExhaust;
-		}
+		advanceThrow(ft);
 	}
 	else if (doing == ekFlying)
 	{		
@@ -4128,12 +4307,7 @@ void Effect::onUpdate()
 			MagicFlightStep flightStep;
 			if (!meteorMoveHandled)
 			{
-				flightStep = moveBackActive ? MagicFlightStep{
-					getLegacyMovementFrameCount(static_cast<float>(ft), Config::getGameSpeed()), false }
-					: flightClock.advance(ft,
-					getLegacyMovementFrameCount(1.0f, Config::getGameSpeed()),
-					magic.flyImage != nullptr ? magic.flyImage->interval : 0);
-				flightClockExpired = flightStep.expired;
+				flightStep = advanceFlightClock(ft);
 			}
 			bool roundMoveHandled = false;
 			if (!meteorMoveHandled)
@@ -4238,9 +4412,7 @@ void Effect::onUpdate()
 				}
 
 				roundMoveHandled = roundMoveActive;
-				const double rate = getLegacyMovementFrameCount(1.0f, Config::getGameSpeed());
-				updateRoundMovePosition(rate > 0.0
-					? static_cast<UTime>(std::lround(flightStep.movementFrames / rate)) : 0);
+				updateRoundMovePosition(ft);
 			}
 			float flySpeed = (followByTraceEnemy && useTraceSpeed && magic.traceSpeed > 0)
 				? (float)magic.traceSpeed
@@ -4265,25 +4437,10 @@ void Effect::onUpdate()
 				{
 					result = erNone;
 				}
-				else if (getMoveKind() == mmkRegion)
-				{
-					flightExpirationPending = true;
-				}
-				else if (shouldExplodeWhenLifeFrameEnds())
-				{
-					beginExplode(position);
-					result = erExplode;
-					if (lifeTime == 0)
-					{
-						doing = ekHiding;
-						result = erLifeExhaust;
-					}
-				}
 				else
 				{
-					doing = ekHiding;
-					result = erLifeExhaust;
-				}			
+					finishTravel();
+				}
 			}
 		}
 		else
@@ -4330,6 +4487,10 @@ void Effect::onUpdate()
 			}
 			else
 			{
+				if (getMoveKind() == mmkPoint)
+				{
+					finishStationaryAnimation(shouldExplodeWhenLifeFrameEnds());
+				}
 				doing = ekHiding;
 				result = erLifeExhaust;
 			}
@@ -4352,31 +4513,24 @@ void Effect::onUpdate()
 			// Earlier character movement happened before this delayed effect existed
 			// for collisions. Keep its creation frame for projectile interactions.
 			characterCollisionActivationFrame = gm->effectManager->getProjectileCollisionFrame();
-			if (getMoveKind() == mmkThrow)
+			doing = getMoveKind() == mmkThrow ? ekThrowing : ekFlying;
+			beginTime = getTime() - static_cast<UTime>(flightElapsedMilliseconds);
+			waitTime = 0;
+			magicWhenNewPositionLastTile = position;
+			magicWhenNewPositionInitialized = true;
+			if (doing == ekFlying)
 			{
-				doing = ekThrowing;
-				beginTime = getTime() - static_cast<UTime>(flightElapsedMilliseconds);
-				waitTime = 0;
-				magicWhenNewPositionLastTile = position;
-				magicWhenNewPositionInitialized = true;
-			}
-			else
-			{
-				doing = ekFlying;
-				beginTime = getTime() - static_cast<UTime>(flightElapsedMilliseconds);
-				waitTime = 0;
-				magicWhenNewPositionLastTile = position;
-				magicWhenNewPositionInitialized = true;
 				beginMeteorMove();
 			}
-			if (lifeTime > 0)
+			if (doing == ekThrowing)
+			{
+				advanceThrow(flightElapsedMilliseconds);
+			}
+			else if (lifeTime > 0)
 			{
 				Point from = position;
 				PointEx fromOffset = offset;
-				const auto flightStep = flightClock.advance(flightElapsedMilliseconds,
-					getLegacyMovementFrameCount(1.0f, Config::getGameSpeed()),
-					magic.flyImage != nullptr ? magic.flyImage->interval : 0);
-				flightClockExpired = flightStep.expired;
+				const auto flightStep = advanceFlightClock(flightElapsedMilliseconds);
 				updateEffectPositionForFrames(flightStep.movementFrames, static_cast<float>(speed));
 				Point to = position;
 				PointEx toOffset = offset;
@@ -4385,25 +4539,7 @@ void Effect::onUpdate()
 				updateMagicWhenNewPosition();
 				if (!meteorMoveActive && flightLifetimeExpired())
 				{
-					if (getMoveKind() == mmkRegion)
-					{
-						flightExpirationPending = true;
-					}
-					else if (shouldExplodeWhenLifeFrameEnds())
-					{
-						beginExplode(position);
-						result = erExplode;
-						if (lifeTime == 0)
-						{
-							doing = ekHiding;
-							result = erLifeExhaust;
-						}
-					}
-					else
-					{
-						doing = ekHiding;
-						result = erLifeExhaust;
-					}
+					finishTravel();
 				}
 			}
 			else if (getMoveKind() == mmkRegion)
@@ -4430,17 +4566,20 @@ void Effect::onUpdate()
 			}
 		}
 	}
-	if ((doing == ekFlying || doing == ekThrowing) && !vanishing)
+	// Deferring expiration for the last sweep must not dispatch another
+	// periodic spell or apply a second area hit after travel has ended.
+	const bool finalSweep = flightExpirationPending && (getMoveKind() == mmkFly || getMoveKind() == mmkFlyContinuous);
+	if (!finalSweep && (doing == ekFlying || doing == ekThrowing) && !vanishing)
 	{
 		updateFlyMagic(ft);
 	}
 	updateCarryUserPosition();
-	if ((doing == ekFlying || doing == ekThrowing) && !vanishing)
+	if (!finalSweep && (doing == ekFlying || doing == ekThrowing) && !vanishing)
 	{
 		handleCarryUser4NeighborCollisions();
 	}
 	updateAttachedNPCs();
-	if (doing != ekHiding && !vanishing)
+	if (!finalSweep && doing != ekHiding && !vanishing)
 	{
 		updateRangeEffect(ft);
 	}

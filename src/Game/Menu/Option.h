@@ -66,12 +66,14 @@ private:
 	void activateMoreSetting(const std::string& name);
 	void openMoreSettings();
 	void openTouchLayout();
+	void openGamepadBindings();
 	void syncConfigControls();
 	bool usesManagedSettings() const
 	{
 		return moreSettingsMode || moreSettingsButton != nullptr;
 	}
 	bool moreSettingsMode = false;
+	bool automaticSaveSettingFailed = false;
 	int settingsPage = 0;
 	std::array<int, 3> settingsOffsets{};
 	std::array<std::shared_ptr<FlatTextButton>, 3> settingsTabs;
@@ -86,8 +88,8 @@ private:
 	void applyMusicPosition();
 	void applySoundPosition();
 	void applySpeedPosition();
-	void applyMusicCheckBox();
-	void applySoundCheckBox();
+	void applyMusicMute(bool muted);
+	void applySoundMute(bool muted);
 	void toggleMusicMute();
 	void toggleSoundMute();
 	void resetSpeedToDefault();
@@ -131,6 +133,7 @@ private:
 	std::vector<ElementPresentationState> mainOptionPresentation;
 	std::string mainOptionsFocusId;
 	bool cheatPanelVisible = false;
+	Rect resourceWindowRect = {};
 	Rect resourceCheatSettingsButtonRect = {};
 	std::shared_ptr<ImageContainer> cheatPanelBackground;
 	std::map<std::string, OptionLayout::Geometry> configuredOptionGeometry;

@@ -72,18 +72,14 @@ bool shouldUseFastInteractionRightScript(const NPC& npc)
 	return npc.scriptFile.empty() && !npc.scriptFileRight.empty();
 }
 
-NextDest resolveFastInteractionNPCDestinationKind(const NPC& npc, const NPC& actionActor)
+NextDest resolveFastInteractionNPCDestinationKind(const NPC& npc)
 {
-	if (!Config::showEnemyButtonsInCombat && actionActor.fightState.get() && npc.isEnemy()
-		&& npc.scriptFile.empty() && npc.scriptFileRight.empty())
+	if (shouldUseFastInteractionRightScript(npc) || (!npc.isEnemy() && !npc.isNoneFighter()))
 	{
-		return ndNone;
+		return ndTalk;
 	}
-	const bool rightOnlyScript =
-		shouldUseFastInteractionRightScript(npc);
-	return (npc.isEnemy() || npc.isNoneFighter()) && !rightOnlyScript
-		? ndAttack
-		: ndTalk;
+	// The existing preference now applies to attack shortcuts in every combat state.
+	return Config::showEnemyButtonsInCombat ? ndAttack : ndNone;
 }
 
 std::shared_ptr<NPC> getClickedNPC(GameManager* gameManager)
@@ -1794,9 +1790,7 @@ void GameController::onChildCallBack(PElement child)
 								if (valid)
 								{
 									valid =
-										resolveFastInteractionNPCDestinationKind(
-											*destNPC, actor)
-											== act.destKind
+										resolveFastInteractionNPCDestinationKind(*destNPC) == act.destKind
 										&& shouldUseFastInteractionRightScript(
 											*destNPC)
 											== binding.useRightScript;
@@ -1980,7 +1974,7 @@ void GameController::onEvent()
 		for (const auto& npc : gm->npcManager->findRadiusFastSelectionNPC(playerPos, radius))
 		{
 			NextAction action;
-			action.destKind = resolveFastInteractionNPCDestinationKind(*npc, actor);
+			action.destKind = resolveFastInteractionNPCDestinationKind(*npc);
 			if (action.destKind == ndNone)
 			{
 				continue;

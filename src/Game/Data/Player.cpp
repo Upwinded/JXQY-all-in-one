@@ -2352,8 +2352,12 @@ bool Player::startMoveInternal(Point dest, bool running, bool isRetarget, bool s
 			interactionRadius = 1;
 		}
 	}
-	auto findMovementPath = [this, dest, interactionRadius](Point from)
+	auto findMovementPath = [this, dest, interactionRadius, running](Point from)
 	{
+		if (!running && interactionRadius == 0 && isScriptMoveTo(dest))
+		{
+			return findScriptMovePath(from, dest);
+		}
 		return interactionRadius > 0
 			? gm->map->getRadiusPath(
 				from, dest, interactionRadius, getMoveDirectionCount())
@@ -3084,7 +3088,8 @@ void Player::drawAlpha(
 	Point cenTile,
 	Point cenScreen,
 	PointEx coffset,
-	uint32_t colorStyle)
+	uint32_t colorStyle,
+	std::uint8_t opacity)
 {
 	if (scriptHidden)
 	{
@@ -3102,10 +3107,10 @@ void Player::drawAlpha(
 		pos.x + (int)round(drawOffset.x) - offsetX,
 		pos.y + (int)round(drawOffset.y) - offsetY,
 		colorStyle,
-		128);
+		opacity);
 }
 
-void Player::draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colorStyle)
+void Player::draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colorStyle, std::uint8_t opacity)
 {
 	if (scriptHidden)
 	{
@@ -3115,11 +3120,20 @@ void Player::draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colo
 	Point tile = position;
 	Point pos = Map::getTilePosition(tile, cenTile, cenScreen, coffset);
 	PointEx drawOffset = getDrawOffset();
+	const int anchorX = pos.x + (int)round(drawOffset.x);
+	const int anchorY = pos.y + (int)round(drawOffset.y);
 	int offsetX, offsetY;
-	_shared_image image = getActionShadow(&offsetX, &offsetY);
-	engine->drawImage(image, pos.x + (int)round(drawOffset.x) - offsetX, pos.y + (int)round(drawOffset.y) - offsetY);
-	image = getActionImage(&offsetX, &offsetY);
-	ColorStyle::drawImage(engine, image, pos.x + (int)round(drawOffset.x) - offsetX, pos.y + (int)round(drawOffset.y) - offsetY, colorStyle);
+	const auto shadow = getActionShadow(&offsetX, &offsetY);
+	if (opacity == 255)
+	{
+		engine->drawImage(shadow, anchorX - offsetX, anchorY - offsetY);
+	}
+	else
+	{
+		engine->drawImageWithBlendAlpha(shadow, anchorX - offsetX, anchorY - offsetY, opacity, SDL_BLENDMODE_BLEND);
+	}
+	const auto image = getActionImage(&offsetX, &offsetY);
+	ColorStyle::drawImage(engine, image, anchorX - offsetX, anchorY - offsetY, colorStyle, opacity);
 	drawChangeMagicHitVisuals(pos, drawOffset);
 	
 }

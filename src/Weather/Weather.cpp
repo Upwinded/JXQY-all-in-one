@@ -181,7 +181,7 @@ void Weather::collectLightSources(std::vector<LightSource>& lights, Point cenTil
 			auto& effectTileIndices = emap.tile[emapRow][emapCol].index;
 			for (size_t k = 0; k < effectTileIndices.size(); k++)
 			{
-				auto effect = gm->effectManager->effectList[effectTileIndices[k]];
+				const auto& effect = gm->effectManager->getDrawableEffect(effectTileIndices[k]);
 				if (effect != nullptr)
 				{
 					int effectLum = (int)effect->getLum();

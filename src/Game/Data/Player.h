@@ -250,8 +250,8 @@ public:
 		Point cenTile,
 		Point cenScreen,
 		PointEx coffset,
-		uint32_t colorStyle);
-	virtual void draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colorStyle);
+		uint32_t colorStyle, std::uint8_t opacity = 128);
+	void draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colorStyle, std::uint8_t opacity = 255) override;
 
 	// ---- 存档 ----
 	virtual bool load(

@@ -365,6 +365,7 @@ int Game::run()
 		return -1;
 	}
 
+	Engine::getInstance()->setControllerBindings(Config::gamepadBindings);
 	Config::getWindowSize(w, h);
 
 	if (Engine::getInstance()->init(gameTitle, w, h, Config::fullScreenMode, Config::fullScreenSolutionMode, Config::display) != initOK)

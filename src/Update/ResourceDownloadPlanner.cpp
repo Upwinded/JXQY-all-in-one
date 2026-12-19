@@ -360,7 +360,11 @@ InstalledResourceUpdatePlan planInstalledResourceUpdates(
 		if (!profile.gameId.empty())
 		{
 			auto entry = installed.emplace(foldGameId(profile.gameId), &profile);
-			if (!entry.second) entry.first->second = nullptr;
+			if (!entry.second && entry.first->second)
+			{
+				result.duplicateGameIds.push_back(entry.first->second->gameId);
+				entry.first->second = nullptr;
+			}
 		}
 	}
 	const auto receipts = normalizeInstalledArtifacts(installedArtifacts);

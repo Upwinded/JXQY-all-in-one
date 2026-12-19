@@ -62,6 +62,8 @@ public:
 	bool isApplicationActive() const;
 	bool isMainThread() const;
 	const GameInput::PhysicalInputManager& inputActions() const;
+	using EngineBase::setControllerBindings;
+	using EngineBase::setBindingCapture;
 	bool consumeInputAction(GameInput::InputAction inputAction);
 	void releasePhysicalInputsForContextTransition();
 	bool isFrameReady() const
@@ -239,7 +241,8 @@ public:
 	void drawImageWithMask(_shared_image image, Rect *src, Rect * dst, unsigned char r, unsigned char g, unsigned char b, unsigned char a);
 	void drawImageWithMask(_shared_image image, Rect *src, Rect * dst, _shared_image mask);
 	
-	void drawImageWithMaskEx(_shared_image image, int x, int y, unsigned char r, unsigned char g, unsigned char b, unsigned char a);
+	void drawImageWithMaskEx(_shared_image image, int x, int y, unsigned char r, unsigned char g, unsigned char b,
+		unsigned char a, unsigned char opacity = 255);
 	void drawImageWithMaskEx(_shared_image image, int x, int y, _shared_image mask);
 	void drawImageWithMaskEx(_shared_image image, Rect *src, Rect * dst, unsigned char r, unsigned char g, unsigned char b, unsigned char a);
 	void drawImageWithMaskEx(_shared_image image, Rect *src, Rect * dst, _shared_image mask);

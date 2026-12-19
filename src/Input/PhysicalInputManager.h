@@ -1,6 +1,6 @@
 #pragma once
 
-#include "InputAction.h"
+#include "InputBindingResolver.h"
 
 #include <SDL3/SDL.h>
 
@@ -50,6 +50,11 @@ public:
 	void setWindowFocused(bool focused);
 	void releaseAllInputs();
 	void releaseForContextTransition();
+	void setControllerBindings(const InputBindingResolver& value);
+	const InputBindingResolver& controllerBindings() const { return controllerMapping; }
+	void setBindingCapture(bool enabled);
+	bool capturingBinding() const { return captureActive; }
+	InputAction capturedSlot() const;
 
 	const InputActionState& action(InputAction inputAction) const;
 	bool isActionDown(InputAction inputAction) const;
@@ -144,6 +149,8 @@ private:
 	// All gamepads stay open so a neutral device can claim the single-player input
 	// channel with a fresh button press or axis threshold crossing.
 	bool initialized = false;
+	InputBindingResolver controllerMapping;
+	bool captureActive = false;
 	std::vector<RegisteredGamepad> registeredGamepads;
 	SDL_Gamepad* activeGamepad = nullptr;
 	SDL_JoystickID activeInstanceID = 0;

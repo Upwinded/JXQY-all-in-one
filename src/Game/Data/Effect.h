@@ -168,6 +168,8 @@ public:
 	Point collisionSweepStartPosition = { 0, 0 };
 	PointEx collisionSweepStartOffset = { 0, 0 };
 	bool collisionSweepInitialized = false;
+	// Draw order only. Keep the impact position for combat and lighting.
+	bool drawAfterRightWallTile = false;
 	std::uint64_t projectileCollisionCreationFrame =
 		std::numeric_limits<std::uint64_t>::max();
 	std::uint64_t characterCollisionActivationFrame =
@@ -214,7 +216,7 @@ public:
 	int getDirection(Point fDir);
 	int getDirection();
 
-	void draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colorStyle);
+	void draw(Point cenTile, Point cenScreen, PointEx coffset, uint32_t colorStyle, std::uint8_t opacity = 255);
 	_shared_image loadImage(int * x, int * y, EffectImageRotation* rotation = nullptr);
 	UTime getFlyinUTime();
 	UTime getFlyingImageTime();
@@ -237,6 +239,7 @@ public:
 	bool consumeMeteorArrivalPending();
 	void finishMeteorArrivalWithoutCollision();
 	void finishFlightExpiration();
+	bool hasRemainingAnimation() const;
 	void initRoundMove(int index);
 	bool skipsCharacterCollision() const;
 	bool hasAttachedNPC(std::shared_ptr<NPC> npc) const;
@@ -281,10 +284,24 @@ public:
 	bool hasAnyAttachedNPC() const;
 	bool hasMovedAttachedNPC() const;
 private:
+	// Presentation only. Combat and saved effects keep their original lifetime.
+	struct FinishingAnimation
+	{
+		UTime beginTime;
+		UTime flightDuration;
+		UTime vanishDuration;
+		bool vanishSoundPending = false;
+	};
+	std::optional<FinishingAnimation> finishingAnimation;
+	void expireFlight();
+	void finishStationaryAnimation(bool explode);
+	void advanceThrow(double elapsedMilliseconds);
 	MagicFlightClock flightClock;
 	MagicTimingMode waitTimingMode = MagicTimingMode::FixedMilliseconds;
 	double waitFramesRemaining = -1.0;
 	void resetFlightClock();
+	MagicFlightStep advanceFlightClock(double elapsedMilliseconds);
+	void finishTravel();
 	void updateEffectPositionForFrames(double movementFrames, float flySpeed);
 	bool flightLifetimeExpired() const;
 	bool flightClockExpired = false;

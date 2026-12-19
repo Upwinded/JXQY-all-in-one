@@ -1367,7 +1367,7 @@ bool NPCManager::scheduleBattleAction(std::shared_ptr<NPC> npc)
 	int bestPriority = INT_MAX;
 	std::shared_ptr<NPC> bestTarget = nullptr;
 
-	auto checkCandidate = [&](std::shared_ptr<NPC> candidate)
+	auto checkCandidate = [&](const std::shared_ptr<NPC>& candidate)
 	{
 		if (candidate == nullptr || !candidate->isVisibleForRuntime() || candidate->nowAction == acDeath || candidate->nowAction == acHide)
 		{
@@ -1377,24 +1377,23 @@ bool NPCManager::scheduleBattleAction(std::shared_ptr<NPC> npc)
 		{
 			return;
 		}
-		if (!canNpcAutoTarget(gm, npc, candidate))
+		const int priority = getNpcAutoTargetPriority(gm, npc, candidate);
+		if (priority == INT_MAX || priority > bestPriority)
 		{
 			return;
 		}
 		int tempDist = gm->map->calDistance(npc->getPosition(), candidate->getPosition());
-		if (tempDist > npc->visionRadius)
+		// Only trace visibility for candidates that could beat a visible
+		// target. Equal distance keeps the first NPC in the original order.
+		if (tempDist > npc->visionRadius || (priority == bestPriority && tempDist >= bestDist))
 		{
 			return;
 		}
 		if (npc->canSee(candidate->getPosition()))
 		{
-			int priority = getNpcAutoTargetPriority(gm, npc, candidate);
-			if (bestDist == -1 || priority < bestPriority || (priority == bestPriority && tempDist < bestDist))
-			{
-				bestDist = tempDist;
-				bestPriority = priority;
-				bestTarget = candidate;
-			}
+			bestDist = tempDist;
+			bestPriority = priority;
+			bestTarget = candidate;
 		}
 	};
 
@@ -1554,11 +1553,11 @@ bool NPCManager::drawNPCSelectedAlpha(Point cenTile, Point cenScreen, PointEx of
 	return false;
 }
 
-void NPCManager::drawNPC(std::shared_ptr<NPC> npc, Point cenTile, Point cenScreen, PointEx offset, uint32_t colorStyle)
+void NPCManager::drawNPC(std::shared_ptr<NPC> npc, Point cenTile, Point cenScreen, PointEx offset, uint32_t colorStyle, std::uint8_t opacity)
 {	
 	if (npc != nullptr && npc->isVisibleByVariable)
 	{
-		npc->draw(cenTile, cenScreen, offset, colorStyle);
+		npc->draw(cenTile, cenScreen, offset, colorStyle, opacity);
 	}
 }
 

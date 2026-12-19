@@ -6,6 +6,7 @@
 #include "../../Engine/LogicalResolutionPolicy.h"
 
 #include <cmath>
+#include <algorithm>
 #include <sstream>
 
 namespace
@@ -13,6 +14,34 @@ namespace
 constexpr int TouchLayoutVersion = static_cast<int>(TouchLayout::PlacementFormat::Pixels);
 constexpr long MaximumTouchLayoutUnits = 100000;
 constexpr const char* TouchLayoutSection = "TouchLayout";
+constexpr const char* GamepadSection = "GamepadBindings";
+
+GameInput::InputBindingResolver loadGamepadBindings(const INIReader& ini)
+{
+	using Resolver = GameInput::InputBindingResolver;
+	Resolver result;
+	if (ini.GetInteger(GamepadSection, "Version", 0) != 1) return result;
+	// A partial file is usable only if the missing defaults still form a
+	// complete permutation. Never let a duplicate key orphan an action.
+	std::array<bool, GameInput::InputActionCount> assigned{};
+	for (const auto& entry : Resolver::editable)
+	{
+		const auto key = ini.Get(GamepadSection, entry.name, entry.defaultKey);
+		const auto slot = std::find_if(Resolver::editable.begin(), Resolver::editable.end(),
+			[&](const auto& candidate) { return key == candidate.defaultKey; });
+		if (slot == Resolver::editable.end() || assigned[static_cast<std::size_t>(slot->action)])
+		{
+			GameLog::write("Invalid gamepad mapping for %s, using defaults\n", entry.name);
+			return {};
+		}
+		assigned[static_cast<std::size_t>(slot->action)] = true;
+		result.exchange(entry.action, result.ownerOf(slot->action));
+	}
+	if (ini.GetBoolean(GamepadSection, "SwapConfirmCancel", false)) result.swapConfirm();
+	return result;
+}
+float unmutedMusicVolume = 1.0f;
+float unmutedSoundVolume = 1.0f;
 #if defined(__MOBILE__)
 constexpr bool DefaultShowVirtualButtons = true;
 #else
@@ -195,8 +224,10 @@ bool Config::useQingyuUi = false;
 bool Config::automaticSaveEnabled = false;
 Config::TouchMoveMode Config::touchMoveMode = Config::TouchMoveMode::Automatic;
 TouchLayout::Settings Config::touchLayout;
+GameInput::InputBindingResolver Config::gamepadBindings;
 bool Config::showVirtualButtons = DefaultShowVirtualButtons;
 int Config::worldZoomPercent = 100;
+bool Config::messagesAvoidDialogs = true;
 bool Config::showCombatStance = true;
 bool Config::showEnemyButtonsInCombat = false;
 bool Config::hideNpcQuickSelectDigits = false;
@@ -226,6 +257,7 @@ void Config::load()
 	int configLength = 0;
 	File::readSharedApplicationFile(CONFIG_INI, configData, configLength);
 	INIReader ini(configData);
+	gamepadBindings = loadGamepadBindings(ini);
 #ifdef __MOBILE__
     fullScreenMode = FullScreenMode::fullScreen;
     fullScreenSolutionMode = FullScreenSolutionMode::adjust;
@@ -264,6 +296,7 @@ void Config::load()
 		: pointMove == "run" ? TouchMoveMode::Run : TouchMoveMode::Automatic;
 	const long zoom = ini.GetInteger("game", "WorldZoomPercent", 100);
 	worldZoomPercent = zoom == 125 || zoom == 150 ? static_cast<int>(zoom) : 100;
+	messagesAvoidDialogs = ini.GetBoolean("game", "messagesavoiddialogs", true);
 	touchLayout = loadTouchLayout(ini);
 	showVirtualButtons = ini.GetBoolean("game", "showvirtualbuttons", DefaultShowVirtualButtons);
 	showCombatStance = ini.GetBoolean("game", "showcombatstance", true);
@@ -282,26 +315,16 @@ void Config::load()
 	auto speed = ini.GetInteger("game", "speed", convSpeedToInt(SPEED_TIME_DEFAULT));
 	gameSpeed = convSpeedTofloat(speed);
 
-	float musicVolume = ((float)ini.GetInteger("game", "musicvolume", 100)) / 100.0f;
-	float soundVolume = ((float)ini.GetInteger("game", "soundvolume", 100)) / 100.0f;
-	if (musicVolume < 0.0f)
+	// Keep zero as the effective volume for older clients. Remember each channel separately.
+	const auto unmutedVolume = [&](const char* key)
 	{
-		musicVolume = 0.0f;
-	}
-	else if (musicVolume > 1.0f)
-	{
-		musicVolume = 1.0f;
-	}
-	Engine::getInstance()->setBGMVolume(musicVolume);
-	if (soundVolume < 0.0f)
-	{
-		soundVolume = 0.0f;
-	}
-	else if (soundVolume > 1.0f)
-	{
-		soundVolume = 1.0f;
-	}
-	Engine::getInstance()->setSoundVolume(soundVolume);
+		const long percent = ini.GetInteger("game", key, 100);
+		return percent > 0 && percent <= 100 ? percent / 100.0f : 1.0f;
+	};
+	unmutedMusicVolume = unmutedVolume("musicvolumebeforemute");
+	unmutedSoundVolume = unmutedVolume("soundvolumebeforemute");
+	setMusicVolume(std::clamp(ini.GetInteger("game", "musicvolume", 100), 0L, 100L) / 100.0f);
+	setSoundVolume(std::clamp(ini.GetInteger("game", "soundvolume", 100), 0L, 100L) / 100.0f);
 }
 
 void Config::migrateTouchLayout(const Rect& safeArea, const Rect& window)
@@ -329,6 +352,24 @@ void Config::migrateTouchLayout(const Rect& safeArea, const Rect& window)
 	writeConfig(ini);
 }
 
+bool Config::saveGamepadBindings(const GameInput::InputBindingResolver& bindings)
+{
+	std::unique_ptr<char[]> data;
+	int length = 0;
+	File::readSharedApplicationFile(CONFIG_INI, data, length);
+	INIReader ini(data);
+	ini.SetInteger(GamepadSection, "Version", 1);
+	ini.SetBoolean(GamepadSection, "SwapConfirmCancel", bindings.swappedConfirm());
+	for (const auto& entry : GameInput::InputBindingResolver::editable)
+	{
+		const auto* slot = bindings.entryFor(bindings.slotFor(entry.action));
+		ini.Set(GamepadSection, entry.name, slot->defaultKey);
+	}
+	if (!writeConfig(ini)) return false;
+	gamepadBindings = bindings;
+	return true;
+}
+
 bool Config::save()
 {
 	LogicalResolutionPolicy::constrain(windowWidth, windowHeight);
@@ -350,6 +391,7 @@ bool Config::save()
 	ini.Set("game", "touchmovemode", touchMoveMode == TouchMoveMode::Walk ? "walk"
 		: touchMoveMode == TouchMoveMode::Run ? "run" : "automatic");
 	ini.SetInteger("game", "WorldZoomPercent", worldZoomPercent);
+	ini.SetBoolean("game", "messagesavoiddialogs", messagesAvoidDialogs);
 	saveTouchLayout(ini, touchLayout);
 	ini.SetBoolean("game", "showvirtualbuttons", showVirtualButtons);
 	ini.SetBoolean("game", "showcombatstance", showCombatStance);
@@ -387,6 +429,8 @@ bool Config::save()
 	}
 	ini.SetInteger("game", "musicvolume", std::lround(musicVolume * 100.0f));
 	ini.SetInteger("game", "soundvolume", std::lround(soundVolume * 100.0f));
+	ini.SetInteger("game", "musicvolumebeforemute", std::lround(unmutedMusicVolume * 100.0f));
+	ini.SetInteger("game", "soundvolumebeforemute", std::lround(unmutedSoundVolume * 100.0f));
 	ini.SetInteger("game", "windowwidth", windowWidth);
 	ini.SetInteger("game", "windowheight", windowHeight);
 	ini.SetInteger("game", "display", display);
@@ -405,14 +449,26 @@ float Config::getSoundVolume()
 
 float Config::setMusicVolume(float volume)
 {
+	if (volume > 0.0f) unmutedMusicVolume = volume;
 	Engine::getInstance()->setBGMVolume(volume);
 	return getMusicVolume();
 }
 
 float Config::setSoundVolume(float volume)
 {
+	if (volume > 0.0f) unmutedSoundVolume = volume;
 	Engine::getInstance()->setSoundVolume(volume);
 	return getSoundVolume();
+}
+
+void Config::setMusicMuted(bool muted)
+{
+	setMusicVolume(muted ? 0.0f : unmutedMusicVolume);
+}
+
+void Config::setSoundMuted(bool muted)
+{
+	setSoundVolume(muted ? 0.0f : unmutedSoundVolume);
 }
 
 void Config::getWindowSize(int& w, int& h)

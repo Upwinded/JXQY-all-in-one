@@ -5,6 +5,7 @@
 #include "../GameTypes.h"
 #include "../Menu/TouchLayout.h"
 #include "../../Engine/WindowTypes.h"
+#include "../../Input/InputBindingResolver.h"
 
 
 class Config
@@ -18,8 +19,11 @@ public:
 	};
 	static TouchMoveMode touchMoveMode;
 	static TouchLayout::Settings touchLayout;
+	static GameInput::InputBindingResolver gamepadBindings;
+	static bool saveGamepadBindings(const GameInput::InputBindingResolver& bindings);
 	static bool showVirtualButtons;
 	static int worldZoomPercent;
+	static bool messagesAvoidDialogs;
 	static bool showCombatStance;
 	static bool showEnemyButtonsInCombat;
 	static bool hideNpcQuickSelectDigits;
@@ -56,6 +60,8 @@ public:
 	static float getSoundVolume();
 	static float setMusicVolume(float volume);
 	static float setSoundVolume(float volume);
+	static void setMusicMuted(bool muted);
+	static void setSoundMuted(bool muted);
 
 	static void getWindowSize(int& w, int& h);
 	static void setDefaultWindowSize(int w, int h);

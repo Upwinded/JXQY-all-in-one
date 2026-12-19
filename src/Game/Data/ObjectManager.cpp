@@ -137,11 +137,11 @@ bool ObjectManager::drawOBJSelectedAlpha(Point cenTile, Point cenScreen, PointEx
 	return false;
 }
 
-void ObjectManager::drawOBJ(std::shared_ptr<Object> obj, Point cenTile, Point cenScreen, PointEx offset, uint32_t colorStyle)
+void ObjectManager::drawOBJ(std::shared_ptr<Object> obj, Point cenTile, Point cenScreen, PointEx offset, uint32_t colorStyle, std::uint8_t opacity)
 {
 	if (obj != nullptr)
 	{
-		obj->draw(cenTile, cenScreen, offset, colorStyle);
+		obj->draw(cenTile, cenScreen, offset, colorStyle, opacity);
 	}
 }
 

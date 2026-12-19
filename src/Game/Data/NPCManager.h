@@ -210,7 +210,7 @@ public:
 	bool scheduleBattleAction(std::shared_ptr<NPC> npc);
 
 	bool drawNPCSelectedAlpha(Point cenTile, Point cenScreen, PointEx offset);
-	void drawNPC(std::shared_ptr<NPC> npc, Point cenTile, Point cenScreen, PointEx offset, uint32_t colorStyle);
+	void drawNPC(std::shared_ptr<NPC> npc, Point cenTile, Point cenScreen, PointEx offset, uint32_t colorStyle, std::uint8_t opacity);
 	void sortChildrenByY();
 
 	//void draw(Point tile, Point cenTile, Point cenScreen, PointEx offset, uint32_t colorStyle);

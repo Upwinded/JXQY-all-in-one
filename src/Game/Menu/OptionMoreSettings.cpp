@@ -2,6 +2,7 @@
 #include "../GameManager/GameManager.h"
 #include "../../Engine/Engine.h"
 #include "Option.h"
+#include "GamepadBindingEditor.h"
 
 #include <algorithm>
 #include <cmath>
@@ -33,8 +34,8 @@ void Option::initializeMoreSettings()
 		componentMap[name] = component;
 		addChild(component);
 	};
-	for (const char* name : { "worldZoomButton", "touchLayoutButton",
-		"partyDamageReductionButton", "evadeAttachedEffectsButton" })
+	for (const char* name : { "worldZoomButton", "messagesAvoidDialogsButton", "touchLayoutButton",
+		"partyDamageReductionButton", "evadeAttachedEffectsButton", "gamepadBindingsButton" })
 	{
 		auto button = std::make_shared<FlatTextButton>();
 		if (auto reference = getComponentByName<FlatTextButton>("soundPageButton"))
@@ -55,6 +56,11 @@ void Option::initializeMoreSettings()
 		if (std::string_view(name) == "touchLayoutButton")
 		{
 			caption->autoShrink = true;
+		}
+		if (std::string_view(name) == "messagesAvoidDialogsButton")
+		{
+			caption->autoShrink = true;
+			caption->autoNextLine = true;
 		}
 		addSettingComponent("Label", std::string(name) + "Caption", caption);
 	}
@@ -140,7 +146,7 @@ void Option::layoutMoreSettings()
 
 		const std::string name = row.name;
 		if (name == "automaticSaveButton")
-			return gm && gm->global.feature.automaticSave;
+			return gm != nullptr;
 		if (name == "touchControlsButton" || name == "combatEnemyTargetsButton" || name == "hideNpcQuickSelectDigitsButton")
 			return gm && gm->controller;
 		if (name == "themeButton")
@@ -251,6 +257,8 @@ void Option::syncMoreSettings()
 	setText("alphaOption", Config::playerAlpha ? u8"开" : u8"关");
 	setText("loadingOption", Config::loadAsync ? u8"开" : u8"关");
 	setText("themeButton", Config::useQingyuUi ? u8"青玉" : u8"原版");
+	setText("messagesAvoidDialogsButton", Config::messagesAvoidDialogs ? u8"开" : u8"关");
+	setText("gamepadBindingsButton", u8"自定义");
 	setText("worldZoomButton", Config::worldZoomPercent == 150 ? u8"近 · 150%"
 		: Config::worldZoomPercent == 125 ? u8"中 · 125%" : u8"原视距 · 100%");
 	const bool touchControlsVisible = gm && gm->controller && gm->controller->areTouchControlsVisible();
@@ -305,6 +313,10 @@ void Option::syncMoreSettings()
 		if (const auto jump = getComponentByName("ignoreJumpDisabledButton"); jump && jump->visible)
 		{
 			settingsHelp->setStr(u8"忽略禁跳可能影响剧情，不建议开启");
+		}
+		if (automaticSaveSettingFailed && automaticSaveButton && automaticSaveButton->visible)
+		{
+			settingsHelp->setStr(u8"自动存档设置保存失败，请重试");
 		}
 	}
 }
@@ -402,15 +414,18 @@ void Option::activateMoreSetting(const std::string &name)
 		openTouchLayout();
 		return;
 	}
+	if (name == "gamepadBindingsButton")
+	{
+		openGamepadBindings();
+		return;
+	}
 	if (name == "musicMuteButton")
 	{
-		music->setPosition(Config::getMusicVolume() > 0 ? music->min : music->max);
-		applyMusicPosition();
+		toggleMusicMute();
 	}
 	else if (name == "soundMuteButton")
 	{
-		sound->setPosition(Config::getSoundVolume() > 0 ? sound->min : sound->max);
-		applySoundPosition();
+		toggleSoundMute();
 	}
 	else if (name == "speedResetButton")
 		resetSpeedToDefault();
@@ -451,6 +466,21 @@ void Option::activateMoreSetting(const std::string &name)
 	}
 	else if (name == "themeButton")
 		toggleThemeOption();
+	else if (name == "messagesAvoidDialogsButton")
+	{
+		const bool previous = Config::messagesAvoidDialogs;
+		Config::messagesAvoidDialogs = !previous;
+		if (!Config::save())
+		{
+			Config::messagesAvoidDialogs = previous;
+			syncMoreSettings();
+			if (settingsHelp)
+			{
+				settingsHelp->setStr(u8"消息提示设置保存失败，请重试");
+			}
+			return;
+		}
+	}
 	else if (name == "worldZoomButton")
 	{
 		const int previousZoom = Config::worldZoomPercent;
@@ -501,6 +531,15 @@ void Option::activateMoreSetting(const std::string &name)
 		configureFocus("touchControlsButton");
 	}
 	syncMoreSettings();
+}
+
+void Option::openGamepadBindings()
+{
+	auto editor = std::make_shared<GamepadBindingEditor>(settingsButtonStyle);
+	addChild(editor);
+	editor->run();
+	removeChild(editor);
+	configureFocus("gamepadBindingsButton");
 }
 
 void Option::openMoreSettings()
