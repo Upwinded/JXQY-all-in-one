@@ -1042,7 +1042,7 @@ void ResourceSelectScene::drawResourceInstallOverlay()
 			drawTextLine(
 				item->replacing
 					? std::string(
-						u8"已存在相同 Game.Id；确认后才会原子替换，失败会恢复原资源")
+						u8"已存在同 ID 资源，确认后替换，失败时恢复原资源")
 					: std::string(
 						u8"确认后安装到应用专属目录；失败不会改变现有资源"),
 				dialog.x + 22, dialog.y + 62, 16,
@@ -1357,7 +1357,7 @@ void ResourceSelectScene::drawResourceInstallOverlay()
 			{
 				progressMessage = resourceInstallOperation ==
 						ResourceInstallOperation::ResourceImport
-					? std::string(u8"正在复制基包、应用增量并准备原子替换")
+					? std::string(u8"正在准备增量文件和安装记录")
 					: std::string(u8"解压完成，正在启用并刷新资源列表");
 			}
 		}

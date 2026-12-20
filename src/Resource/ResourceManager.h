@@ -164,6 +164,9 @@ public:
 	// 可以为空，因此不能通过 getActiveResourceRoot().empty() 判断。
 	bool hasActiveResourceRoot() const;
 
+	// After the title scene exits, restore the same routing as at initial selection.
+	void clearActiveResourcePack();
+
 	// 供 ResourceSelectScene 在用户选择后调用，设置 active resource root 和 manifest。
 	// compatibilityResult 非空时始终返回有效索引对应的缓存判定。
 	bool setActiveResourcePack(int index,

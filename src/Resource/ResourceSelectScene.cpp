@@ -665,48 +665,6 @@ bool isPlainRegularFile(const std::filesystem::path& path)
 #endif
 }
 
-bool calculatePlainDirectoryBytes(
-	const std::filesystem::path& root,
-	std::uint64_t& bytes)
-{
-	bytes = 0;
-	if (!isPlainDirectory(root))
-	{
-		return false;
-	}
-	std::error_code error;
-	for (std::filesystem::recursive_directory_iterator iterator(
-			root,
-			std::filesystem::directory_options::skip_permission_denied,
-			error), end;
-		!error && iterator != end;
-		iterator.increment(error))
-	{
-		const std::filesystem::path path = iterator->path();
-		if (iterator->is_directory(error))
-		{
-			if (error || !isPlainDirectory(path))
-			{
-				return false;
-			}
-			continue;
-		}
-		if (error || !isPlainRegularFile(path))
-		{
-			return false;
-		}
-		const std::uintmax_t fileBytes =
-			std::filesystem::file_size(path, error);
-		if (error || fileBytes > std::numeric_limits<std::uint64_t>::max() ||
-			bytes > std::numeric_limits<std::uint64_t>::max() - fileBytes)
-		{
-			return false;
-		}
-		bytes += static_cast<std::uint64_t>(fileBytes);
-	}
-	return !error;
-}
-
 bool removePlainOwnedFileIfPresent(
 	const std::filesystem::path& path)
 {
@@ -3544,24 +3502,11 @@ void ResourceSelectScene::startConfirmedResourceImport()
 		{
 			collectionRoot.clear();
 		}
-		std::uint64_t installedBytes = 0;
-		std::error_code spaceError;
-		const std::filesystem::space_info space = collectionRoot.empty()
-			? std::filesystem::space_info{}
-			: std::filesystem::space(collectionRoot, spaceError);
-		if (installedRoot ==
-				pendingResourceInstall.installedResourceRoots.end() ||
-			collectionRoot.empty() || spaceError ||
-			!calculatePlainDirectoryBytes(
-				installedRoot->second, installedBytes) ||
-			installedBytes > std::numeric_limits<std::uint64_t>::max() -
-				ResourceDownloadDiskHeadroom ||
-			space.available < installedBytes + ResourceDownloadDiskHeadroom)
+		if (installedRoot == pendingResourceInstall.installedResourceRoots.end() ||
+			collectionRoot.empty() || !isPlainDirectory(installedRoot->second))
 		{
 			resourceInstallDialogState = ResourceInstallDialogState::Failed;
-			resourceInstallDialogMessage = spaceError
-				? std::string(u8"无法检查增量安装所需磁盘空间")
-				: std::string(u8"增量安装需要复制完整基包，磁盘空间不足或基包不安全");
+			resourceInstallDialogMessage = u8"增量安装需要有效的同 ID 基包";
 			refreshResourceInstallDialogControls();
 			semanticFocusVisible = focusManager.focusNode("install-primary");
 			updateFocusPresentation();
@@ -3576,7 +3521,7 @@ void ResourceSelectScene::startConfirmedResourceImport()
 		resourceInstallWorkerResult->resourceImportStage =
 			ResourceImportWorkerStage::MaterializingIncremental;
 		resourceInstallWorkerResult->packageCount = 1;
-		resourceInstallWorkerResult->totalBytes = installedBytes;
+		resourceInstallWorkerResult->totalBytes = pendingImportedPackage.artifactSize;
 		resourceInstallWorkerResult->progressStage.store(
 			ResourceInstallProgressStage::Staging,
 			std::memory_order_release);
@@ -3592,7 +3537,7 @@ void ResourceSelectScene::startConfirmedResourceImport()
 			pendingResourceInstall.targets;
 		resourceInstallDialogState = ResourceInstallDialogState::Downloading;
 		resourceInstallDialogMessage =
-			u8"正在复制基包并应用增量资源";
+			u8"正在准备增量资源";
 		refreshResourceInstallDialogControls();
 		semanticFocusVisible = focusManager.focusNode("install-secondary");
 		resourceInstallRunner =
@@ -3611,7 +3556,8 @@ void ResourceSelectScene::startConfirmedResourceImport()
 							package,
 							installedResourcePath,
 							workspacePath / "prepared" / "overlay-0",
-							workspacePath / "prepared" / "package-0");
+							OnlineUpdate::preparedResourcePatchPath(workspacePath, 0),
+							{}, OnlineUpdate::IncrementalOutput::PatchOnly);
 					if (cancellationToken.isCancellationRequested())
 					{
 						std::error_code cleanupError;
@@ -7259,7 +7205,7 @@ void ResourceSelectScene::clearDownloadCache()
 			cleared = removePlainOwnedDirectoryIfPresent(updateDirectory / "downloads");
 			const auto workspace = OnlineUpdate::resourceUpdateWorkspacePath(root);
 			bool pendingTransaction = false;
-			for (const char* marker : { "install.ini", "install.ini.tmp", "previous" })
+			for (const char* marker : { "install.ini", "install.ini.tmp", "install.switching.tmp", "previous" })
 			{
 				if (std::filesystem::exists(workspace / marker, error) || error)
 				{

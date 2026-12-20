@@ -3,9 +3,11 @@
 
 #include "OnlineUpdateCatalog.h"
 #include "../File/ResourcePathSafety.h"
+#include "../File/StrictRelativeResourcePath.h"
 #include "../Resource/ResourceIniReader.h"
 #include "../Resource/ResourceManifest.h"
 
+#include <algorithm>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -367,10 +369,16 @@ bool writeRecord(
 {
 	const std::filesystem::path destination = recordPath(collectionRoot);
 	const std::filesystem::path temporary =
-		destination.parent_path() / "install.ini.tmp";
+		destination.parent_path() / (state == OnlineUpdate::ResourceInstallTransactionState::Switching
+			? "install.switching.tmp" : "install.ini.tmp");
+	const bool hasPatches = std::any_of(targets.begin(), targets.end(),
+		[](const OnlineUpdate::ResourceInstallTarget& target)
+		{
+			return target.patch;
+		});
 	std::ostringstream text;
 	text << "[Transaction]\n"
-		<< "SchemaVersion=1\n"
+		<< "SchemaVersion=" << (hasPatches ? 2 : 1) << "\n"
 		<< "State=" << stateText(state) << "\n"
 		<< "RequestedGameIdHex=" << encodeHex(requestedGameId) << "\n"
 		<< "PackageCount=" << targets.size() << "\n";
@@ -382,6 +390,10 @@ bool writeRecord(
 			<< encodeHex(targets[index].targetDirectoryName) << "\n"
 			<< "HadExisting=" << (targets[index].hadExistingTarget ? 1 : 0)
 			<< "\n";
+		if (hasPatches)
+		{
+			text << "Patch=" << (targets[index].patch ? 1 : 0) << "\n";
+		}
 	}
 	const std::string bytes = text.str();
 	if (bytes.size() > MaximumTransactionBytes)
@@ -432,8 +444,8 @@ OnlineUpdate::ResourceInstallTransactionResult readRecord(
 		return result;
 	}
 	ResourceIniReader ini(bytes.data(), bytes.size());
-	if (ini.parseError() != 0 ||
-		ini.getInteger("Transaction", "SchemaVersion", 0) != 1 ||
+	const auto schema = ini.getInteger("Transaction", "SchemaVersion", 0);
+	if (ini.parseError() != 0 || (schema != 1 && schema != 2) ||
 		!parseState(ini.get("Transaction", "State", ""), result.state))
 	{
 		result.status =
@@ -479,6 +491,14 @@ OnlineUpdate::ResourceInstallTransactionResult readRecord(
 		}
 		target.hadExistingTarget =
 			ini.getBoolean(section, "HadExisting", false);
+		const auto patch = ini.get(section, "Patch", schema == 1 ? "0" : "");
+		if ((patch != "0" && patch != "1") ||
+			(patch == "1" && (schema != 2 || !target.hadExistingTarget || isCommonInstallTarget(target))))
+		{
+			result.status = OnlineUpdate::ResourceInstallTransactionStatus::RecordInvalid;
+			return result;
+		}
+		target.patch = patch == "1";
 		const std::string foldedGameId = foldAscii(target.gameId);
 		const std::string foldedTarget =
 			foldAscii(target.targetDirectoryName);
@@ -566,6 +586,288 @@ OnlineUpdate::ResourceInstallTransactionResult discardReadyTransaction(
 	return result;
 }
 
+// Write the plan before moving the first file in each package. The locations
+// of old and new files then identify even a partially completed replacement.
+namespace fs = std::filesystem;
+
+struct PatchChange
+{
+	enum class Kind : char
+	{
+		Add = 'A',
+		Replace = 'R',
+		CreateDirectory = 'D'
+	};
+	Kind kind;
+	fs::path relative;
+};
+
+using PatchKind = PatchChange::Kind;
+using PatchPlan = std::vector<PatchChange>;
+constexpr std::size_t MaximumPatchPlanBytes = 64 * 1024 * 1024;
+
+bool validPatchPath(const std::string& text)
+{
+	const auto checked = ResourcePathSafety::normalizeStrictRelativeResourcePath(text);
+	return checked.succeeded() && checked.normalizedPath == text;
+}
+
+bool collectPatchPlan(const fs::path& staged, const fs::path& live,
+	PatchPlan& plan, fs::path& failedPath)
+{
+	const auto root = fileSystemPathForIo(staged);
+	std::error_code error;
+	bool manifest = false;
+	for (fs::recursive_directory_iterator it(root, error), end;
+		!error && it != end; it.increment(error))
+	{
+		const auto relative = it->path().lexically_relative(root);
+		failedPath = it->path();
+		if (!validPatchPath(relative.generic_u8string()))
+		{
+			return false;
+		}
+		// The iterator visits each parent first. Reject links and file/directory
+		// conflicts before descending into either tree.
+		const auto destination = live / relative;
+		failedPath = destination;
+		bool accessible = false;
+		const bool exists = pathEntryExists(destination, accessible);
+		if (!accessible)
+		{
+			return false;
+		}
+		if (isPlainDirectory(it->path()))
+		{
+			if (exists && !isPlainDirectory(destination))
+			{
+				return false;
+			}
+			if (!exists)
+			{
+				plan.push_back({PatchKind::CreateDirectory, relative});
+			}
+		}
+		else if (!isPlainRegularFile(it->path()) || (exists && !isPlainRegularFile(destination)))
+		{
+			return false;
+		}
+		else if (relative == "game_profile.ini")
+		{
+			manifest = exists;
+		}
+		else
+		{
+			plan.push_back({exists ? PatchKind::Replace : PatchKind::Add, relative});
+		}
+	}
+	if (error || !manifest)
+	{
+		return false;
+	}
+	// The installation receipt is always the last file to become visible.
+	plan.push_back({PatchKind::Replace, "game_profile.ini"});
+	return true;
+}
+
+fs::path patchPlanPath(const fs::path& workspace, std::size_t index)
+{
+	return workspace / ("patch-" + std::to_string(index) + ".list");
+}
+
+bool writePatchPlan(const fs::path& path, const PatchPlan& plan)
+{
+	bool accessible = false;
+	if (pathEntryExists(path, accessible) || !accessible)
+	{
+		return false;
+	}
+	std::ofstream stream(fileSystemPathForIo(path), std::ios::binary);
+	for (const auto& change : plan)
+	{
+		stream << static_cast<char>(change.kind) << change.relative.generic_u8string() << '\n';
+	}
+	const auto size = stream.tellp();
+	stream.close();
+	return stream && size > 0 && static_cast<std::size_t>(size) <= MaximumPatchPlanBytes;
+}
+
+bool readPatchPlan(const fs::path& path, PatchPlan& plan)
+{
+	std::string text;
+	if (!readBoundedFile(path, MaximumPatchPlanBytes, text) || text.back() != '\n')
+	{
+		return false;
+	}
+	std::istringstream input(text);
+	std::string line;
+	while (std::getline(input, line))
+	{
+		if (line.empty())
+		{
+			return false;
+		}
+		const auto kind = static_cast<PatchKind>(line.front());
+		const auto name = line.substr(1);
+		if ((kind != PatchKind::Add && kind != PatchKind::Replace &&
+			kind != PatchKind::CreateDirectory) || !validPatchPath(name))
+		{
+			return false;
+		}
+		plan.push_back({kind, fs::u8path(name)});
+	}
+	return !plan.empty() && plan.back().kind == PatchKind::Replace &&
+		plan.back().relative == "game_profile.ini";
+}
+
+bool applyPatch(const fs::path& staged, const fs::path& live,
+	const fs::path& backup, const PatchPlan& plan, fs::path& failedPath)
+{
+	std::error_code error;
+	failedPath = backup;
+	if (!fs::create_directory(fileSystemPathForIo(backup), error))
+	{
+		return false;
+	}
+	for (std::size_t i = 0; i < plan.size(); ++i)
+	{
+		const auto& change = plan[i];
+		failedPath = live / change.relative;
+		const auto destination = fileSystemPathForIo(failedPath);
+		if (change.kind == PatchKind::CreateDirectory)
+		{
+			if (!fs::create_directory(destination, error))
+			{
+				return false;
+			}
+			continue;
+		}
+		if (change.kind == PatchKind::Replace)
+		{
+			fs::rename(destination, fileSystemPathForIo(backup / std::to_string(i)), error);
+			if (error)
+			{
+				return false;
+			}
+		}
+		fs::rename(fileSystemPathForIo(staged / change.relative), destination, error);
+		if (error)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+bool plainPatchParents(const fs::path& root, const fs::path& relative)
+{
+	auto parent = root;
+	for (const auto& part : relative.parent_path())
+	{
+		parent /= part;
+		bool accessible = false;
+		if (!pathEntryExists(parent, accessible))
+		{
+			return accessible;
+		}
+		if (!isPlainDirectory(parent))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+bool undoPatch(const fs::path& workspace, std::size_t index,
+	const fs::path& live, const std::string& gameId, fs::path& failedPath)
+{
+	const auto backup = previousPath(workspace, index);
+	const auto staged = OnlineUpdate::preparedResourcePatchPath(workspace, index);
+	bool accessible = false;
+	failedPath = backup;
+	if (!pathEntryExists(backup, accessible))
+	{
+		return accessible && resourceRootHasGameId(live, gameId);
+	}
+	PatchPlan plan;
+	if (!isPlainDirectory(workspace / "previous") || !isPlainDirectory(backup) ||
+		!isPlainDirectory(workspace / "prepared") || !isPlainDirectory(staged) ||
+		!isPlainDirectory(live) || !readPatchPlan(patchPlanPath(workspace, index), plan))
+	{
+		return false;
+	}
+	std::error_code error;
+	for (std::size_t count = plan.size(); count > 0; --count)
+	{
+		const auto& change = plan[count - 1];
+		const auto& relative = change.relative;
+		failedPath = live / relative;
+		if (!plainPatchParents(live, relative) || !plainPatchParents(staged, relative))
+		{
+			return false;
+		}
+		const auto destination = fileSystemPathForIo(failedPath);
+		const auto source = fileSystemPathForIo(staged / relative);
+		const auto original = fileSystemPathForIo(backup / std::to_string(count - 1));
+		const bool exists = pathEntryExists(destination, accessible);
+		if (!accessible)
+		{
+			return false;
+		}
+		if (change.kind == PatchKind::CreateDirectory)
+		{
+			if (exists && (!isPlainDirectory(destination) || !fs::remove(destination, error)))
+			{
+				return false;
+			}
+			continue;
+		}
+		if (exists && !isPlainRegularFile(destination))
+		{
+			return false;
+		}
+		const bool stagedExists = pathEntryExists(source, accessible);
+		if (!accessible || (stagedExists && !isPlainRegularFile(source)))
+		{
+			return false;
+		}
+		const bool saved = pathEntryExists(original, accessible);
+		if (!accessible || (saved && (change.kind != PatchKind::Replace || !isPlainRegularFile(original))))
+		{
+			return false;
+		}
+		if (!stagedExists && exists)
+		{
+			if (change.kind == PatchKind::Replace && !saved)
+			{
+				return false;
+			}
+			fs::rename(destination, source, error);
+			if (error)
+			{
+				return false;
+			}
+		}
+		if (saved)
+		{
+			if (stagedExists && exists)
+			{
+				return false;
+			}
+			fs::rename(original, destination, error);
+			if (error)
+			{
+				return false;
+			}
+		}
+		else if (change.kind == PatchKind::Replace && !exists)
+		{
+			return false;
+		}
+	}
+	return resourceRootHasGameId(live, gameId);
+}
+
 OnlineUpdate::ResourceInstallTransactionResult rollback(
 	const std::filesystem::path& collectionRoot,
 	OnlineUpdate::ResourceInstallTransactionResult result)
@@ -579,6 +881,16 @@ OnlineUpdate::ResourceInstallTransactionResult rollback(
 		const OnlineUpdate::ResourceInstallTarget& target = result.targets[index];
 		const std::filesystem::path livePath =
 			collectionRoot / std::filesystem::u8path(target.targetDirectoryName);
+		if (target.patch)
+		{
+			if (!undoPatch(workspacePath, index, livePath, target.gameId, result.filesystemPath))
+			{
+				result.status = OnlineUpdate::ResourceInstallTransactionStatus::RollbackFailed;
+				result.failedGameId = target.gameId;
+				return result;
+			}
+			continue;
+		}
 		const std::filesystem::path stagedPath =
 			preparedPath(workspacePath, index);
 		const std::filesystem::path backupPath =
@@ -672,7 +984,11 @@ OnlineUpdate::ResourceInstallTransactionResult rollback(
 			return result;
 		}
 	}
-	if (!removeWorkspace(collectionRoot))
+	// After all targets are restored, a cleanup interrupted while deleting the
+	// per-file plans must be treated as an orphan, not a second rollback.
+	std::error_code recordError;
+	std::filesystem::remove(fileSystemPathForIo(recordPath(collectionRoot)), recordError);
+	if (recordError || !removeWorkspace(collectionRoot))
 	{
 		result.status =
 			OnlineUpdate::ResourceInstallTransactionStatus::CleanupFailed;
@@ -742,6 +1058,8 @@ ResourceInstallTransactionResult stageResourceInstallTransaction(
 	}
 	if (pathEntryExists(workspacePath / "previous", pathAccessible) ||
 		!pathAccessible ||
+		pathEntryExists(workspacePath / "install.switching.tmp", pathAccessible) ||
+		!pathAccessible ||
 		pathEntryExists(workspacePath / "install.ini.tmp", pathAccessible) ||
 		!pathAccessible)
 	{
@@ -755,8 +1073,16 @@ ResourceInstallTransactionResult stageResourceInstallTransaction(
 	{
 		ResourceInstallTarget& target = result.targets[index];
 		result.failedGameId = target.gameId;
-		const std::filesystem::path expectedPreparedPath =
-			preparedPath(workspacePath, index);
+		const auto patchPath = preparedResourcePatchPath(workspacePath, index);
+		target.patch = pathEntryExists(patchPath, pathAccessible);
+		if (!pathAccessible || !isPlainDirectory(workspacePath / "prepared") ||
+			(target.patch && (isCommonInstallTarget(target) ||
+				pathEntryExists(preparedPath(workspacePath, index), pathAccessible) || !pathAccessible)))
+		{
+			result.status = ResourceInstallTransactionStatus::WorkspaceConflict;
+			return result;
+		}
+		const auto expectedPreparedPath = target.patch ? patchPath : preparedPath(workspacePath, index);
 		const std::string foldedGameId = foldAscii(target.gameId);
 		const bool commonTarget = isCommonInstallTarget(target);
 		if (!isValidOnlineGameId(target.gameId) ||
@@ -774,8 +1100,8 @@ ResourceInstallTransactionResult stageResourceInstallTransaction(
 		const std::filesystem::path livePath =
 			collectionRoot / std::filesystem::u8path(target.targetDirectoryName);
 		target.hadExistingTarget = pathEntryExists(livePath, pathAccessible);
-		if (!pathAccessible || (target.hadExistingTarget &&
-			!installRootMatchesTarget(livePath, target)))
+		if (!pathAccessible || (target.patch && !target.hadExistingTarget) ||
+			(target.hadExistingTarget && !installRootMatchesTarget(livePath, target)))
 		{
 			result.status = ResourceInstallTransactionStatus::TargetConflict;
 			result.filesystemPath = livePath;
@@ -880,21 +1206,25 @@ ResourceInstallTransactionResult beginResourceInstallTransaction(
 		return result;
 	}
 
+	std::vector<PatchPlan> patches(result.targets.size());
 	for (std::size_t index = 0; index < result.targets.size(); index++)
 	{
 		const ResourceInstallTarget& target = result.targets[index];
 		const std::filesystem::path livePath =
 			collectionRoot / std::filesystem::u8path(target.targetDirectoryName);
+		const auto staged = target.patch ? preparedResourcePatchPath(workspacePath, index)
+			: preparedPath(workspacePath, index);
+		result.filesystemPath = livePath;
 		std::error_code targetError;
 		const bool liveExists = std::filesystem::exists(fileSystemPathForIo(livePath), targetError);
 		if (targetError || liveExists != target.hadExistingTarget ||
 			(liveExists && !installRootMatchesTarget(livePath, target)) ||
-			!installRootMatchesTarget(
-				preparedPath(workspacePath, index), target))
+			!isPlainDirectory(workspacePath / "prepared") ||
+			!installRootMatchesTarget(staged, target) ||
+			(target.patch && !collectPatchPlan(staged, livePath, patches[index], result.filesystemPath)))
 		{
 			result.status = ResourceInstallTransactionStatus::TargetConflict;
 			result.failedGameId = target.gameId;
-			result.filesystemPath = livePath;
 			return discardReadyTransaction(
 				collectionRoot,
 				std::move(result),
@@ -922,6 +1252,17 @@ ResourceInstallTransactionResult beginResourceInstallTransaction(
 		const ResourceInstallTarget& target = result.targets[index];
 		const std::filesystem::path livePath =
 			collectionRoot / std::filesystem::u8path(target.targetDirectoryName);
+		if (target.patch)
+		{
+			if (!writePatchPlan(patchPlanPath(workspacePath, index), patches[index]) ||
+				!applyPatch(preparedResourcePatchPath(workspacePath, index), livePath,
+					previousPath(workspacePath, index), patches[index], result.filesystemPath))
+			{
+				result.failedGameId = target.gameId;
+				return rollback(collectionRoot, std::move(result));
+			}
+			continue;
+		}
 		if (target.hadExistingTarget)
 		{
 			std::filesystem::rename(
@@ -984,6 +1325,15 @@ ResourceInstallTransactionResult completeResourceInstallTransaction(
 	}
 	if (!validationSucceeded)
 	{
+		// Once restoration starts a partial group must never be validated on restart.
+		// Use a separate temporary name even if writing the commit record failed.
+		if (!writeRecord(collectionRoot, ResourceInstallTransactionState::Switching,
+				result.requestedGameId, result.targets))
+		{
+			result.status = ResourceInstallTransactionStatus::RecordUnavailable;
+			return result;
+		}
+		result.state = ResourceInstallTransactionState::Switching;
 		return rollback(collectionRoot, std::move(result));
 	}
 	if (!writeRecord(

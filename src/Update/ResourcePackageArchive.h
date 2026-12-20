@@ -173,16 +173,24 @@ ResourcePackageArchiveResult prepareIncrementalChainPackageArchive(
 	const std::filesystem::path& destinationPath,
 	const ResourcePackageArchiveLimits& limits = {});
 
-// Copies an installed tree to a new destination and applies a previously
-// validated incremental overlay. Neither input tree is modified.
+enum class IncrementalOutput
+{
+	CompleteTree,
+	PatchOnly
+};
+
+// PatchOnly validates the installed manifest but does not enumerate the base.
+// Its output must be staged as a patch, never as a complete replacement.
+// Neither input tree is modified.
 ResourcePackageArchiveResult materializeIncrementalResourcePackage(
 	const ResourcePackage& expectedPackage,
 	const std::filesystem::path& installedResourcePath,
 	const std::filesystem::path& preparedOverlayPath,
 	const std::filesystem::path& destinationPath,
-	const ResourcePackageArchiveLimits& limits = {});
+	const ResourcePackageArchiveLimits& limits = {},
+	IncrementalOutput output = IncrementalOutput::CompleteTree);
 
-// Copies one installed/full base and applies an ordered suffix of previously
+// Applies an ordered suffix of previously
 // validated chain overlays. The last overlay must be the catalog's final chain
 // package and supplies the current manifest and complete local receipts.
 ResourcePackageArchiveResult materializeIncrementalResourcePackageChain(
@@ -190,9 +198,10 @@ ResourcePackageArchiveResult materializeIncrementalResourcePackageChain(
 	const std::filesystem::path& installedResourcePath,
 	const std::vector<std::filesystem::path>& preparedOverlayPaths,
 	const std::filesystem::path& destinationPath,
-	const ResourcePackageArchiveLimits& limits = {});
+	const ResourcePackageArchiveLimits& limits = {},
+	IncrementalOutput output = IncrementalOutput::CompleteTree);
 
-// Copies the installed same-ID base and applies one imported overlay. The base
+// Applies one imported overlay for the installed game. The base
 // full-package receipt is preserved, the selected ZIP becomes the incremental
 // receipt, and any unverifiable chain receipt is cleared.
 ResourcePackageArchiveResult materializeImportedIncrementalResourcePackage(
@@ -200,7 +209,8 @@ ResourcePackageArchiveResult materializeImportedIncrementalResourcePackage(
 	const std::filesystem::path& installedResourcePath,
 	const std::filesystem::path& preparedOverlayPath,
 	const std::filesystem::path& destinationPath,
-	const ResourcePackageArchiveLimits& limits = {});
+	const ResourcePackageArchiveLimits& limits = {},
+	IncrementalOutput output = IncrementalOutput::CompleteTree);
 
 // Common archives use the same extraction rules as playable resources, but
 // they must not contain a game_profile.ini. Engine bootstrap files are not

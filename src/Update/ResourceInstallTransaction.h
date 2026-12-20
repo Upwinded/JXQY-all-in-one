@@ -35,6 +35,7 @@ struct ResourceInstallTarget
 	std::string gameId;
 	std::string targetDirectoryName;
 	bool hadExistingTarget = false;
+	bool patch = false;
 };
 
 struct ResourceInstallTransactionResult
@@ -61,6 +62,13 @@ std::filesystem::path resourceUpdateDirectoryPath(
 	const std::filesystem::path& collectionRoot);
 std::filesystem::path resourceUpdateWorkspacePath(
 	const std::filesystem::path& collectionRoot);
+
+// Keep sparse payloads distinct so they can never replace an entire package.
+inline std::filesystem::path preparedResourcePatchPath(
+	const std::filesystem::path& workspace, std::size_t index)
+{
+	return workspace / "prepared" / ("patch-" + std::to_string(index));
+}
 
 // Common is a fixed collection-level target, not a playable Game.Id package.
 // It must keep the startup font and must never contain game_profile.ini.

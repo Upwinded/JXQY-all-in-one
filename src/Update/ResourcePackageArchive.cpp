@@ -1996,7 +1996,8 @@ static ResourcePackageArchiveResult materializeIncrementalOverlays(
 	const std::string& expectedIncrementalReceipt,
 	const std::string& expectedChainReceipt,
 	const std::filesystem::path& destinationPath,
-	const ResourcePackageArchiveLimits& limits)
+	const ResourcePackageArchiveLimits& limits,
+	IncrementalOutput output)
 {
 	ResourcePackageArchiveResult result;
 	if (installedResourcePath.empty() || preparedOverlayPaths.empty() ||
@@ -2101,7 +2102,7 @@ static ResourcePackageArchiveResult materializeIncrementalOverlays(
 	}
 	std::filesystem::path failedPath;
 	result.stage = ResourcePackageArchiveStage::CopyingBase;
-	if (!copyPlainTree(
+	if (output == IncrementalOutput::CompleteTree && !copyPlainTree(
 			installedResourcePath, destinationPath, false, failedPath, result.filesystemError))
 	{
 		result.status = ResourcePackageArchiveStatus::ExtractionFailed;
@@ -2191,7 +2192,8 @@ ResourcePackageArchiveResult materializeIncrementalResourcePackage(
 	const std::filesystem::path& installedResourcePath,
 	const std::filesystem::path& preparedOverlayPath,
 	const std::filesystem::path& destinationPath,
-	const ResourcePackageArchiveLimits& limits)
+	const ResourcePackageArchiveLimits& limits,
+	IncrementalOutput output)
 {
 	if (!expectedPackage.incrementalPackage.has_value())
 	{
@@ -2208,7 +2210,7 @@ ResourcePackageArchiveResult materializeIncrementalResourcePackage(
 		expectedPackage.incrementalPackage->crc32Hex,
 		{},
 		destinationPath,
-		limits);
+		limits, output);
 }
 
 ResourcePackageArchiveResult materializeIncrementalResourcePackageChain(
@@ -2216,7 +2218,8 @@ ResourcePackageArchiveResult materializeIncrementalResourcePackageChain(
 	const std::filesystem::path& installedResourcePath,
 	const std::vector<std::filesystem::path>& preparedOverlayPaths,
 	const std::filesystem::path& destinationPath,
-	const ResourcePackageArchiveLimits& limits)
+	const ResourcePackageArchiveLimits& limits,
+	IncrementalOutput output)
 {
 	if (expectedPackage.incrementalChain.empty() ||
 		!expectedPackage.incrementalPackage.has_value())
@@ -2234,7 +2237,7 @@ ResourcePackageArchiveResult materializeIncrementalResourcePackageChain(
 		expectedPackage.incrementalChain.back().crc32Hex,
 		incrementalChainReceipt(expectedPackage),
 		destinationPath,
-		limits);
+		limits, output);
 }
 
 ResourcePackageArchiveResult materializeImportedIncrementalResourcePackage(
@@ -2242,7 +2245,8 @@ ResourcePackageArchiveResult materializeImportedIncrementalResourcePackage(
 	const std::filesystem::path& installedResourcePath,
 	const std::filesystem::path& preparedOverlayPath,
 	const std::filesystem::path& destinationPath,
-	const ResourcePackageArchiveLimits& limits)
+	const ResourcePackageArchiveLimits& limits,
+	IncrementalOutput output)
 {
 	if (package.common || !isValidOnlineGameId(package.gameId) ||
 		!isValidCrc32Hex(package.artifactCrc32))
@@ -2260,7 +2264,7 @@ ResourcePackageArchiveResult materializeImportedIncrementalResourcePackage(
 		package.artifactCrc32,
 		{},
 		destinationPath,
-		limits);
+		limits, output);
 }
 
 ResourcePackageArchiveResult prepareCommonPackageArchive(

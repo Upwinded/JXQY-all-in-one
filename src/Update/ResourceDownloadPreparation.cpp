@@ -2,6 +2,7 @@
 #include "NativeFileSystemPath.h"
 
 #include "ArtifactChecksum.h"
+#include "ResourceInstallTransaction.h"
 
 #include <algorithm>
 #include <set>
@@ -580,8 +581,25 @@ ResourceDownloadPreparationResult preparePlannedResourceDownload(
 			archivesPath / (fileStem + "-full.zip");
 		const std::filesystem::path incrementalArchivePath =
 			archivesPath / (fileStem + "-incremental.zip");
-		const std::filesystem::path packagePreparedPath =
-			preparedPath / fileStem;
+		// Only an existing installation in this writable collection may be
+		// patched in place. An external base still needs a complete local copy.
+		IncrementalOutput output = IncrementalOutput::CompleteTree;
+		const auto installedRoot = normalizedInstalledRoots.find(foldGameId(package.gameId));
+		if (item.artifactKind == ResourceDownloadPlan::ArtifactKind::Incremental &&
+			installedRoot != normalizedInstalledRoots.end())
+		{
+			const auto collection = workspacePath.parent_path().parent_path();
+			std::error_code equivalentError;
+			if (workspacePath == resourceUpdateWorkspacePath(collection) &&
+				std::filesystem::equivalent(fileSystemPathForIo(installedRoot->second.parent_path()),
+					fileSystemPathForIo(collection), equivalentError) && !equivalentError)
+			{
+				output = IncrementalOutput::PatchOnly;
+			}
+		}
+		const std::filesystem::path packagePreparedPath = output == IncrementalOutput::PatchOnly
+			? preparedResourcePatchPath(workspacePath, packageIndex)
+			: preparedPath / fileStem;
 		const std::filesystem::path fullPreparedPath =
 			preparedPath / (fileStem + "-full");
 		const std::filesystem::path incrementalOverlayPath =
@@ -747,8 +765,6 @@ ResourceDownloadPreparationResult preparePlannedResourceDownload(
 			if (item.artifactKind ==
 				ResourceDownloadPlan::ArtifactKind::Incremental)
 			{
-				const auto installedRoot = normalizedInstalledRoots.find(
-					foldGameId(package.gameId));
 				if (installedRoot == normalizedInstalledRoots.end())
 				{
 					result.status =
@@ -788,7 +804,7 @@ ResourceDownloadPreparationResult preparePlannedResourceDownload(
 						package,
 						baseResourcePath,
 						chainOverlayPaths,
-						packagePreparedPath);
+						packagePreparedPath, {}, output);
 			}
 			if (result.packageResult.succeeded())
 			{
@@ -819,8 +835,6 @@ ResourceDownloadPreparationResult preparePlannedResourceDownload(
 		else if (item.artifactKind ==
 			ResourceDownloadPlan::ArtifactKind::Incremental)
 		{
-			const auto installedRoot = normalizedInstalledRoots.find(
-				foldGameId(package.gameId));
 			if (installedRoot == normalizedInstalledRoots.end())
 			{
 				result.status =
@@ -836,7 +850,7 @@ ResourceDownloadPreparationResult preparePlannedResourceDownload(
 					package,
 					installedRoot->second,
 					incrementalOverlayPath,
-					packagePreparedPath);
+					packagePreparedPath, {}, output);
 			}
 			if (result.packageResult.succeeded())
 			{

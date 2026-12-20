@@ -645,12 +645,13 @@ int Game::run()
 
 		Engine::getInstance()->stopBGM();
 		Engine::getInstance()->setMouseFromImpImage(nullptr);
+		const std::string previousGameId = resourceManager.getActiveManifest().id;
+		resourceManager.clearActiveResourcePack();
 		installGameFont(false);
 		{
 			// A deliberate return always opens the list, including single-pack
 			// collections and launches that restored a recent selection.
-			auto selectScene = std::make_shared<ResourceSelectScene>(
-				resourceManager.getActiveManifest().id);
+			auto selectScene = std::make_shared<ResourceSelectScene>(previousGameId);
 			const unsigned int selectResult = selectScene->run();
 			if ((selectResult & erExit) != 0 ||
 				Engine::getInstance()->isApplicationQuitRequested())

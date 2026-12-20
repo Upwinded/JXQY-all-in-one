@@ -1845,22 +1845,7 @@ bool ResourceManager::initialize(const std::string& assetsArg)
 		}
 	}
 	promoteRecentResourcePackSelection();
-	applyCommonResourceRouting();
-	activeResourceRoot.clear();
-	activeResourceEntryKey.clear();
-	activeManifest = ResourceManifest();
-	activeResourceSelectionValid = false;
-	File::setActiveResourceRoot("");
-	File::setResourceFallbackRoots({});
-	std::vector<std::string> startupUiFallbackRoots;
-	if (!writableCommonResourceRoot.empty() &&
-		writableCommonResourceRoot != commonResourceRoot)
-	{
-		startupUiFallbackRoots.push_back(writableCommonResourceRoot);
-	}
-	File::setUiResourceFallbackRoots(
-		startupUiFallbackRoots, true, commonResourceRoot);
-	File::setActiveSaveNamespace("");
+	clearActiveResourcePack();
 
 	if (discoveredPacks.empty())
 	{
@@ -1981,23 +1966,7 @@ int ResourceManager::rescanExternalResourceDirectory()
 	{
 		GameLog::write(
 			"ResourceManager: active resource pack disappeared or could not be restored after external rescan; clearing routing\n");
-		activeResourceRoot.clear();
-		activeResourceEntryKey.clear();
-		activeManifest = ResourceManifest();
-		activeResourceSelectionValid = false;
-		File::setActiveResourceRoot("");
-		applyCommonResourceRouting();
-		File::setResourceFallbackRoots({});
-		std::vector<std::string> commonUiFallbackRoots;
-		if (!writableCommonResourceRoot.empty() &&
-			writableCommonResourceRoot != commonResourceRoot)
-		{
-			commonUiFallbackRoots.push_back(
-				writableCommonResourceRoot);
-		}
-		File::setUiResourceFallbackRoots(
-			commonUiFallbackRoots, true, commonResourceRoot);
-		File::setActiveSaveNamespace("");
+		clearActiveResourcePack();
 	}
 	else
 	{
@@ -2796,6 +2765,11 @@ void ResourceManager::rescanResources()
 	{
 		return;
 	}
+	clearActiveResourcePack();
+}
+
+void ResourceManager::clearActiveResourcePack()
+{
 	activeResourceRoot.clear();
 	activeResourceEntryKey.clear();
 	activeManifest = ResourceManifest();
@@ -2836,11 +2810,24 @@ bool ResourceManager::activateStagedResourceInstall(
 	if (!resourceInstallResultAllowsScan(activation) ||
 		!activation.needsValidation)
 	{
-		errorText = activation.status ==
-				OnlineUpdate::ResourceInstallTransactionStatus::NoTransaction
-			? std::string(u8"没有已准备的资源更新")
-			: std::string(u8"无法启用已下载资源：") +
-				resourceInstallStatusText(activation.status);
+		if (activation.rolledBack)
+		{
+			errorText = activation.status == OnlineUpdate::ResourceInstallTransactionStatus::TargetConflict
+				? u8"安装目录或文件冲突，原资源未更改"
+				: u8"资源安装失败，旧资源已恢复";
+			if (!activation.failedGameId.empty())
+			{
+				errorText += " (" + activation.failedGameId + ")";
+			}
+		}
+		else
+		{
+			errorText = activation.status ==
+					OnlineUpdate::ResourceInstallTransactionStatus::NoTransaction
+				? std::string(u8"没有已准备的资源更新")
+				: std::string(u8"无法启用已下载资源：") +
+					resourceInstallStatusText(activation.status);
+		}
 		return false;
 	}
 
