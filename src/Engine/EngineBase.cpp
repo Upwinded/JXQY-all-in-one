@@ -4787,7 +4787,13 @@ bool EngineBase::applyDesktopDisplaySettings(
 	const DesktopDisplaySettings previousSettings =
 		getDesktopDisplaySettings();
 
-	auto applySettings = [this](const DesktopDisplaySettings& value)
+	// Wayland leaves window placement to the compositor. SDL rejects attempts
+	// to position regular windows there, so centering must not block settings.
+	const char* videoDriver = SDL_GetCurrentVideoDriver();
+	const bool canPositionWindow =
+		videoDriver == nullptr || SDL_strcmp(videoDriver, "wayland") != 0;
+
+	auto applySettings = [this, canPositionWindow](const DesktopDisplaySettings& value)
 	{
 		const SDL_DisplayID displayID =
 			resolveDesktopDisplayID(value.displayIndex);
@@ -4795,7 +4801,7 @@ bool EngineBase::applyDesktopDisplaySettings(
 		{
 			return false;
 		}
-		if (!SDL_SetWindowPosition(window,
+		if (canPositionWindow && !SDL_SetWindowPosition(window,
 			SDL_WINDOWPOS_CENTERED_DISPLAY(displayID),
 			SDL_WINDOWPOS_CENTERED_DISPLAY(displayID)))
 		{
@@ -4823,7 +4829,7 @@ bool EngineBase::applyDesktopDisplaySettings(
 			{
 				return false;
 			}
-			if (!SDL_SetWindowPosition(window,
+			if (canPositionWindow && !SDL_SetWindowPosition(window,
 				SDL_WINDOWPOS_CENTERED_DISPLAY(displayID),
 				SDL_WINDOWPOS_CENTERED_DISPLAY(displayID)))
 			{
